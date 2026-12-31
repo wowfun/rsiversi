@@ -83,10 +83,27 @@ impl PluginFactory for SeedFactory {
     }
 }
 #[derive(Debug)]
-struct Source(Mutex<Arc<AgentCompositionSnapshot>>);
+struct Source {
+    current: Mutex<Arc<AgentCompositionSnapshot>>,
+    live: AtomicUsize,
+}
 impl AgentCompositionSource for Source {
     fn snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
-        Ok(self.0.lock().unwrap().clone())
+        self.live.fetch_add(1, Ordering::Relaxed);
+        Ok(self.current.lock().unwrap().clone())
+    }
+    fn live_seed_domains(&self) -> &'static [&'static str] {
+        &["fixture.manifest"]
+    }
+    fn catalog_snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
+        Ok(Arc::new(
+            self.current
+                .lock()
+                .unwrap()
+                .as_ref()
+                .clone()
+                .with_generation_seed(AgentGenerationSeed::default()),
+        ))
     }
 }
 fn seed(value: ConfigValue) -> AgentGenerationSeed {
@@ -122,11 +139,14 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
         ])
         .unwrap(),
     );
-    let source = Arc::new(Source(Mutex::new(Arc::new(
-        snapshot
-            .clone()
-            .with_generation_seed(seed(serde_json::json!(["alpha"]))),
-    ))));
+    let source = Arc::new(Source {
+        live: AtomicUsize::default(),
+        current: Mutex::new(Arc::new(
+            snapshot
+                .clone()
+                .with_generation_seed(seed(serde_json::json!(["alpha"]))),
+        )),
+    });
     let (runtime, tools, composition, service) = activate_composition_factory(
         AgentCompositionFactory::with_source(source.clone(), ScopeRoot::new(128).unwrap()),
     )
@@ -134,7 +154,7 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
     let alpha = service.pin(&id, None).await.unwrap();
     let saved = AgentGenerationSeed::new(alpha.domains().baseline().to_vec()).unwrap();
     assert_eq!(alpha.tools().definitions()[0].name(), "alpha");
-    *source.0.lock().unwrap() = Arc::new(
+    *source.current.lock().unwrap() = Arc::new(
         snapshot
             .clone()
             .with_generation_seed(seed(serde_json::json!(["beta"]))),
@@ -142,20 +162,37 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
     let beta = service.pin(&id, None).await.unwrap();
     assert_eq!(beta.tools().definitions()[0].name(), "beta");
     assert_ne!(alpha.source_digest(), beta.source_digest());
+    let reads = || source.live.swap(0, Ordering::Relaxed);
+    assert_eq!(reads(), 2, "fresh requests must read both live manifests");
+    let header = recipes::header(temp.path());
+    assert!(
+        service
+            .prepare_update(&header, &beta)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(reads(), 0, "unchanged Step");
     for _ in 0..4 {
-        let restored = service.pin(&id, Some(&saved)).await.unwrap();
+        // A concurrent fresh request still requires its own live manifest.
+        let (restored, fresh) =
+            futures_util::join!(service.pin(&id, Some(&saved)), service.pin(&id, None));
+        let restored = restored.unwrap();
         assert_eq!(restored.tools().definitions()[0].name(), "alpha");
         assert_ne!(restored.source_digest(), alpha.source_digest());
-        let fresh = service.pin(&id, None).await.unwrap();
-        assert_eq!(fresh.source_digest(), beta.source_digest());
+        assert_eq!(fresh.unwrap().source_digest(), beta.source_digest());
+        assert_eq!(reads(), 1, "only fresh requests need a live manifest");
     }
     assert_eq!(
         *factory.activated.lock().unwrap(),
         [false, false, true],
         "alternating current and saved inputs must reuse their exact generations"
     );
-    *source.0.lock().unwrap() =
-        Arc::new(snapshot.with_unavailable_generation_seed("fixture integration needs refresh"));
+    *source.current.lock().unwrap() = Arc::new(
+        snapshot
+            .clone()
+            .with_unavailable_generation_seed("fixture integration needs refresh"),
+    );
     assert!(
         service
             .pin(&id, None)
@@ -165,6 +202,7 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
             .contains("fixture integration needs refresh"),
         "unavailable current input must report its cause and must not reuse beta"
     );
+    assert_eq!(reads(), 1, "failed live request");
     let restored = service.pin(&id, Some(&saved)).await.unwrap();
     assert_eq!(restored.tools().definitions()[0].name(), "alpha");
     assert_eq!(restored.domains().baseline(), alpha.domains().baseline());
@@ -196,6 +234,7 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
         }
     );
     assert!(!error.to_string().contains("private-state"));
+    assert_eq!(reads(), 0, "stored names win even on codec errors");
     assert!(
         service
             .pin(&id, Some(&saved))
@@ -204,7 +243,17 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
             .same_generation(&restored)
     );
     assert_eq!(beta.tools().definitions()[0].name(), "beta");
-    drop((alpha, beta, restored, again));
+    *source.current.lock().unwrap() =
+        Arc::new(snapshot.with_generation_seed(seed(serde_json::json!(["beta"]))));
+    let missing = AgentGenerationSeed::new(vec![DomainSnapshot::new(
+        DomainIdentity::new("fixture.unrelated", 1).unwrap(),
+        DomainStateValue::new(ConfigValue::Null).unwrap(),
+    )])
+    .unwrap();
+    let partial = service.pin(&id, Some(&missing)).await.unwrap();
+    assert_eq!(partial.tools().definitions()[0].name(), "beta");
+    assert_eq!(reads(), 1, "a missing owner receives the current default");
+    drop((alpha, beta, restored, again, partial));
     assert!(composition.dispose().await.is_clean());
     drop(service);
     assert!(tools.dispose().await.is_clean());

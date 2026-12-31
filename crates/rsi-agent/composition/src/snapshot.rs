@@ -175,7 +175,21 @@ pub trait AgentCompositionSource: fmt::Debug + Send + Sync + 'static {
         let _ = (header, seed);
         Ok(None)
     }
-    /// Captures one compiler/catalog pair for the entire build.
+    /// Names supplied by live defaults that the executable catalog alone omits.
+    /// A source without separate defaults needs only the ordinary snapshot.
+    fn live_seed_domains(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Captures the same executable authority without consulting live defaults.
+    ///
+    /// # Errors
+    /// Rejects unavailable code or native admission just as a full snapshot does.
+    fn catalog_snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
+        self.snapshot()
+    }
+
+    /// Captures one compiler/catalog pair and current defaults for the entire build.
     ///
     /// # Errors
     /// Returns an error when selection or native admission is unavailable.

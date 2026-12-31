@@ -202,7 +202,14 @@ impl AgentComposition for CompositionService {
         }
         let local = header.coordinates().location()
             == &rsi_agent_session_protocol::ExecutionLocation::Local;
-        let prepared = self.state.prepare(header.agent_preset_id(), local).await?;
+        let prepared = self
+            .state
+            .prepare(
+                header.agent_preset_id(),
+                local,
+                current.domains().baseline(),
+            )
+            .await?;
         let unchanged = prepared
             .row
             .current
@@ -298,7 +305,7 @@ struct CompositionInner {
 
 #[derive(Debug, Default)]
 struct PresetRow {
-    preparing: Mutex<[Weak<PrepareFlight>; 2]>,
+    preparing: Mutex<[[Weak<PrepareFlight>; 2]; 2]>,
     build: Arc<AsyncMutex<()>>,
     current: Mutex<[Option<Arc<Generation>>; 2]>,
     selection: Mutex<Option<Arc<CompiledSelection>>>,
@@ -733,12 +740,11 @@ impl CompositionState {
         {
             return Err(AgentCompositionError::ShuttingDown);
         }
-        let snapshot =
-            self.source
-                .snapshot()
-                .map_err(|_| AgentCompositionError::DefaultUnavailable {
-                    reason: "Agent catalog snapshot unavailable".into(),
-                })?;
+        let snapshot = self.source.catalog_snapshot().map_err(|_| {
+            AgentCompositionError::DefaultUnavailable {
+                reason: "Agent catalog snapshot unavailable".into(),
+            }
+        })?;
         let default = snapshot.presets.default_id().await;
         if self.shutdown.is_cancelled() {
             return Err(AgentCompositionError::ShuttingDown);
@@ -754,7 +760,13 @@ impl CompositionState {
         seed: Option<&AgentGenerationSeed>,
         allow_application: bool,
     ) -> rsi_agent_composition_protocol::Result<AgentCompositionPin> {
-        let prepared = self.prepare(preset_id, allow_application).await?;
+        let prepared = self
+            .prepare(
+                preset_id,
+                allow_application,
+                seed.map_or(&[], AgentGenerationSeed::states),
+            )
+            .await?;
         self.build_prepared(prepared, seed)
             .await
             .map(|pin| pin.for_session_preset(preset_id))
@@ -764,11 +776,17 @@ impl CompositionState {
         self: &Arc<Self>,
         preset_id: &AgentPresetId,
         allow_application: bool,
+        saved: &[rsi_agent_session_protocol::DomainSnapshot],
     ) -> rsi_agent_composition_protocol::Result<PreparedGeneration> {
         let row = self.row(preset_id)?;
+        let catalog_only = self.source.live_seed_domains().iter().all(|name| {
+            saved
+                .binary_search_by(|state| state.identity().id().cmp(name))
+                .is_ok()
+        });
         let flight = {
             let mut preparing = row.preparing.lock().expect("preparation flight poisoned");
-            let slot = &mut preparing[usize::from(allow_application)];
+            let slot = &mut preparing[usize::from(allow_application)][usize::from(catalog_only)];
             if let Some(flight) = slot.upgrade() {
                 flight
             } else {
@@ -778,7 +796,7 @@ impl CompositionState {
                 let flight = Arc::new(
                     async move {
                         state
-                            .prepare_source(preset_id, row, allow_application)
+                            .prepare_source(preset_id, row, allow_application, catalog_only)
                             .await
                     }
                     .boxed()
@@ -796,6 +814,7 @@ impl CompositionState {
         preset_id: AgentPresetId,
         row: Arc<PresetRow>,
         allow_application: bool,
+        catalog_only: bool,
     ) -> rsi_agent_composition_protocol::Result<PreparedGeneration> {
         let prepare_slot = tokio::select! {
             () = self.shutdown.cancelled() => return Err(AgentCompositionError::ShuttingDown),
@@ -811,7 +830,12 @@ impl CompositionState {
             self.executor.clone(),
             prepare_slot,
             move || -> rsi_agent_composition_protocol::Result<_> {
-                let snapshot = source.snapshot().map_err(|_| {
+                let snapshot = if catalog_only {
+                    source.catalog_snapshot()
+                } else {
+                    source.snapshot()
+                }
+                .map_err(|_| {
                     unavailable(&compile_preset_id, "Agent catalog snapshot unavailable")
                 })?;
                 let effective = snapshot

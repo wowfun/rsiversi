@@ -259,8 +259,8 @@ type Stamp = (u64, u64, u64, i64, i64, i64, i64, u32);
 type Stamp = rsi_files_native_fs::FileVersion;
 #[cfg(unix)]
 fn metadata_stamp(metadata: &std::fs::Metadata) -> Stamp {
-    rsi_counters::observe!(Fingerprinting);
     use std::os::unix::fs::MetadataExt as _;
+    rsi_counters::observe!(Fingerprinting);
     (
         metadata.dev(),
         metadata.ino(),

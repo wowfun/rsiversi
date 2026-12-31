@@ -1,10 +1,11 @@
 # rsi-agent-composition
 
-Concurrent preparation callers for the same preset share one in-flight source
-snapshot and exact-byte probe. The shared result expires with its waiters; later
-request boundaries recheck source bytes. File timestamps alone are not source
-identity. The global blocking-work bound remains held until each admitted task
-finishes, even if all its callers cancel.
+Concurrent preparation callers for the same preset, application eligibility and
+input requirements share one in-flight source snapshot and exact-byte probe.
+The shared result expires with its waiters. Later request boundaries recheck
+source bytes. File timestamps alone cannot establish source identity. Each
+admitted task holds its blocking-work permit until it finishes, even if all
+its callers cancel.
 
 An application may supply a preset absent from all native discovery roots.
 Composition asks its active provider for the named preset and compiles the
@@ -173,14 +174,18 @@ It supplies `AgentCompositionContract`; it does
 not expose preset locations, the Tool registrar, a mutable Host catalog, or a
 resolver to Agent consumers.
 
-Before cache lookup, each build captures the selected generation seed together
-with the source catalog. Cold selection overlays the durable baseline on current
-seed defaults: retained state wins, while newly declared owners receive current
-initial inputs. Both a direct pin and an adopted candidate use the same
-preparation path. The two inputs are ordered by Domain name. If every default
-already has a saved value, restoration reuses the saved seed. An empty saved
-set may reuse the whole current seed. Only a mixed result needs new seed
-storage. This merge runs before waiting for the preset build lock.
+The executable catalog and compiler are always current. A source may identify
+live defaults by Domain name. Catalog inspection needs none of these defaults.
+Restoration and Step selection can omit the live lookup when the saved states or
+the current generation already include all those names. The generation's Domains
+stay present in its Session through adoption. Saved values win by name, including
+when an owner must reject an incompatible codec. Fresh builds and partial coverage
+capture current defaults with the executable catalog before cache lookup.
+Newly declared owners receive their initial inputs. Direct pins and adopted
+candidates share a preparation path. Both inputs are ordered by Domain name.
+If every default already has a saved value, restoration reuses the saved seed.
+An empty saved set may reuse the whole current seed. Only a mixed result
+needs new seed storage. The merge precedes the preset build lock.
 The row compares the admitted immutable snapshots with the cached generation
 outside the catalog locks. A hit needs no seed encoding or digest.
 A new generation binds the exact [seed SHA-256](../composition-protocol/README.md)

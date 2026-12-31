@@ -166,7 +166,7 @@ impl Source {
             .context
             .lookup_local::<rsi_agent_composition::AgentCompositionSourceContract>()
             .ok_or(ApiError::Unavailable)?
-            .snapshot()
+            .catalog_snapshot()
             .map_err(|_| ApiError::Unavailable)?;
         let id = id.clone();
         let (root, compiled) = tokio::task::spawn_blocking(move || {

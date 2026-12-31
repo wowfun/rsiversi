@@ -166,7 +166,7 @@ impl PluginFactory for AgentPresetsApiFactory {
 }
 
 fn snapshot(source: &dyn AgentCompositionSource) -> ApiResult<Arc<AgentCompositionSnapshot>> {
-    source.snapshot().map_err(|_| ApiError::Unavailable)
+    source.catalog_snapshot().map_err(|_| ApiError::Unavailable)
 }
 
 pub(crate) fn preset_source(root: rsi_agent_presets::AgentPresetSource) -> PluginPresetSource {

@@ -5,13 +5,14 @@ use crate::{NativeAddonStore, StandardAddonSet};
 use async_trait::async_trait;
 use rsi_agent_composition::{AgentCompositionSource, AgentCompositionSourceContract};
 use rsi_agent_presets::AgentPresetCatalog;
+use rsi_counters::Mutex;
 use rsi_host::HostPaths;
 use rsi_meta::{
     ActivationPlan, ConfigValue, Execution, LocalContract, LocalService, MetaError, PluginFactory,
     PreparedActivation, Task,
 };
 use rsi_meta_native_loader::{CatalogOptions, LoaderError, NativeCatalog};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -193,7 +194,7 @@ impl AgentCompositionSource for ServiceAgentSource {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(cached) = cache.as_ref()
-            && Arc::ptr_eq(&publication, &cached.publication)
+            && rsi_counters::observe!(Verification, Arc::ptr_eq(&publication, &cached.publication))
         {
             return Ok(Arc::clone(&cached.snapshot));
         }

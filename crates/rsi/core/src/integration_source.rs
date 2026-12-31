@@ -1,7 +1,11 @@
 //! Product-owned composition wiring; generic Agent and native Loader consume opaque seeds.
 use rsi_agent_composition::{AgentCompositionSnapshot, AgentCompositionSource};
 use rsi_agent_composition_protocol::AgentGenerationSeed;
-use std::sync::{Arc, Mutex};
+use rsi_agent_session_protocol::DomainSnapshot;
+use rsi_counters::Mutex;
+use rsi_retrieval::RetrievalConfig;
+use std::sync::Arc;
+
 #[derive(Debug)]
 pub(crate) struct SeededSource {
     source: Arc<dyn AgentCompositionSource>,
@@ -13,11 +17,25 @@ pub(crate) struct SeededSource {
 }
 #[derive(Debug)]
 struct SeedCache {
-    base: [u8; 32],
-    mcp: [u8; 32],
-    retrieval: rsi_retrieval::RetrievalConfig,
+    base: AgentGenerationSeed,
+    mcp: AgentGenerationSeed,
+    retrieval: RetrievalConfig,
     merged: AgentGenerationSeed,
 }
+
+fn merged_seed(
+    base: &AgentGenerationSeed,
+    mcp: impl ExactSizeIterator<Item = DomainSnapshot>,
+    retrieval: RetrievalConfig,
+) -> rsi_agent_composition_protocol::Result<AgentGenerationSeed> {
+    let mut states = Vec::with_capacity(base.states().len() + mcp.len() + 1);
+    states.extend_from_slice(base.states());
+    states.extend(mcp);
+    states.push(retrieval.snapshot());
+    states.sort_unstable_by(|left, right| left.identity().id().cmp(right.identity().id()));
+    AgentGenerationSeed::new(states)
+}
+
 impl SeededSource {
     pub(crate) fn new(
         source: Arc<dyn AgentCompositionSource>,
@@ -37,24 +55,16 @@ impl SeededSource {
     #[cfg(any(target_os = "linux", windows))]
     pub(crate) fn private_snapshot(
         &self,
-        mcp: rsi_agent_session_protocol::DomainSnapshot,
+        mcp: DomainSnapshot,
     ) -> Result<Arc<AgentCompositionSnapshot>, rsi_acp::server::Failure> {
         use rsi_acp::server::Failure;
         let source = self.source.snapshot().map_err(|_| Failure::Backend)?;
-        let mut states = source
-            .generation_seed()
-            .map_err(|_| Failure::Backend)?
-            .states()
-            .to_vec();
-        states.push(mcp);
-        states.push(
-            self.retrieval
-                .config()
-                .map_err(|_| Failure::Backend)?
-                .snapshot(),
-        );
-        states.sort_by(|left, right| left.identity().id().cmp(right.identity().id()));
-        let seed = AgentGenerationSeed::new(states).map_err(|_| Failure::Backend)?;
+        let seed = merged_seed(
+            source.generation_seed().map_err(|_| Failure::Backend)?,
+            std::iter::once(mcp),
+            self.retrieval.config().map_err(|_| Failure::Backend)?,
+        )
+        .map_err(|_| Failure::Backend)?;
         Ok(Arc::new(source.as_ref().clone().with_generation_seed(seed)))
     }
 }
@@ -82,8 +92,17 @@ impl AgentCompositionSource for SeededSource {
         }
         self.source.session_pin(header, seed)
     }
+
+    fn live_seed_domains(&self) -> &'static [&'static str] {
+        &[rsi_mcp::MANIFEST_DOMAIN, rsi_retrieval::CONFIG_DOMAIN]
+    }
+
+    fn catalog_snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
+        self.source.snapshot()
+    }
+
     fn snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
-        let source = self.source.snapshot()?;
+        let source = self.catalog_snapshot()?;
         let seed = source.generation_seed().and_then(|base| {
             let mcp = self.mcp.seed().map_err(|error| match error {
                 rsi_mcp::McpError::Busy => {
@@ -106,21 +125,17 @@ impl AgentCompositionSource for SeededSource {
                 .map_err(|_| "Web retrieval settings are unavailable; repair them in Settings")?;
             let mut cached = self.cached.lock().expect("integration seed poisoned");
             if let Some(cached) = cached.as_ref()
-                && cached.base == *base.sha256()
-                && cached.mcp == *mcp.sha256()
-                && cached.retrieval == retrieval
+                && rsi_counters::observe!(Verification, &cached.base == base)
+                && rsi_counters::observe!(Verification, cached.mcp == mcp)
+                && rsi_counters::observe!(Verification, cached.retrieval == retrieval)
             {
                 return Ok(cached.merged.clone());
             }
-            let mut states = base.states().to_vec();
-            states.extend_from_slice(mcp.states());
-            states.push(retrieval.snapshot());
-            states.sort_by(|left, right| left.identity().id().cmp(right.identity().id()));
-            let merged = AgentGenerationSeed::new(states)
+            let merged = merged_seed(base, mcp.states().iter().cloned(), retrieval)
                 .map_err(|_| "Combined generation inputs exceed composition limits")?;
             *cached = Some(SeedCache {
-                base: *base.sha256(),
-                mcp: *mcp.sha256(),
+                base: base.clone(),
+                mcp,
                 retrieval,
                 merged: merged.clone(),
             });
