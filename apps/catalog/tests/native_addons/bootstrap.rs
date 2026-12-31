@@ -82,7 +82,7 @@ async fn application_bootstrap_reuses_only_unlocked_cache_slots() {
 async fn product_bootstrap_stages_native_application_and_embedded_service_with_one_loader() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let [artifact, replacement] = generations::artifacts(&root);
+    let [artifact, replacement] = revisions();
     for scope in ["application", "service"] {
         let root = root.join(scope);
         fs::create_dir_all(&root).unwrap();
@@ -91,7 +91,7 @@ async fn product_bootstrap_stages_native_application_and_embedded_service_with_o
             .unwrap()
             .replace("scope = 'agent'", &format!("scope = '{scope}'"));
         fs::write(&manifest, text).unwrap();
-        fs::copy(&artifact, root.join("source/artifact.bin")).unwrap();
+        fs::copy(artifact, root.join("source/artifact.bin")).unwrap();
         let store = NativeAddonStore::open(root.join("config/native-addons")).unwrap();
         let initial = store.install(&manifest).unwrap().record.unwrap();
         store.enable("fixture.addon").unwrap();
@@ -138,7 +138,7 @@ async fn product_bootstrap_stages_native_application_and_embedded_service_with_o
         } else {
             assert!(!owner_paths.owner_lock().exists());
         }
-        fs::copy(&replacement, root.join("source/artifact.bin")).unwrap();
+        fs::copy(replacement, root.join("source/artifact.bin")).unwrap();
         let next = store.install(&manifest).unwrap().record.unwrap();
         store.enable_exact(&next, Some(&initial)).unwrap();
         control.refresh().await.unwrap();
@@ -183,7 +183,7 @@ async fn linked_argument_preflight_precedes_native_store_creation() {
 async fn daemon_bootstrap_defers_enabled_native_service_factories_until_staging() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let [artifact, _] = generations::artifacts(&root);
+    let artifact = original();
     let manifest = source(&root.join("source"), "fixture.native-addon");
     let text = fs::read_to_string(&manifest)
         .unwrap()
@@ -259,7 +259,7 @@ async fn optional_linked_service_configuration_does_not_block_the_session() {
 async fn standalone_service_stages_before_resolving_and_follows_native_replacement() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let [a, b] = generations::artifacts(&root);
+    let [a, b] = revisions();
     let manifest = source(&root.join("source"), "fixture.native-addon");
     fs::write(
         &manifest,
@@ -344,7 +344,7 @@ async fn daemon_application_follows_native_client_replacement() {
 async fn remote_client_replacement(uds: bool) {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let [a, b] = generations::artifacts(&root);
+    let [a, b] = revisions();
     let (server, address, endpoint, token) = remote_server(&root.join("server")).await;
 
     let root = root.join("client");

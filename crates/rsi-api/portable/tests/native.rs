@@ -7,35 +7,12 @@ use rsi_meta::{
     Message, PluginFactory, PreparedActivation, Requirement,
 };
 use rsi_meta_native_loader::{CatalogOptions, NativeCatalog};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use support::{Fixture, apply, operation, until};
 
-fn artifact() -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .unwrap();
-    let target = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| root.join("target"), PathBuf::from)
-        .join("native-api-fixture-test");
-    let output = std::process::Command::new(env!("CARGO"))
-        .args(["build", "--locked", "--manifest-path"])
-        .arg(root.join("fixtures/rsi/native-addon/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&target)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    target.join("debug").join(format!(
-        "{}rsi_fixture_native_addon{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ))
-}
+#[path = "../../../../fixtures/rsi/native-addon/library.rs"]
+mod native_fixture;
+
 #[derive(Debug)]
 struct ProbeContract;
 #[derive(Debug)]
@@ -131,7 +108,7 @@ async fn payload(call: &mut CapabilityCall, total: usize) -> Vec<u8> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_sdk_transfers_api_authority_fragments_binary_and_drains_export_without_a_hard_edge() {
-    let artifact = artifact();
+    let artifact = native_fixture::build("../../..", None);
     let fixture = Fixture::new().await;
     let directory = tempfile::tempdir().unwrap();
     let loader = NativeCatalog::new(CatalogOptions::new(directory.path())).unwrap();

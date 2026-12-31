@@ -1,27 +1,8 @@
 use super::*;
 use rsi_meta_native_loader::{CatalogOptions, NativeCatalog};
 
-fn artifact() -> std::path::PathBuf {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target =
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-addon-fixture-test");
-    assert!(
-        std::process::Command::new(env!("CARGO"))
-            .env("CARGO_BUILD_JOBS", "2")
-            .args(["build", "--locked", "--manifest-path"])
-            .arg(root.join("fixtures/rsi/native-addon/Cargo.toml"))
-            .arg("--target-dir")
-            .arg(&target)
-            .status()
-            .unwrap()
-            .success()
-    );
-    target.join("debug").join(format!(
-        "{}rsi_fixture_native_addon{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ))
-}
+#[path = "../../../../fixtures/rsi/native-addon/library.rs"]
+mod native_fixture;
 
 #[tokio::test]
 #[expect(
@@ -60,7 +41,7 @@ config = { service = "fixture.native.tools" }
     .unwrap();
     let cache = tempfile::tempdir().unwrap();
     let catalog = NativeCatalog::new(CatalogOptions::new(cache.path())).unwrap();
-    let factory = catalog.load(artifact()).unwrap();
+    let factory = catalog.load(native_fixture::build("../..", None)).unwrap();
     let identity = factory.identity().clone();
     assert!(matches!(identity, rsi_meta::FactoryIdentity::Native { .. }));
     let mut addon = StandardAddonBuilder::new("fixture.native");

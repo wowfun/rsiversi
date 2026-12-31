@@ -421,25 +421,14 @@ async fn portable_cancellation_fences_pre_cancelled_calls_and_settles_active_cal
 }
 
 #[cfg(not(target_family = "wasm"))]
+#[path = "../../../../../fixtures/rsi/native-addon/library.rs"]
+mod native_fixture;
+
+#[cfg(not(target_family = "wasm"))]
 #[tokio::test]
 async fn real_native_tool_describe_execute_and_confine_use_the_same_catalog_bridge() {
     use rsi_meta_native_loader::{CatalogOptions, NativeCatalog};
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let target =
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-addon-fixture-test");
-    let status = std::process::Command::new(env!("CARGO"))
-        .args(["build", "--locked", "--manifest-path"])
-        .arg(root.join("fixtures/rsi/native-addon/Cargo.toml"))
-        .arg("--target-dir")
-        .arg(&target)
-        .status()
-        .unwrap();
-    assert!(status.success());
-    let artifact = target.join("debug").join(format!(
-        "{}rsi_fixture_native_addon{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
+    let artifact = native_fixture::build("../../..", None);
     let directory = tempfile::tempdir().unwrap();
     let catalog = NativeCatalog::new(CatalogOptions::new(directory.path())).unwrap();
     let runtime = Runtime::default();

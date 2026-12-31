@@ -42,7 +42,7 @@ fn retained_native_failure_closes_manager_and_keeps_catalog_locked() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
     let artifact = compile(&root);
-    report("retained.native", &fs::read(&artifact).unwrap());
+    report("retained.native", &artifact);
     fs::rename(artifact, root.join("retained.bin")).unwrap();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
@@ -71,10 +71,7 @@ fn retained_native_failure_closes_manager_and_keeps_catalog_locked() {
     assert_eq!(receipt["health"], "retained");
     assert_eq!(receipt["retained_failed_finalizations"], 1);
     assert!(receipt["staging_bytes"].as_u64().unwrap() > 0);
-    report(
-        "retention.json",
-        &serde_json::to_vec_pretty(&receipt).unwrap(),
-    );
+    report("retention.json", &root.join("receipt.json"));
     // The parent's TempDir is released only after the child's mapping and lock
     // authority have ended with process exit, including on assertion failure.
 }
@@ -131,7 +128,7 @@ fn child(root: &Path) {
     );
     fs::write(
         root.join("receipt.json"),
-        serde_json::to_vec(&manager.inspect()).unwrap(),
+        serde_json::to_vec_pretty(&manager.inspect()).unwrap(),
     )
     .unwrap();
     #[cfg(target_os = "linux")]

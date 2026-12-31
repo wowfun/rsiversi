@@ -24,6 +24,9 @@ serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order
 
 [workspace]
 
+[profile.dev]
+debug = 0
+
 [lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"

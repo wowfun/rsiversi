@@ -7,38 +7,6 @@ use rsi_meta_scope::ScopeRoot;
 #[path = "session.rs"]
 mod session;
 
-pub(super) fn artifacts(destination: &Path) -> [std::path::PathBuf; 2] {
-    static BUILD: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _build = BUILD.lock().unwrap();
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let target =
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-addon-manager-fixture-test");
-    let mut copies = Vec::new();
-    for variant in ["a", "b"] {
-        let mut command = std::process::Command::new(env!("CARGO"));
-        command
-            .env("CARGO_BUILD_JOBS", "2")
-            .args(["build", "--locked", "--manifest-path"])
-            .arg(root.join("fixtures/rsi/native-addon/Cargo.toml"))
-            .arg("--target-dir")
-            .arg(&target);
-        if variant == "b" {
-            command.args(["--features", "revision-b"]);
-        }
-        assert!(command.status().unwrap().success());
-        let artifact = target.join("debug").join(format!(
-            "{}rsi_fixture_native_addon{}",
-            std::env::consts::DLL_PREFIX,
-            std::env::consts::DLL_SUFFIX
-        ));
-        let snapshot = destination.join(variant);
-        fs::copy(artifact, &snapshot).unwrap();
-        report(&format!("{variant}.native"), &fs::read(&snapshot).unwrap());
-        copies.push(snapshot);
-    }
-    copies.try_into().unwrap()
-}
-
 pub(super) const PROFILE: &str = "format = 1\n[[steps]]\nkind = 'plugin'\nid = 'context'\nplugin = 'rsi.agent.context.default'\n[[steps]]\nkind = 'plugin'\nid = 'native'\nplugin = 'fixture.native-addon'\nconfig = { label = 'same-profile' }\n[[steps]]\nkind = 'plugin'\nid = 'bridge'\nplugin = 'rsi.tools.portable'\nconfig = { service = 'fixture.native.tools' }\n";
 
 async fn apply(runtime: &Runtime, id: &str, factory: impl PluginFactory) -> rsi_meta::FiberHandle {
@@ -61,7 +29,7 @@ async fn apply(runtime: &Runtime, id: &str, factory: impl PluginFactory) -> rsi_
 async fn two_real_artifacts_update_new_generations_while_old_pins_keep_their_code() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let [a, b] = artifacts(&root);
+    let [a, b] = revisions();
     let manifest = source(&root.join("source"), "fixture.native-addon");
     let text = fs::read_to_string(&manifest).unwrap();
     fs::write(
@@ -69,7 +37,7 @@ async fn two_real_artifacts_update_new_generations_while_old_pins_keep_their_cod
         format!("{text}portable_services = ['fixture.native.tools']\n"),
     )
     .unwrap();
-    fs::copy(&a, root.join("source/artifact.bin")).unwrap();
+    fs::copy(a, root.join("source/artifact.bin")).unwrap();
     let store = Arc::new(NativeAddonStore::open(root.join("store")).unwrap());
     let a_record = store.install(&manifest).unwrap().record.unwrap();
     store.enable("fixture.addon").unwrap();
@@ -102,7 +70,7 @@ async fn two_real_artifacts_update_new_generations_while_old_pins_keep_their_cod
         "Native fixture tool"
     );
     let session = session::Session::start(service.clone(), old.clone(), &root).await;
-    fs::copy(&b, root.join("source/artifact.bin")).unwrap();
+    fs::copy(b, root.join("source/artifact.bin")).unwrap();
     let b_record = store.install(&manifest).unwrap().record.unwrap();
     assert_ne!(a_record.artifact_sha256(), b_record.artifact_sha256());
     assert!(!manager.refresh().unwrap().changed);

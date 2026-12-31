@@ -9,27 +9,13 @@ use rsi_ai_protocol::{
 use rsi_meta_native_loader::{CatalogOptions, NativeCatalog};
 use tokio_util::sync::CancellationToken;
 
+#[path = "../../../../fixtures/rsi/native-addon/library.rs"]
+mod native_fixture;
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)] // One real Loader lifetime, from artifact load through final resource release.
 async fn real_native_language_image_and_withdrawal_use_normal_routers_and_release_loader() {
-    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let target =
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("native-addon-fixture-test");
-    assert!(
-        std::process::Command::new(env!("CARGO"))
-            .args(["build", "--locked", "--manifest-path"])
-            .arg(root.join("fixtures/rsi/native-addon/Cargo.toml"))
-            .arg("--target-dir")
-            .arg(&target)
-            .status()
-            .unwrap()
-            .success()
-    );
-    let artifact = target.join("debug").join(format!(
-        "{}rsi_fixture_native_addon{}",
-        std::env::consts::DLL_PREFIX,
-        std::env::consts::DLL_SUFFIX
-    ));
+    let artifact = native_fixture::build("../../..", None);
     let directory = tempfile::tempdir().unwrap();
     let catalog = NativeCatalog::new(CatalogOptions::new(directory.path())).unwrap();
     let (runtime, reads) = base().await;

@@ -3,7 +3,12 @@ use rsi::{NativeAddonHealth, NativeAddonStore, NativeAddonUpdateError, StandardC
 use rsi_agent_composition::AgentCompositionSource as _;
 use rsi_host::HostPaths;
 use rsi_meta_native_loader::{CatalogOptions, NativeCatalog};
-use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, LazyLock},
+};
 #[cfg(target_os = "linux")]
 mod support;
 
@@ -16,13 +21,34 @@ mod races;
 #[path = "native_addons/runtime.rs"]
 mod runtime;
 
-fn report(name: &str, bytes: &[u8]) {
+#[path = "../../../fixtures/rsi/native-addon/library.rs"]
+mod native_fixture;
+
+fn report(name: &str, artifact: &Path) {
     if let Some(directory) = std::env::var_os("RSI_NATIVE_ADDON_REPORT") {
-        let directory = std::path::PathBuf::from(directory);
         fs::create_dir_all(&directory).unwrap();
-        fs::write(directory.join(name), bytes).unwrap();
+        fs::copy(artifact, Path::new(&directory).join(name)).unwrap();
     }
 }
+
+fn original() -> &'static Path {
+    static ORIGINAL: LazyLock<PathBuf> = LazyLock::new(|| {
+        let path = native_fixture::build("../..", None);
+        report("a.native", &path);
+        path
+    });
+    &ORIGINAL
+}
+
+fn revisions() -> [&'static Path; 2] {
+    static REPLACEMENT: LazyLock<PathBuf> = LazyLock::new(|| {
+        let path = native_fixture::build("../..", Some("revision-b"));
+        report("b.native", &path);
+        path
+    });
+    [original(), &REPLACEMENT]
+}
+
 #[path = "native_addons/retention.rs"]
 mod retention;
 
@@ -32,7 +58,7 @@ async fn one_loader_stages_explicit_role_catalogs_without_cross_role_visibility(
     use rsi_host::{HostBuilder, Profile, ProfileEntry};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let [artifact, _] = generations::artifacts(&root);
+    let artifact = original();
     let path = source(&root.join("source"), "fixture.native-addon");
     fs::copy(artifact, root.join("source/artifact.bin")).unwrap();
     let template = fs::read_to_string(&path).unwrap();

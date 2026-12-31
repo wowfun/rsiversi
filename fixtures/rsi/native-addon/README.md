@@ -17,10 +17,11 @@ process; Confine proves use of the invocation's pinned host planner, not process
 enforcement on a real operating system.
 
 Run manifest-scoped build, test and strict Clippy with its own lockfile. The
-native Tool, AI and catalog tests share the default build under
-`CARGO_TARGET_TMPDIR/native-addon-fixture-test`. Tests that replace artifacts
-or use a restricted toolchain environment use separate directories under
-the same Cargo test root. Results cover the host platform exercised.
+native Tool, AI, API and catalog tests use the shared builder in
+`library.rs`. Each variant has a stable output under
+`CARGO_TARGET_TMPDIR/native-addon-fixture-test`. The standalone dev profile
+omits debug symbols to keep test copies and staging small. The restricted
+managed build has its own output directory. Results cover the host platform exercised.
 
 The product managed-build test deliberately runs this fixture's compiler offline
 with a restricted toolchain environment. Before running that target in a clean
@@ -39,8 +40,9 @@ Language and Image routers and verify normal withdrawal and resource release.
 
 The optional `revision-b` feature changes the actual compiled Tool description
 and its returned `implementation` field.
-The product native-manager test builds both variants into its own target directory
-and retains immutable copies. An unchanged Agent Profile can then demonstrate new
+The product native-manager tests build each requested variant once per test
+process. Replacement tests copy from the distinct outputs into private sources.
+An unchanged Agent Profile can then demonstrate new
 artifact admission, new-generation behavior and the old pin's unchanged behavior.
 
 `retained-finalizer.c` is a separate minimal ABI fixture whose identity loads

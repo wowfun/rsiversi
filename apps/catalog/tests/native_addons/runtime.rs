@@ -59,7 +59,7 @@ async fn native_pin_outlives_shutdown_waiter_and_drains_after_release() {
     use rsi_meta::{DeadlineLimits, ResolvedFactory, Runtime, RuntimeLimits, UpdateMode};
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let [artifact, _] = super::generations::artifacts(&root);
+    let artifact = original();
     let manifest = source(&root.join("source"), "fixture.native-addon");
     let text = fs::read_to_string(&manifest).unwrap();
     fs::write(
@@ -155,7 +155,7 @@ async fn native_pin_outlives_shutdown_waiter_and_drains_after_release() {
 async fn standard_source_stages_before_pin_and_switches_real_native_code_only_after_enable() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let [a, b] = super::generations::artifacts(&root);
+    let [a, b] = revisions();
     let manifest = source(&root.join("source"), "fixture.native-addon");
     let text = fs::read_to_string(&manifest).unwrap();
     fs::write(
