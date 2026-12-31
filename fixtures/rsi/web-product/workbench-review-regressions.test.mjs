@@ -8828,6 +8828,19 @@ async function touchTargets(locator, expected) {
   assert.deepEqual(hits, Array(expected).fill(true), locator.toString());
 }
 
+async function checkEnlargedMenu(menu, selector) {
+  const clipped = await menu.evaluate((el, selector) => {
+    el.style.fontSize = "26px";
+    el.style.maxWidth = "200px";
+    const clipped = Array.from(el.querySelectorAll(selector)).filter(label =>
+      label.scrollWidth > label.clientWidth + 1 || label.scrollHeight > label.clientHeight + 1
+    ).map(label => label.textContent);
+    el.style.fontSize = el.style.maxWidth = "";
+    return clipped;
+  },selector);
+  assert.deepEqual(clipped, [], "sidebar choices stay readable at twice the default text size");
+}
+
 async function checkSidebarPanels(context, origin, locale, touch = false) {
   const page = await context.newPage();
   try {
@@ -9220,6 +9233,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert(strokes.every(s => s.stroke === s.inherited), 'Descendants inherit the resolved surface stroke');
     const anchor = await more.boundingBox();
     assert.equal(popup.y, anchor.y + anchor.height + 4);
+    await checkEnlargedMenu(choices, ".rsi-panel-label");
     await schedule.click();
     assert(await focused(page.locator('#rsi-schedules-title')));
     const panel = page.locator('#rsi-main-panel');
@@ -9624,6 +9638,7 @@ async function checkWorkspaceActions(context, origin, locale) {
     const selectedGroup = () => header.getByRole('menuitemradio', {checked:true}).first().getAttribute('data-action');
     await options.press('Enter');
     const original = await selectedGroup();
+    await checkEnlargedMenu(header.locator(".rsi-directory-options"), ".rsi-directory-option-label");
     const next = original === 'group-workspace' ? 'group-workspace-tree' : 'group-workspace';
     for (const key of ['Shift+Tab', 'Tab']) {
       await page.keyboard.press('Home');

@@ -845,7 +845,8 @@ grid and plus glyph distinguishes it from the conversation actions menu.
 The More popup opens 4 pixels from its button and uses 288 pixels of width
 where the viewport allows. If it cannot fit above or below, keep a 12px
 viewport margin and scroll vertically, including after a resize. Wrap long
-launcher and contributed action names inside their rows. A non-focusable
+launcher and contributed action names inside their rows. Let the rows
+grow with the browser’s minimum text size. A non-focusable
 separator divides hidden launchers from plugin actions visually and in the
 accessibility tree. It remains visible at 1× and disappears when no launcher
 is hidden. The plugin creation command uses the plugin manager's compact
@@ -1990,6 +1991,8 @@ the viewport with vertical scrolling when needed. Home reveals the first
 group heading as well as its first option. Leave the focus ring clear of
 the menu edges. While scrolling the choices, keep the menu background
 and underlying directory in place.
+Grow headings and rows with the text. Wrap option labels inside the menu
+so the whole choice and its check mark remain visible at larger type sizes.
 On touch screens each option provides a full 44 pixel target.
 Clicking search expands in place
 over 180ms into a 32px `R12` search field (`0.5px` border) while collapsing the
