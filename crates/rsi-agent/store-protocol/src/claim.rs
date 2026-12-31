@@ -274,14 +274,17 @@ impl StoreMailboxSelection {
             ));
         }
         let mut previous = 0;
-        let mut messages = BTreeSet::new();
+        if !super::unique_ids(self.pending.iter().map(|entry| &entry.message_id)) {
+            return Err(StoreError::Corrupt(
+                "mailbox selection repeats a message".into(),
+            ));
+        }
         for entry in &self.pending {
             if entry.accepted_control_seq <= previous
                 || entry.accepted_control_seq > self.durable_control_seq
-                || !messages.insert(&entry.message_id)
             {
                 return Err(StoreError::Corrupt(
-                    "invalid mailbox selection order or identity".into(),
+                    "invalid mailbox selection order".into(),
                 ));
             }
             previous = entry.accepted_control_seq;

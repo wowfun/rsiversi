@@ -513,7 +513,7 @@ impl AtomicSessionAppend {
                     })?;
                     if !matches!(accepted.body(), AgentControlRecordBody::MessageAccepted { message, delivery, .. }
                         if message == input.message.as_ref() && delivery == &input.delivery)
-                        || !command_messages.insert(input.message.message_id.clone())
+                        || !command_messages.insert(&input.message.message_id)
                     {
                         return Err(StoreError::Invalid(
                             "command input differs from its exact domain publication".into(),
@@ -626,13 +626,14 @@ impl AtomicAgentCommit {
                 "atomic Agent guard set exceeds its bounded session count".into(),
             ));
         }
-        let mut guarded = BTreeSet::new();
-        for guard in &self.required_active_activations {
-            if !guarded.insert(&guard.session_id) {
-                return Err(StoreError::Invalid(
-                    "atomic Agent commit repeats an activation guard session".into(),
-                ));
-            }
+        if !unique_ids(
+            self.required_active_activations
+                .iter()
+                .map(|guard| &guard.session_id),
+        ) {
+            return Err(StoreError::Invalid(
+                "atomic Agent commit repeats an activation guard session".into(),
+            ));
         }
         let mut headers = 0_usize;
         let mut bytes = 0_usize;
@@ -1118,18 +1119,21 @@ impl StoreSessionInspection {
             ));
         }
         let mut previous = 0;
-        let mut ids = BTreeSet::new();
-        let mut slots = BTreeSet::new();
+        if !unique_ids(self.pending.iter().map(|entry| &entry.queue_slot.id)) {
+            return Err(StoreError::Corrupt(
+                "Session inspection repeats a queue slot".into(),
+            ));
+        }
+        if !unique_ids(self.pending.iter().map(|entry| &entry.message_id)) {
+            return Err(StoreError::Corrupt(
+                "Session inspection repeats a message".into(),
+            ));
+        }
         for entry in &self.pending {
             entry
                 .queue_slot
                 .validate(entry.accepted_control_seq)
                 .map_err(|error| StoreError::Corrupt(error.to_string()))?;
-            if !slots.insert(&entry.queue_slot.id) {
-                return Err(StoreError::Corrupt(
-                    "Session inspection repeats a queue slot".into(),
-                ));
-            }
             let route_valid = matches!(
                 (entry.delivery, entry.target, entry.bound_turn_id.is_some()),
                 (MessageDelivery::NextTurn, MessageTarget::NextTurn, false)
@@ -1142,7 +1146,6 @@ impl StoreSessionInspection {
                 && entry.bound_turn_id.is_none());
             if entry.accepted_control_seq <= previous
                 || entry.accepted_control_seq > self.durable_control_seq
-                || !ids.insert(&entry.message_id)
                 || !route_valid
             {
                 return Err(StoreError::Corrupt(
@@ -1228,18 +1231,17 @@ pub struct StoreAgentMailboxSummary {
 impl StoreAgentMailboxSummary {
     /// Revalidates the protocol-owned pending-message bound.
     pub fn validate(&self) -> Result<()> {
-        let identities = self
-            .pending_promotable_message_ids
-            .iter()
-            .chain(&self.pending_continuation_ids)
-            .collect::<BTreeSet<_>>();
         let selected =
             self.pending_promotable_message_ids.len() + self.pending_continuation_ids.len();
         if self.pending_count > MAXIMUM_PENDING_AGENT_MESSAGES
             || self.injected_commands > self.pending_count
             || (self.pending_count == 0 && self.first_pending_step_source.is_some())
             || selected > self.pending_count
-            || identities.len() != selected
+            || !unique_ids(
+                self.pending_promotable_message_ids
+                    .iter()
+                    .chain(&self.pending_continuation_ids),
+            )
         {
             return Err(StoreError::Corrupt(
                 "mailbox summary exceeds its bound or repeats a pending identity".into(),
@@ -1262,15 +1264,19 @@ impl StoreAgentMailbox {
             ));
         }
         let mut previous = 0_u64;
-        let mut identities = BTreeSet::new();
+        if !unique_ids(self.pending.iter().map(|entry| &entry.message.message_id)) {
+            return Err(StoreError::Corrupt(
+                "indexed pending mailbox repeats a message".into(),
+            ));
+        }
         for entry in &self.pending {
             entry.validate(self.durable_control_seq)?;
             if !matches!(entry.state, StoreAgentMessageState::Pending)
                 || entry.accepted_control_seq <= previous
-                || !identities.insert(&entry.message.message_id)
             {
                 return Err(StoreError::Corrupt(
-                    "indexed pending mailbox is not strictly ordered and unique".into(),
+                    "indexed pending mailbox is not strictly ordered or contains a settled message"
+                        .into(),
                 ));
             }
             previous = entry.accepted_control_seq;
@@ -1833,16 +1839,15 @@ impl StoreOpenTurnPage {
             ));
         }
         let mut previous = self.after_accepted_seq;
-        let mut identities = BTreeSet::new();
+        if !unique_ids(self.turns.iter().map(|turn| &turn.turn_id)) {
+            return Err(StoreError::Corrupt(
+                "open-turn page repeats a turn identity".into(),
+            ));
+        }
         for turn in &self.turns {
             if turn.accepted_seq <= previous || turn.accepted_seq > self.durable_seq {
                 return Err(StoreError::Corrupt(
                     "open-turn page is not strictly ordered within its watermark".into(),
-                ));
-            }
-            if !identities.insert(&turn.turn_id) {
-                return Err(StoreError::Corrupt(
-                    "open-turn page repeats a turn identity".into(),
                 ));
             }
             previous = turn.accepted_seq;
@@ -3250,13 +3255,13 @@ pub fn validate_activity_cut_selection(sessions: &[SessionId]) -> Result<()> {
     validate_unique_selection(sessions, "activity-cut", MAXIMUM_ACTIVITY_SELECTION)
 }
 
-fn unique_sessions(sessions: &[SessionId]) -> bool {
-    sessions.is_sorted_by(|a, b| a < b)
-        || sessions
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            == sessions.len()
+fn unique_ids<T: Ord>(ids: impl Iterator<Item = T> + Clone) -> bool {
+    if ids.clone().is_sorted_by(|a, b| a < b) {
+        return true;
+    }
+    let mut sorted: Vec<_> = ids.collect();
+    sorted.sort_unstable();
+    sorted.windows(2).all(|pair| pair[0] != pair[1])
 }
 
 fn validate_unique_selection(
@@ -3264,7 +3269,7 @@ fn validate_unique_selection(
     operation: &str,
     maximum: usize,
 ) -> Result<()> {
-    if sessions.is_empty() || sessions.len() > maximum || !unique_sessions(sessions) {
+    if sessions.is_empty() || sessions.len() > maximum || !unique_ids(sessions.iter()) {
         return Err(StoreError::Invalid(format!(
             "{operation} selection must contain 1..={maximum} unique Sessions"
         )));
@@ -3687,6 +3692,40 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn activation_guards_and_mailbox_groups_reject_nonadjacent_duplicates() {
+        let guard = |id: &str| AgentActivationGuard {
+            session_id: SessionId::new(id).unwrap(),
+            activation_id: ActivationId::new("active").unwrap(),
+        };
+        let mut commit = AtomicAgentCommit {
+            sessions: vec![AtomicSessionAppend {
+                session_id: SessionId::new("a").unwrap(),
+                expected_fact_seq: 0,
+                expected_control_seq: 0,
+                header: None,
+                facts: vec![Arc::new(cancellation_fact(1))],
+                controls: vec![],
+            }],
+            required_active_activations: vec![guard("b"), guard("a")],
+            quiescent_descendants_of: None,
+        };
+        commit.validate().unwrap();
+        commit.required_active_activations.push(guard("b"));
+        assert!(matches!(commit.validate(), Err(StoreError::Invalid(_))));
+
+        let [a, b, c] = ["a", "b", "c"].map(|id| MessageId::new(id).unwrap());
+        let mut mailbox = StoreAgentMailboxSummary {
+            pending_count: 3,
+            pending_promotable_message_ids: vec![c.clone(), a],
+            pending_continuation_ids: vec![b],
+            ..Default::default()
+        };
+        mailbox.validate().unwrap();
+        mailbox.pending_continuation_ids[0] = c;
+        assert!(matches!(mailbox.validate(), Err(StoreError::Corrupt(_))));
     }
 
     #[test]

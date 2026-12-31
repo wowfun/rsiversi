@@ -30,7 +30,7 @@ pub const MAXIMUM_ACTIVITY_SELECTION: usize = 64;
 
 /// Validates one exact summary request before Store access.
 pub fn validate_activity_summaries(sessions: &[SessionId]) -> Result<()> {
-    if sessions.len() > MAXIMUM_ACTIVITY_SELECTION || !crate::unique_sessions(sessions) {
+    if sessions.len() > MAXIMUM_ACTIVITY_SELECTION || !crate::unique_ids(sessions.iter()) {
         return Err(StoreError::Invalid(
             "activity summary request exceeds 64 unique identities".into(),
         ));
