@@ -19095,6 +19095,9 @@ async function checkEmptySessionLayout(context, origin, locale) {
     const header = await hero.boundingBox();
     assert(card && Math.abs(header.y + header.height - card.y) < 16);
     assert(Math.abs(header.width - card.width) < 2);
+    const input = await bar.boundingBox();
+    assert(Math.abs(card.x - input.x) < 2 && Math.abs(card.x - header.x) < 2,
+      `Empty Session column starts at ${header.x}, card ${card.x}, composer ${input.x}`);
     const dock = page.locator('[data-slot="conversation.composer.dock"]');
     assert.equal(await dock.locator('[data-composer-stat]').count(), 0);
     await strip.getByRole('button',{name:/Workspace A Card$/}).click();

@@ -964,9 +964,10 @@ can use a shorter composer until the input grows.
 The blank workspace picker and composer share the scroll area.
 Leave 8px between the choices and composer on phones. Only populated
 transcripts need extra clearance for touch controls above the editor.
-In an empty Session the heading, choices and composer share the same
-column and leave room for the docked Session panel. The panel must
-leave every Add and completion option visible and clickable.
+In an empty Session the heading, choices, transcript cards and composer
+share the same column and leave room for the docked Session panel.
+The panel must leave every Add and completion option visible and
+clickable.
 Devices with configuration access can choose a Session mode beside the
 workspace picker. Share the Host roster between the empty view and its
 picker. Hide modes marked hidden. Offer Chat and Legacy modes according

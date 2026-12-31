@@ -4780,7 +4780,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 .rsi-scroll-body::-webkit-scrollbar { width: 5px; }
 .rsi-scroll-body::-webkit-scrollbar-thumb { background: var(--rsi-border); border-radius: var(--rsi-radius-xs); }
-.rsi-conversation-body :is(.rsi-empty-state, .rsi-composer, .rsi-composer-slot > div:not([data-slot-role]), .rsi-stat-dock, [data-slot="conversation.input.dock"], .rsi-interactions) {
+.rsi-conversation-body :is(.rsi-empty-state, .rsi-composer, .rsi-composer-slot > div:not([data-slot-role]), .rsi-stat-dock, [data-slot="conversation.input.dock"], .rsi-interactions),
+.rsi-new-conversation .rsi-surface-strip {
   align-self: flex-start;
   margin-inline-start: calc(var(--rsi-chat-start) - 16px);
 }
@@ -9780,7 +9781,6 @@ select.rsi-models-input {
 
 .rsi-new-conversation .rsi-surface-strip {
   width: var(--rsi-column-width);
-  align-self: center;
   padding-bottom: 8px;
 }
 
