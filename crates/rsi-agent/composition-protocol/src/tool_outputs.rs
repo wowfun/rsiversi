@@ -231,6 +231,31 @@ mod tests {
     }
 
     #[test]
+    fn registration_preserves_the_admitted_wire_catalog() {
+        let output = |schema| ToolOutputDeclaration::new("fixture.output", 1, schema).unwrap();
+        let declarations = [
+            ("empty".into(), output(json!(false))),
+            (
+                "echo".into(),
+                output(json!({"const":{"z":[1.125, true], "a":"text"}})),
+            ),
+        ];
+        let catalog = ToolOutputCatalog::new(declarations.into()).unwrap();
+        let frozen = crate::DomainCatalog::new([catalog.registration().unwrap()]).unwrap();
+        let [state] = frozen.baseline() else {
+            panic!("one output catalog")
+        };
+        assert_eq!(
+            serde_json::to_vec(state.state()).unwrap(),
+            serde_json::to_vec(&catalog).unwrap()
+        );
+        assert_eq!(
+            ToolOutputCatalog::from_baseline(frozen.baseline()).unwrap(),
+            Some(catalog)
+        );
+    }
+
+    #[test]
     fn catalog_admission_and_session_storage_have_distinct_limits() {
         let output = ToolOutputDeclaration::new(
             "fixture.large",

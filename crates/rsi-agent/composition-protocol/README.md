@@ -5,6 +5,12 @@ reserves its name when freezing the Domains. The [Tool limit](../../rsi-tools/pr
 applies to the declarations and names together. A catalog saved in a Session
 must also fit [one Domain state](../session-protocol/README.md).
 
+Registration writes the admitted catalog through the bounded Session
+encoder. Each schema in the resulting JSON must equal the declaration's
+validated schema. This catches values that change representation during
+encoding. It preserves the admitted declaration digest without rebuilding
+or hashing the schema a second time.
+
 The catalog has two read boundaries.
 Recovery validates the complete baseline, including aggregate limits.
 At generation sealing, Composition compares the saved seed with the current

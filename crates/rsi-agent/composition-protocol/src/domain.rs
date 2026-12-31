@@ -133,6 +133,19 @@ impl<T> fmt::Debug for TypedCodec<T> {
 }
 
 impl<T: DeserializeOwned + Send + Sync> TypedCodec<T> {
+    fn new(
+        identity: DomainIdentity,
+        state: DomainStateValue,
+        validation: DomainValidation<T>,
+    ) -> Self {
+        Self {
+            initial: DomainSnapshot::new(identity, state),
+            fork_policy: DomainForkPolicy::Inherit,
+            validation,
+            marker: PhantomData,
+        }
+    }
+
     fn decode(
         &self,
         state: &DomainStateValue,
@@ -191,13 +204,26 @@ impl ToolOutputCatalog {
     /// # Errors
     /// Rejects a catalog that cannot be stored in one Session Domain.
     pub fn registration(&self) -> Result<DomainRegistration> {
-        let definition = DomainDefinition::new(
-            Self::identity(),
-            self,
-            // ToolOutputCatalog validates every declaration on deserialization.
-            DomainValidation::NoReferences(|_| Ok(())),
-        )?;
-        Ok(definition.registration())
+        let identity = Self::identity();
+        let state = encode(&identity, self)?;
+        // Only the arbitrary schema JSON can change shape when parsed back from the wire.
+        for (name, declaration) in self.declarations() {
+            let stored = state
+                .value()
+                .get(name)
+                .and_then(|entry| entry.get("schema"));
+            if rsi_counters::observe!(Verification, stored != Some(declaration.schema())) {
+                return Err(invalid(&identity, "output schema changed during encoding"));
+            }
+        }
+        Ok(DomainRegistration {
+            codec: Arc::new(TypedCodec::<Self>::new(
+                identity,
+                state,
+                // Decoding historical catalogs admits every declaration.
+                DomainValidation::NoReferences(|_| Ok(())),
+            )),
+        })
     }
 }
 
@@ -257,12 +283,7 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainDefinition<T
         state: DomainStateValue,
         validation: DomainValidation<T>,
     ) -> Result<(Self, T)> {
-        let mut codec = TypedCodec {
-            initial: DomainSnapshot::new(identity, state),
-            fork_policy: DomainForkPolicy::Inherit,
-            validation,
-            marker: PhantomData,
-        };
+        let mut codec = TypedCodec::new(identity, state, validation);
         let mut references = ReferenceCollector::default();
         let value = codec.decode(codec.initial.state(), Some(&mut references))?;
         codec.initial = codec.initial.with_references(references);

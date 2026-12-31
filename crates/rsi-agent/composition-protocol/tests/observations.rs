@@ -90,6 +90,7 @@ fn restored_output_catalog() {
         rsi_counters::snapshot(false)[2]
     };
     let fresh = seal_hashes(&AgentGenerationSeed::default());
+    assert_eq!(fresh, 0, "sealing must reuse the admitted schema digest");
     assert_eq!(
         seal_hashes(&AgentGenerationSeed::new(vec![saved]).unwrap()),
         fresh
