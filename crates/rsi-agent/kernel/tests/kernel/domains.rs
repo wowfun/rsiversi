@@ -1955,11 +1955,15 @@ async fn request_evidence_capacity_is_independent_for_fact_and_domain_batches() 
 
 #[derive(Debug)]
 struct RecordingRestore {
+    declared: Option<&'static [&'static str]>,
     pin: AgentCompositionPin,
     seeds: Mutex<Vec<rsi_agent_composition_protocol::AgentGenerationSeed>>,
 }
 #[async_trait]
 impl AgentComposition for RecordingRestore {
+    fn seed_domains(&self) -> Option<&[&str]> {
+        self.declared
+    }
     async fn default_preset_id(&self) -> rsi_agent_composition_protocol::Result<AgentPresetId> {
         Ok(self.pin.preset_id().clone())
     }
@@ -2002,33 +2006,43 @@ async fn cold_projection_and_resume_supply_current_committed_state_to_the_select
         .unwrap();
     run.stop().await;
     let (composition, _) = domain_composition();
-    let recording = Arc::new(RecordingRestore {
-        pin: composition.pin.clone(),
-        seeds: Mutex::new(vec![]),
-    });
-    let kernel = AgentKernel::recover_with_clock(store, recording.clone(), Arc::new(FixedClock))
-        .await
-        .unwrap();
-    kernel.projection_snapshot(&session, None).await.unwrap();
-    kernel.prepare_resume(&session).await.unwrap();
-    assert_eq!(
-        kernel.domain_states(&session).await.unwrap()[0]
-            .snapshot
-            .state()
-            .value(),
-        &serde_json::json!(replacement)
-    );
-    let captures = recording.seeds.lock().unwrap();
-    assert!(captures.len() >= 2);
-    for seed in captures.iter() {
-        assert_eq!(seed.states().len(), 1);
-        assert_eq!(seed.states()[0].identity(), baseline.identity());
+    for declared in [None, Some(&["fixture.plan"][..]), Some(&[][..])] {
+        let recording = Arc::new(RecordingRestore {
+            declared,
+            pin: composition.pin.clone(),
+            seeds: Mutex::new(vec![]),
+        });
+        let kernel =
+            AgentKernel::recover_with_clock(store.clone(), recording.clone(), Arc::new(FixedClock))
+                .await
+                .unwrap();
+        kernel.projection_snapshot(&session, None).await.unwrap();
+        kernel.prepare_resume(&session).await.unwrap();
         assert_eq!(
-            seed.states()[0].state().value(),
+            kernel.domain_states(&session).await.unwrap()[0]
+                .snapshot
+                .state()
+                .value(),
             &serde_json::json!(replacement)
         );
+        let captures = recording.seeds.lock().unwrap();
+        assert!(captures.len() >= 2);
+        for seed in captures.iter() {
+            if declared == Some(&[]) {
+                assert!(
+                    seed.states().is_empty(),
+                    "Session state leaked into activation"
+                );
+                continue;
+            }
+            assert_eq!(seed.states().len(), 1);
+            assert_eq!(seed.states()[0].identity(), baseline.identity());
+            assert_eq!(
+                seed.states()[0].state().value(),
+                &serde_json::json!(replacement)
+            );
+        }
     }
-    drop(captures);
 }
 
 #[tokio::test]

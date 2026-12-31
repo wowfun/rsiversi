@@ -93,8 +93,8 @@ impl AgentCompositionSource for SeededSource {
         self.source.session_pin(header, seed)
     }
 
-    fn live_seed_domains(&self) -> &'static [&'static str] {
-        &[rsi_mcp::MANIFEST_DOMAIN, rsi_retrieval::CONFIG_DOMAIN]
+    fn seed_domains(&self) -> Option<&[&str]> {
+        Some(&[rsi_mcp::MANIFEST_DOMAIN, rsi_retrieval::CONFIG_DOMAIN])
     }
 
     fn catalog_snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {

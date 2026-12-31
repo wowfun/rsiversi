@@ -92,8 +92,8 @@ impl AgentCompositionSource for Source {
         self.live.fetch_add(1, Ordering::Relaxed);
         Ok(self.current.lock().unwrap().clone())
     }
-    fn live_seed_domains(&self) -> &'static [&'static str] {
-        &["fixture.manifest"]
+    fn seed_domains(&self) -> Option<&[&str]> {
+        Some(&["fixture.manifest"])
     }
     fn catalog_snapshot(&self) -> rsi_meta_profile::Result<Arc<AgentCompositionSnapshot>> {
         Ok(Arc::new(
@@ -206,8 +206,17 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
     let restored = service.pin(&id, Some(&saved)).await.unwrap();
     assert_eq!(restored.tools().definitions()[0].name(), "alpha");
     assert_eq!(restored.domains().baseline(), alpha.domains().baseline());
-    let again = service.pin(&id, Some(&saved)).await.unwrap();
-    assert_eq!(restored.source_digest(), again.source_digest());
+    let progress = DomainSnapshot::new(
+        DomainIdentity::new("fixture.cursor", 1).unwrap(),
+        DomainStateValue::new(42.into()).unwrap(),
+    );
+    let advanced = AgentGenerationSeed::from_session(
+        std::iter::once(&progress).chain(alpha.domains().baseline()),
+        service.seed_domains(),
+    )
+    .unwrap();
+    let again = service.pin(&id, Some(&advanced)).await.unwrap();
+    assert!(restored.same_generation(&again));
     assert_eq!(*factory.activated.lock().unwrap(), [false, false, true]);
     let invalid = service
         .pin(

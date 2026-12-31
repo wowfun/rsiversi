@@ -940,13 +940,7 @@ impl AgentKernel {
         let selected = header
             .for_preset(selection.preset().unwrap_or(header.agent_preset_id()))
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let states = page
-            .states
-            .iter()
-            .map(|state| state.snapshot.clone())
-            .collect();
-        let seed = rsi_agent_composition_protocol::AgentGenerationSeed::new(states)
-            .map_err(turn_composition_error)?;
+        let seed = self.generation_seed(page)?;
         Ok(self
             .inner
             .composition

@@ -186,6 +186,10 @@ struct CompositionService {
 
 #[async_trait]
 impl AgentComposition for CompositionService {
+    fn seed_domains(&self) -> Option<&[&str]> {
+        self.state.source.seed_domains()
+    }
+
     async fn prepare_update(
         &self,
         header: &rsi_agent_session_protocol::SessionHeader,
@@ -779,10 +783,12 @@ impl CompositionState {
         saved: &[rsi_agent_session_protocol::DomainSnapshot],
     ) -> rsi_agent_composition_protocol::Result<PreparedGeneration> {
         let row = self.row(preset_id)?;
-        let catalog_only = self.source.live_seed_domains().iter().all(|name| {
-            saved
-                .binary_search_by(|state| state.identity().id().cmp(name))
-                .is_ok()
+        let catalog_only = self.source.seed_domains().is_some_and(|names| {
+            names.iter().all(|name| {
+                saved
+                    .binary_search_by(|state| state.identity().id().cmp(name))
+                    .is_ok()
+            })
         });
         let flight = {
             let mut preparing = row.preparing.lock().expect("preparation flight poisoned");

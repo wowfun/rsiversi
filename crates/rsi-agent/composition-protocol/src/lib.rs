@@ -411,6 +411,12 @@ impl fmt::Debug for AgentCompositionPin {
 /// Standing Agent-generation resolver.
 #[async_trait]
 pub trait AgentComposition: fmt::Debug + Send + Sync + 'static {
+    /// Names all saved Domain inputs used by plugins during activation.
+    /// Unrestricted providers receive the entire current cut. Sealing inputs are implicit.
+    fn seed_domains(&self) -> Option<&[&str]> {
+        None
+    }
+
     /// Captures changed executable inputs before Kernel reads current Domain state.
     /// Immutable custom providers need no update preparation.
     ///

@@ -33,6 +33,30 @@ impl PartialEq for AgentGenerationSeed {
 }
 impl Eq for AgentGenerationSeed {}
 impl AgentGenerationSeed {
+    /// Takes the activation and catalog sealing inputs from an ordered Session cut.
+    ///
+    /// # Errors
+    /// Rejects invalid ordering and aggregate size as in [`Self::new`].
+    pub fn from_session<'a>(
+        states: impl Iterator<Item = &'a DomainSnapshot>,
+        declared: Option<&[&str]>,
+    ) -> Result<Self> {
+        use rsi_agent_session_protocol::{PLUGIN_RECORDS_DOMAIN, SessionPermission};
+        let Some(names) = declared else {
+            return Self::new(states.cloned().collect());
+        };
+        let inputs = states.filter(|state| {
+            let name = state.identity().id();
+            matches!(
+                name,
+                SessionPermission::DOMAIN
+                    | PLUGIN_RECORDS_DOMAIN
+                    | crate::ToolOutputCatalog::DOMAIN
+            ) || names.contains(&name)
+        });
+        Self::new(inputs.cloned().collect())
+    }
+
     /// Admits sorted unique values under existing Domain and baseline bounds.
     ///
     /// # Errors
@@ -204,6 +228,28 @@ mod tests {
             DomainStateValue::new(value).unwrap(),
         )
     }
+    #[test]
+    fn session_inputs_keep_the_exact_sealing_state_even_with_retired_owners() {
+        let current = [
+            state("fixture.manifest", "stored".into()),
+            state("fixture.unrelated", true.into()),
+            state("rsi.permission", "permission".into()),
+            state("rsi.plugin-records", "record".into()),
+            state("rsi.tools.outputs", "old".into()),
+        ];
+        let saved =
+            AgentGenerationSeed::from_session(current.iter(), Some(&["fixture.manifest"])).unwrap();
+        assert_eq!(saved.states().len(), 4);
+        assert_eq!(&saved.states()[1..], &current[2..]);
+        assert_eq!(saved.states()[0], current[0]);
+        let inputs = AgentGenerationInputs::new(saved, true);
+        let expected = DomainIdentity::new("fixture.manifest", 2).unwrap();
+        assert!(matches!(
+            inputs.seed_state(&expected),
+            Err(AgentCompositionError::UnsupportedSeedCodec { .. })
+        ));
+    }
+
     #[test]
     fn empty_inputs_share_the_digest_and_lookup_requires_the_exact_codec() {
         let default = AgentGenerationSeed::default();

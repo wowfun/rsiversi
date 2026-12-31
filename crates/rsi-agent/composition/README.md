@@ -174,8 +174,11 @@ It supplies `AgentCompositionContract`; it does
 not expose preset locations, the Tool registrar, a mutable Host catalog, or a
 resolver to Agent consumers.
 
-The executable catalog and compiler are always current. A source may identify
-live defaults by Domain name. Catalog inspection needs none of these defaults.
+The executable catalog and compiler are always current. A source can declare
+the Domain names of all inputs its plugins consume before sealing. This same
+declaration selects [saved inputs](../composition-protocol/README.md) and
+identifies which live defaults the executable catalog alone omits.
+Catalog inspection needs none of these defaults.
 Restoration and Step selection can omit the live lookup when the saved states or
 the current generation already include all those names. The generation's Domains
 stay present in its Session through adoption. Saved values win by name, including

@@ -932,9 +932,11 @@ Cold resume and cold resource/projection reads obtain immutable Header metadata
 and prepare history for the current Domain cut. During ready-message activation
 the scheduler passes the Header checked for execution admission into cold resume.
 A competing load takes precedence, and hydration still checks the Domain cut.
-The committed selection on that cut selects a matching retained pin first. Only a new composition needs an opaque
-seed built from the snapshots. Resume checks still-declared states during
-adoption. Read-only resolution checks them against the selected catalog without
+The committed selection on that cut selects a matching retained pin first.
+Cold selection, preset changes and generation adoption take their
+[composition inputs](../composition-protocol/README.md) from the current page.
+Resume checks all still-declared states during adoption, including those no
+plugin needs at activation. Read-only resolution checks them against the selected catalog without
 adopting it. Both use the [catalog's admission rules](../composition-protocol/README.md#typed-domain-proposals)
 once per retained state for that read. Hydration independently admits the cut it publishes.
 The Kernel never decodes an integration's manifest

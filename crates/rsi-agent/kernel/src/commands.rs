@@ -127,13 +127,7 @@ impl SessionCommands for AgentKernel {
         let selected = header
             .for_preset(&preset)
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        let seed = rsi_agent_composition_protocol::AgentGenerationSeed::new(
-            page.states
-                .iter()
-                .map(|state| state.snapshot.clone())
-                .collect(),
-        )
-        .map_err(turn_composition_error)?;
+        let seed = self.generation_seed(&page)?;
         let pin = self
             .inner
             .composition

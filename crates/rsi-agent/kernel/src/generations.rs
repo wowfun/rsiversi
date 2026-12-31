@@ -164,6 +164,17 @@ impl PreparedGeneration {
 }
 
 impl AgentKernel {
+    pub(super) fn generation_seed(
+        &self,
+        page: &rsi_agent_store_protocol::StoreDomainStatePage,
+    ) -> TurnResult<AgentGenerationSeed> {
+        AgentGenerationSeed::from_session(
+            page.states.iter().map(|state| &state.snapshot),
+            self.inner.composition.seed_domains(),
+        )
+        .map_err(turn_composition_error)
+    }
+
     pub(super) async fn prepare_cold_generation(
         &self,
         header: &SessionHeader,
@@ -403,13 +414,7 @@ impl AgentKernel {
             .await
             .map_err(turn_store_error)?;
         drop(admission);
-        let seed = AgentGenerationSeed::new(
-            page.states
-                .iter()
-                .map(|state| state.snapshot.clone())
-                .collect(),
-        )
-        .map_err(turn_composition_error)?;
+        let seed = self.generation_seed(&page)?;
         let composition = candidate
             .build(&seed)
             .await

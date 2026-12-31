@@ -1069,8 +1069,10 @@ Standard composition includes the default-off [retrieval owner](../../rsi-retrie
 Product composition sources merge its exact configuration Domain with other
 pre-seal inputs. Native Loader and generic Agent code do not own web policy.
 
-The integration source supplies the MCP manifest and retrieval configuration
-as [generation defaults](../../rsi-agent/composition/README.md). Fresh and
+The integration source declares the MCP manifest and retrieval configuration
+as its complete plugin [generation inputs](../../rsi-agent/composition/README.md).
+Ordinary Session state such as workspace context changes independently of
+the executable Tool catalog. Fresh and
 incomplete inputs check both owners before reusing a merged seed. The cache
 compares the immutable inputs directly. It retains neither a compiler nor
 executable authority. A saved Session with both Domains uses its own values.

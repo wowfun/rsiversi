@@ -606,8 +606,14 @@ derived and never written back as domain state or used as mutation authority.
 
 A bounded `AgentGenerationSeed` carries structurally validated opaque Domain
 snapshots into composition before private registrars and plugin activation. Fresh
-builds use the source snapshot's current seed; restoring builds receive the stored
-current Session state explicitly. The combined seed is at most 128 sorted domains and 2 MiB in
+builds use the source snapshot's current seed. For a saved Session, a composition
+provider may name the complete set of Domains its plugins read during activation.
+An unrestricted provider receives all saved states. The protocol always includes
+saved permission, plugin records and historical Tool outputs for sealing, even
+when a plugin has been removed. Selection uses the Domain name so a changed
+codec still reaches its owner. All snapshots come from the same current Session
+cut. This selection has no effect on admission or recovery of that cut.
+The combined seed is at most 128 sorted domains and 2 MiB in
 aggregate, with the existing 256 KiB per-state limit. Equality compares
 [exact snapshot encodings](../session-protocol/README.md#session-commands)
 in place, including exact number text, object order and reference edges.

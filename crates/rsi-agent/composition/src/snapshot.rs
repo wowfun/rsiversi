@@ -175,10 +175,10 @@ pub trait AgentCompositionSource: fmt::Debug + Send + Sync + 'static {
         let _ = (header, seed);
         Ok(None)
     }
-    /// Names supplied by live defaults that the executable catalog alone omits.
-    /// A source without separate defaults needs only the ordinary snapshot.
-    fn live_seed_domains(&self) -> &'static [&'static str] {
-        &[]
+    /// Complete plugin inputs for activation, also supplied as live defaults.
+    /// An unrestricted source receives all saved Domains and supplies its full snapshot.
+    fn seed_domains(&self) -> Option<&[&str]> {
+        None
     }
 
     /// Captures the same executable authority without consulting live defaults.
