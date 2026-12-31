@@ -627,7 +627,14 @@ impl ExecutionLease {
             }
         })
         .await?;
-        if plan.stamp.extra_workspaces != admitted {
+        // Path equality would interpret a remote spelling using the Host's separators.
+        if !plan
+            .stamp
+            .extra_workspaces
+            .iter()
+            .map(|path| path.as_os_str())
+            .eq(admitted.iter().map(|path| path.as_os_str()))
+        {
             return Err(ProcessError::Unsupported);
         }
         if source_reader

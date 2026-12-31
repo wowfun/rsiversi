@@ -63,6 +63,7 @@ impl ExecutionAdmission for Gate {
 struct Events {
     starts: AtomicUsize,
     prepares: AtomicUsize,
+    prepared_roots: Vec<std::path::PathBuf>,
     writes: AtomicUsize,
     resizes: AtomicUsize,
     reads: AtomicUsize,
@@ -281,7 +282,9 @@ impl ExecutionBackend for Backend {
         _: Vec<std::path::PathBuf>,
     ) -> PResult<BackendPlan> {
         self.0.prepares.fetch_add(1, Ordering::SeqCst);
-        Ok(BackendPlan::new((), stamp()))
+        let mut stamp = stamp();
+        stamp.extra_workspaces.clone_from(&self.0.prepared_roots);
+        Ok(BackendPlan::new((), stamp))
     }
     async fn spawn(
         &self,
@@ -928,6 +931,29 @@ async fn prepare(lease: &ExecutionLease) -> PreparedProcess {
         .prepare(request().map_program(|_| program))
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn workspace_stamp_preserves_the_exact_target_spelling() {
+    let events = Arc::new(Events {
+        prepared_roots: vec!["/work/extra".into()],
+        ..Default::default()
+    });
+    let granted = provider(&events, Some('a'), 1, 1)
+        .lease(Arc::new(Gate::default()))
+        .unwrap();
+    for root in ["/work/extra", "/work/extra/", r"/work\extra"] {
+        let lease = granted.with_workspace_roots(vec![root.into()]);
+        let program = lease.resolve_program("fixture").await.unwrap();
+        let mut input = request().map_program(|_| program);
+        input.mode = SandboxMode::WorkspaceWrite;
+        let result = lease.prepare(input).await;
+        if root == "/work/extra" {
+            result.unwrap();
+        } else {
+            assert!(matches!(result, Err(ProcessError::Unsupported)), "{root}");
+        }
+    }
 }
 
 #[tokio::test]

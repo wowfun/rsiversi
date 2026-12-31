@@ -1283,15 +1283,20 @@ async fn turn_roots_follow_the_initial_registration_only_on_next_turn_and_exact_
         )
         .unwrap(),
     );
+    // On Unix the candidate also exists locally, but only the target may answer.
+    #[cfg(not(windows))]
     let extra = tempfile::tempdir().unwrap();
-    // The absolute path also exists on this machine. Only the selected SSH provider may answer.
-    let path = extra.path().to_str().unwrap().to_owned();
+    #[cfg(not(windows))]
+    let path = extra.path().to_str().unwrap();
+    // A literal backslash in a POSIX name does not put this sibling under main.
+    #[cfg(windows)]
+    let path = r"/work/main\peer";
     let reads = Arc::new(AtomicUsize::new(0));
     let gate = Arc::new(execution_fixture::Gate::default());
     let execution = execution_fixture::lease_with_canonical_path(
         location,
         gate.clone(),
-        path.clone(),
+        path.to_owned(),
         reads.clone(),
     );
     let other =
@@ -1314,13 +1319,16 @@ async fn turn_roots_follow_the_initial_registration_only_on_next_turn_and_exact_
     };
     let mut first = claim(1);
     first.readmit_workspace(&service).await.unwrap();
-    *registry.1.write().unwrap() = vec!["/work/main/already-covered".into(), path.clone()];
+    *registry.1.write().unwrap() = vec!["/work/main/already-covered".into(), path.to_owned()];
     first.readmit_workspace(&service).await.unwrap();
     assert!(first.execution().unwrap().workspace_roots().is_empty());
     assert_eq!(reads.load(Ordering::SeqCst), 0);
     let mut next = claim(2);
     next.readmit_workspace(&service).await.unwrap();
-    assert_eq!(next.execution().unwrap().workspace_roots(), &[extra.path()]);
+    assert_eq!(
+        next.execution().unwrap().workspace_roots(),
+        &[Path::new(path)]
+    );
     assert!(execution.workspace_roots().is_empty());
     assert!(matches!(
         service.readmit(&workspace_id(), &header, &other).await,
