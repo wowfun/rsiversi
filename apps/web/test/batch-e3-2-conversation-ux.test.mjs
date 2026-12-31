@@ -27,6 +27,7 @@ import {
   compactSnippet,
   reasoningPreview,
   projectFoldedChatItems,
+  stepLabel,
 } from "../src/features/conversation/process-folding.ts";
 import { createUserText } from "../src/features/secret-mask/user-message.ts";
 import { createTurnOutlineRail } from "../src/features/conversation/turn-outline.ts";
@@ -1552,11 +1553,43 @@ test("context and prompt receipts preserve the group's actual tool activity", ()
     const turns = assembleConversationTurns(entries);
     const rows = projectFoldedChatItems(turns,{viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"},
       new Map(),{lastTurnRunning:true});
-    return rows.find(row => row.kind === "step-fold").activity;
+    return stepLabel(rows.find(row => row.kind === "step-fold"));
   };
-  assert.equal(activity(),"context");
-  assert.equal(activity("bash","pwsh"),"command");
-  assert.equal(activity("bash","read"),"work");
+  setLocale("en");
+  assert.equal(activity(),"Context");
+  assert.equal(activity("bash","pwsh"),"Commands");
+  assert.equal(activity("bash","read"),"Commands and file reads");
+});
+
+test("step titles describe nested work in display order without implying a Tool ran", async () => {
+  const tool = (id, toolName, parent, ordinal) => ({
+    id, effectId:id, role:"tool", toolName, turnId:"one", text:"",
+    ...(parent && {subcall:{parent_effect_id:parent, ordinal}}),
+  });
+  const step = (...entries) => projectFoldedChatItems(assembleConversationTurns(entries),
+    {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"}, new Map(),
+    {lastTurnRunning:true}).find(item => item.kind === "step-fold");
+  const program = tool("root", "run_code");
+  const command = tool("command", "bash", "root", 1);
+  const duplicate = tool("other", "pwsh", "root", 2);
+  const read = tool("read", "read", "root", 3);
+  const edit = tool("edit", "write", "root", 4);
+  const pair = step(duplicate, command, program);
+  const triple = step(read, command, duplicate, program);
+  const many = step(tool("last","grep","root",5), read, edit, command, program);
+  setLocale("en");
+  assert.equal(stepLabel(step({...tool("denied","bash"), review:"AUTO_REVIEW_DENIED",isError:true})), "Commands");
+  assert.equal(stepLabel(pair), "Code and commands");
+  assert.equal(stepLabel(triple), "Code, commands and file reads");
+  assert.equal(stepLabel(many), "Code, commands, file reads and more");
+  await setLocale("zh-CN");
+  try {
+    assert.equal(stepLabel(pair), "代码和命令");
+    assert.equal(stepLabel(triple), "代码、命令和文件读取");
+    assert.equal(stepLabel(many), "代码、命令、文件读取等");
+  } finally {
+    setLocale("en");
+  }
 });
 
 test("work details distinguish running and historical groups and preserve every requested reply", () => {

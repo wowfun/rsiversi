@@ -1383,10 +1383,13 @@ use the spaces between consecutive process rows for their touch targets.
 Keep the open Inspect pill 22 px tall within a 44 px target. Its hit area
 starts below the output and ends before the answer. Wrapping action rows
 must leave the last button clear of the composer.
-Step groups lead with a disclosure chevron. A group containing context
-and one kind of tool names the tool activity. For a settled group with
-only reasoning, label the group Analysis and the individual disclosure
-Think. The group name conveys no completion outcome.
+Step groups lead with a disclosure chevron. Name up to three distinct
+Tool activities in display order, including nested Program calls even
+when folded. Indicate additional kinds without listing every call.
+Context alone keeps its own title. With Tools it gives way to their
+activities. Use neutral labels so a denied action never reads as executed.
+For a settled group with only reasoning, label the group Analysis and
+the individual disclosure Think.
 Chat groups Program subcalls beneath their coordinator in admission
 order. The header shows the common activity or Tool call for mixed actions,
 the count for several calls, and the authored description. One Inspect

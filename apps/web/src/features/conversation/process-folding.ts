@@ -65,27 +65,40 @@ export interface TurnTail {
   compare: boolean;
 }
 
+type ToolActivity = ReturnType<typeof toolActivity>;
+
 export interface StepDisclosure {
   kind: "step-fold";
   key: string;
   turnNumber: number;
-  activity: string;
+  activity: "" | "context" | ToolActivity;
+  /** The first two additional kinds are named. A third adds “and more”. */
+  related?: ToolActivity[];
   reasoningPreview: string;
   expanded: boolean;
   isStreaming: boolean;
 }
 
-export function stepLabel(step: StepDisclosure) {
-  switch (step.activity) {
-    case "": return t(step.isStreaming ? "fold.working" : "fold.analysis");
-    case "context": return t("fold.context");
-    case "work": return t("fold.activityWork");
-    case "read": return t("fold.activityReadFiles");
-    case "command": return t("fold.activityRunCommands");
-    case "edit": return t("fold.activityEditFiles");
-    case "search": return t("fold.activitySearch");
-    default: return t("tool.activity." + step.activity);
+function describeTool(step: StepDisclosure, entry: ConversationEntry, children: AssembledTurn["subcallsByEffect"]) {
+  const kind = toolActivity(entry.toolName);
+  if (!step.activity || step.activity === "context") step.activity = kind;
+  else if (step.activity !== kind && !step.related?.includes(kind)) (step.related ??= []).push(kind);
+  const nested = entry.effectId && children?.get(entry.effectId);
+  if (nested) for (const child of nested) {
+    if (step.related?.length === 3) break;
+    describeTool(step, child, children);
   }
+}
+
+export function stepLabel(step: StepDisclosure) {
+  if (!step.activity) return t(step.isStreaming ? "fold.working" : "fold.analysis");
+  if (step.activity === "context") return t("fold.context");
+  const first = t("fold.tool." + step.activity);
+  if (!step.related) return first;
+  const second = t("fold.tool." + step.related[0]).toLowerCase();
+  if (step.related.length === 1) return t("fold.pair", {first, second});
+  const third = t("fold.tool." + step.related[1]).toLowerCase();
+  return t(step.related.length === 2 ? "fold.triple" : "fold.more", {first, second, third});
 }
 
 interface TurnFold {
@@ -494,9 +507,8 @@ export function projectFoldedChatItems(
               activity:"", reasoningPreview:"", isStreaming:false};
             items.push(step);
           }
-          if (entry.role === "tool") {
-            const activity = toolActivity(entry.toolName);
-            step.activity = step.activity && step.activity !== "context" && step.activity !== activity ? "work" : activity;
+          if (entry.role === "tool" && step.related?.length !== 3) {
+            describeTool(step, entry, turn.subcallsByEffect);
           } else if (entry.role === "system" && !step.activity) {
             step.activity = "context";
           }
