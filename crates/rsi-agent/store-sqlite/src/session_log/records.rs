@@ -359,7 +359,7 @@ mod tests {
 
     #[test]
     fn parity_observer_equivalence() {
-        use crate::session_log::{compress, decompress_frame, session_digest_hex};
+        use crate::session_log::{compress_frame, decompress_frame, session_digest_hex};
         use rsi_agent_session_protocol::SessionId;
         use rsi_api_protocol::mux::{
             MuxFrameKind, MuxServerFrame, MuxServerTextFrame, decode_mux_binary_chunk,
@@ -378,7 +378,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let digest = session_digest_hex(&SessionId::new("example").unwrap());
         let path = home.path().join(format!("{digest}.log.zst"));
-        std::fs::write(&path, compress(&line, false).unwrap()).unwrap();
+        std::fs::write(&path, compress_frame(&line).unwrap()).unwrap();
         let saved = std::fs::read(path).unwrap();
         let raw = decompress_frame(&saved, line.len()).unwrap();
         assert_eq!(raw, line);

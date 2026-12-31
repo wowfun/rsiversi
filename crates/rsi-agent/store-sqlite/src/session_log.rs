@@ -683,13 +683,7 @@ const SESSION_LOG_DICT_MIN_RAW_BYTES: usize = 4 * 1024;
 fn encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
     static DICT: std::sync::OnceLock<zstd::dict::EncoderDictionary<'static>> =
         std::sync::OnceLock::new();
-    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 3))
-}
-
-fn sealed_encoder_dict() -> &'static zstd::dict::EncoderDictionary<'static> {
-    static DICT: std::sync::OnceLock<zstd::dict::EncoderDictionary<'static>> =
-        std::sync::OnceLock::new();
-    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 4))
+    DICT.get_or_init(|| zstd::dict::EncoderDictionary::copy(SESSION_LOG_ZSTD_DICT, 2))
 }
 
 fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
@@ -713,7 +707,6 @@ struct ScanDecoders {
 
 static PLAIN_COMPRESSORS: EncoderPool = [FrameCache::new()];
 static DICT_COMPRESSORS: EncoderPool = [FrameCache::new()];
-static SEALED_DICT_COMPRESSORS: EncoderPool = [FrameCache::new()];
 static PLAIN_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
 static DICT_DECOMPRESSORS: DecoderPool = [const { FrameCache::new() }; 2];
 #[derive(Clone, Default)]
@@ -786,13 +779,9 @@ fn release_if_idle<T>(cache: &FrameCache<T>, empty: impl FnOnce() -> T) {
 
 /// Releases the backing memory of idle codec and session-log caches.
 pub fn trim_idle_caches() {
-    for pool in [
-        &PLAIN_COMPRESSORS,
-        &DICT_COMPRESSORS,
-        &SEALED_DICT_COMPRESSORS,
-    ]
-    .into_iter()
-    .flatten()
+    for pool in [&PLAIN_COMPRESSORS, &DICT_COMPRESSORS]
+        .into_iter()
+        .flatten()
     {
         release_if_idle(pool, || None);
     }
@@ -840,21 +829,15 @@ fn run_codec<T>(
 }
 
 pub(super) fn compress_frame(raw: &[u8]) -> Result<Vec<u8>> {
-    compress(raw, false)
-}
-
-fn compress(raw: &[u8], sealed: bool) -> Result<Vec<u8>> {
     let mut frame = Vec::with_capacity(zstd::compress_bound(raw.len()));
-    compress_into(raw, sealed, &mut frame)?;
+    compress_into(raw, &mut frame)?;
     Ok(frame)
 }
 
-fn compress_into(raw: &[u8], sealed: bool, out: &mut Vec<u8>) -> Result<()> {
+fn compress_into(raw: &[u8], out: &mut Vec<u8>) -> Result<()> {
     let plain = raw.len() < SESSION_LOG_DICT_MIN_RAW_BYTES;
     let pool = if plain {
         &PLAIN_COMPRESSORS
-    } else if sealed {
-        &SEALED_DICT_COMPRESSORS
     } else {
         &DICT_COMPRESSORS
     };
@@ -865,11 +848,7 @@ fn compress_into(raw: &[u8], sealed: bool, out: &mut Vec<u8>) -> Result<()> {
             let mut encoder = if plain {
                 zstd::bulk::Compressor::new(1)
             } else {
-                zstd::bulk::Compressor::with_prepared_dictionary(if sealed {
-                    sealed_encoder_dict()
-                } else {
-                    encoder_dict()
-                })
+                zstd::bulk::Compressor::with_prepared_dictionary(encoder_dict())
             }
             .map_err(error)?;
             encoder.include_checksum(true).map_err(error)?;
@@ -979,7 +958,7 @@ pub(super) fn append_index_frame(blob: &mut Vec<u8>, header: &[u8], json: &[u8])
     let start = blob.len();
     let raw_len = u32::try_from(json.len()).expect("bounded session index");
     blob.extend_from_slice(&raw_len.to_le_bytes());
-    compress_into(json, false, blob)?;
+    compress_into(json, blob)?;
     if rsi_counters::observe!(
         Budgets,
         blob.len() - start > MAXIMUM_SESSION_INDEX_BLOB_BYTES
@@ -1014,9 +993,8 @@ impl TailBuffers {
             if self.log.is_empty() {
                 self.log.extend_from_slice(&[0; 4]);
             }
-            let full = block.len() == TAIL_BLOCK;
-            compress_into(block, full, &mut self.log)?;
-            if full {
+            compress_into(block, &mut self.log)?;
+            if block.len() == TAIL_BLOCK {
                 self.prefix_end = self.log.len();
             }
         }
@@ -2353,7 +2331,7 @@ impl PendingLogWrite {
 fn append_sealed_frame(frames: &mut Vec<u8>, raw: &[u8]) -> Result<u32> {
     let start = frames.len();
     frames.reserve(zstd::compress_bound(raw.len()));
-    compress_into(raw, true, frames)?;
+    compress_into(raw, frames)?;
     Ok(u32::try_from(frames.len() - start).expect("bounded session frame"))
 }
 
@@ -4366,6 +4344,32 @@ mod frame_tests {
     }
 
     #[test]
+    fn sealing_and_indexing_use_the_same_checksummed_frame() {
+        let mut raw = Vec::new();
+        for n in 0..512 {
+            writeln!(
+                raw,
+                "turn-{} claimed message {}, control {n}",
+                n / 3,
+                n % 37
+            )
+            .unwrap();
+        }
+        let raw = raw.as_slice();
+        let mut sealed = vec![1, 2, 3];
+        let written = append_sealed_frame(&mut sealed, raw).unwrap();
+        let mut index = Vec::new();
+        append_index_frame(&mut index, &[], raw).unwrap();
+        let (encoded, length) = index_frame(&index).unwrap();
+        assert_eq!(length, raw.len());
+        assert_eq!(written as usize, encoded.len());
+        assert_eq!(&sealed[3..], encoded);
+        assert_eq!(decompress_frame(encoded, length).unwrap(), raw);
+        *sealed.last_mut().unwrap() ^= 1;
+        assert!(decompress_frame(&sealed[3..], length).is_err());
+    }
+
+    #[test]
     fn prepared_log_reads_reuse_independent_column_limits() {
         use crate::catalog_records::{
             MAXIMUM_LOG_BLOB_BYTES as LOG, MAXIMUM_SESSION_META_BYTES as META,
@@ -4514,7 +4518,7 @@ mod frame_tests {
             let expected = if full == 0 {
                 0
             } else {
-                4 + full * compress(&tail.raw[..TAIL_BLOCK], true).unwrap().len()
+                4 + full * compress_frame(&tail.raw[..TAIL_BLOCK]).unwrap().len()
             };
             assert_eq!(tail.prefix_end, expected);
             append_log_index(&mut tail.log, b"{}").unwrap();
@@ -4594,7 +4598,7 @@ mod frame_tests {
             let start = decoded.as_ptr();
             decoded.extend_from_slice(&[b'y'; 512]);
             assert_eq!(decoded.as_ptr(), start);
-            let sealed = compress(&decoded, true).unwrap();
+            let sealed = compress_frame(&decoded).unwrap();
             assert_eq!(decompress_frame(&sealed, decoded.len()).unwrap(), decoded);
             assert!(matches!(
                 decode_frame(&frame, size - 1, 512),
@@ -4820,9 +4824,9 @@ mod frame_tests {
 
     #[test]
     fn trim_idle_caches_preserves_round_trip() {
-        for (size, sealed) in [(1024, false), (8192, false), (8192, true)] {
+        for size in [1024, 8192] {
             let payload = vec![42; size];
-            let compressed = compress(&payload, sealed).unwrap();
+            let compressed = compress_frame(&payload).unwrap();
             assert_eq!(decompress_frame(&compressed, size).unwrap(), payload);
             trim_idle_caches();
             assert_eq!(decompress_frame(&compressed, size).unwrap(), payload);

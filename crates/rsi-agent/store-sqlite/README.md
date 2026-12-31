@@ -449,8 +449,8 @@ its sync.
 
 All frames use Zstandard with a checksum. Frames below 4 KiB raw use
 level 1. Larger frames use the static `session_log_dict.txt` dictionary
-with level 3 for the mutable suffix and indexes, level 4 for complete
-blocks and sealed frames. Each tier retains at most one compressor and two
+with a single level 2 encoder for indexes, open tails and sealed frames.
+Each tier retains at most one compressor and two
 decompressors across threads. A codec operation takes the first free slot
 without waiting and returns the codec there on success. If all slots are
 busy it uses a temporary codec. Idle reclamation skips active slots.
