@@ -7,7 +7,10 @@ use rsi_counters::Mutex;
 use std::{
     io,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 use tokio::{
@@ -119,6 +122,7 @@ impl Drop for Delivery {
                 .get_mut(&self.id)
                 .expect("delivery owns its stream")
                 .finished = true;
+            self.activity.flush_pending.store(true, Ordering::Release);
             drop(state);
             self.activity.changed.wake();
         }
@@ -133,8 +137,16 @@ struct FrameOwner {
 impl Drop for FrameOwner {
     fn drop(&mut self) {
         if self.streaming {
-            self.delivery
-                .update(|stream| *stream.frames.as_mut().expect("queued frame") -= 1);
+            self.delivery.update(|stream| {
+                let outstanding = stream.frames.as_mut().expect("queued frame");
+                *outstanding -= 1;
+                if *outstanding == 0 {
+                    self.delivery
+                        .activity
+                        .flush_pending
+                        .store(true, Ordering::Release);
+                }
+            });
         }
     }
 }
@@ -234,6 +246,7 @@ pub(crate) struct Activity {
     idle: watch::Sender<Option<tokio::time::Instant>>,
     closed: tokio_util::sync::CancellationToken,
     changed: AtomicWaker,
+    flush_pending: AtomicBool,
 }
 struct ActivityState {
     active: std::collections::BTreeMap<u64, StreamDelivery>,
@@ -267,6 +280,7 @@ impl Activity {
             idle: watch::channel(Some(idle_deadline())).0,
             closed: tokio_util::sync::CancellationToken::new(),
             changed: AtomicWaker::new(),
+            flush_pending: AtomicBool::new(false),
         })
     }
 
@@ -327,9 +341,14 @@ impl Activity {
     }
 
     fn release(&self, close: bool) -> Option<Admission> {
+        if !close && !self.flush_pending.load(Ordering::Acquire) {
+            return None;
+        }
         // A lease may run application code on drop, outside the connection lock.
         let mut released = smallvec::SmallVec::<[ApiAdmission; 1]>::new();
         let mut state = self.lock();
+        // Both producers set the flag under this lock. A later completion arms the next flush.
+        self.flush_pending.store(false, Ordering::Relaxed);
         if close {
             state.socket_closed = true;
             self.closed.cancel();
@@ -399,7 +418,6 @@ impl Activity {
 mod tests {
     use super::*;
     use futures_util::FutureExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use tokio::{io::AsyncWriteExt, sync::Semaphore};
 
     #[derive(Default)]
@@ -615,6 +633,19 @@ mod tests {
             drop(io);
             assert_eq!(Arc::strong_count(&lease), 1);
         }
+    }
+
+    #[test]
+    fn close_retires_a_busy_stream_even_after_flush_with_no_completed_delivery() {
+        let slots = Arc::new(Semaphore::new(1));
+        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let stream = activity.start().unwrap();
+        activity.release(false);
+        assert_eq!(slots.available_permits(), 0);
+        activity.release(true);
+        assert!(activity.start().is_none());
+        drop(stream);
+        assert_eq!(slots.available_permits(), 1);
     }
 
     #[tokio::test]

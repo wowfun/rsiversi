@@ -69,7 +69,10 @@ The stream returns that permit to the asset pool after delivery. Only the
 handshake pool admits idle connections. Transport close releases completed
 admissions, including upgrades. Escaped frames keep their
 admissions until the last reader drops them. A single flush can release
-several operations. Their leases drop outside the connection lock. The common
+several operations. Only completed deliveries and subscriptions that have
+returned their last frame need attention on a successful flush. Other
+flushes skip the stream table. Closing the socket always drains completed
+deliveries. Their leases drop outside the connection lock. The common
 single-operation flush needs no heap storage for that handoff. A successfully
 authenticated multiplexed socket has its own scratch reservation. Releasing the handshake slot there requires
 no additional operation lease. Individual calls still take their declared
