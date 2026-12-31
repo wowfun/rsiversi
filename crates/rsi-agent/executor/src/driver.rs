@@ -1,6 +1,57 @@
 use super::*;
 use rsi_tools_protocol::{ToolDecision, ToolGate};
 
+impl ToolProposal {
+    fn markers(self, claim: &TurnClaim) -> Vec<SessionFactBody> {
+        tool_markers(claim.turn_id(), std::iter::once(self))
+    }
+
+    fn short_circuit(
+        mut self,
+        source: &rsi_agent_session_protocol::ContributionId,
+        result: ToolResult,
+        cold_receipt: Option<Arc<dyn rsi_tools_protocol::ColdToolReceiptSink>>,
+    ) -> std::result::Result<ToolPreparation, DriveFailure> {
+        self.identity = self
+            .identity
+            .with_short_circuit(source.as_str())
+            .map_err(|error| tool_failure(&error))?;
+        Ok(ToolPreparation::ShortCircuit(ShortCircuitToolEffect {
+            proposal: self,
+            result,
+            cold_receipt,
+        }))
+    }
+}
+
+fn tool_markers(
+    turn_id: &TurnId,
+    proposals: impl ExactSizeIterator<Item = ToolProposal>,
+) -> Vec<SessionFactBody> {
+    let count = proposals.len();
+    let mut markers = Vec::with_capacity(2 * count);
+    markers.extend(proposals.map(|call| SessionFactBody::ToolIntent {
+        origin: call.origin,
+        program_role: call.program_role,
+        turn_id: turn_id.clone(),
+        effect_id: call.effect_id,
+        identity: call.identity,
+        name: call.name,
+        arguments: call.arguments,
+        approval: call.approval,
+        parallel_safe: call.parallel_safe,
+    }));
+    for index in 0..count {
+        let (effect_id, identity) = intent_key(&markers[index]);
+        markers.push(SessionFactBody::ToolStarted {
+            turn_id: turn_id.clone(),
+            effect_id: effect_id.clone(),
+            identity: identity.clone(),
+        });
+    }
+    markers
+}
+
 impl Driver {
     pub(super) async fn is_archived(
         &self,
@@ -1156,7 +1207,7 @@ impl Driver {
     #[allow(clippy::too_many_lines)] // Admission preserves producing request proof and exact Tool policy through preparation.
     pub(super) async fn prepare_tool_call(
         &self,
-        origin: &rsi_agent_session_protocol::ToolOrigin,
+        origin: rsi_agent_session_protocol::ToolOrigin,
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
         call: ToolInput<'_>,
@@ -1172,34 +1223,28 @@ impl Driver {
         if cancellation.is_cancelled() {
             return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
         }
-        let effect_id;
+        let effect_id = next_effect_id().map_err(fatal)?;
         let invocation = match call {
-            ToolInput::Nested(call) => {
-                effect_id = next_effect_id().map_err(fatal)?;
-                ToolInvocation::new(effect_id.as_str(), call)
-                    .map_err(|error| tool_failure(&error))?
-            }
-            ToolInput::Model(call) => {
-                effect_id = next_effect_id().map_err(fatal)?;
-                match call.kind {
-                    ToolCallKind::Function => ToolInvocation::from_json(
-                        effect_id.as_str(),
-                        call.id.to_owned(),
-                        call.name.to_owned(),
-                        &call.arguments,
-                    )
-                    .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?,
-                    ToolCallKind::Freeform => ToolInvocation::new(
-                        effect_id.as_str(),
-                        ToolCall {
-                            id: call.id.to_owned(),
-                            name: call.name.to_owned(),
-                            arguments: Value::String(call.arguments.into_owned()),
-                        },
-                    )
-                    .map_err(|error| tool_failure(&error))?,
-                }
-            }
+            ToolInput::Nested(call) => ToolInvocation::new(effect_id.as_str(), call)
+                .map_err(|error| tool_failure(&error))?,
+            ToolInput::Model(call) => match call.kind {
+                ToolCallKind::Function => ToolInvocation::from_json(
+                    effect_id.as_str(),
+                    call.id.to_owned(),
+                    call.name.to_owned(),
+                    &call.arguments,
+                )
+                .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?,
+                ToolCallKind::Freeform => ToolInvocation::new(
+                    effect_id.as_str(),
+                    ToolCall {
+                        id: call.id.to_owned(),
+                        name: call.name.to_owned(),
+                        arguments: Value::String(call.arguments.into_owned()),
+                    },
+                )
+                .map_err(|error| tool_failure(&error))?,
+            },
         };
         let name = &invocation.call().name;
         let program_role = composition
@@ -1231,9 +1276,9 @@ impl Driver {
                 (native_mode, middleware, middleware.is_none())
             }
         };
+        let requires_full_access = prepared.requires_full_access();
         let needs_elevation = native_mode != turn_policy.sandbox
-            || (prepared.requires_full_access()
-                && turn_policy.sandbox != SandboxMode::DangerFullAccess);
+            || (requires_full_access && turn_policy.sandbox != SandboxMode::DangerFullAccess);
         let (require_approval, rejection, native_short_circuit) = self
             .tool_policy_decision(
                 claim,
@@ -1245,7 +1290,7 @@ impl Driver {
                     sandbox: execution_mode,
                     require_approval: turn_policy.require_approval || needs_elevation,
                 },
-                origin,
+                &origin,
                 cancellation,
                 stop,
             )
@@ -1257,7 +1302,7 @@ impl Driver {
             return Ok(ToolPreparation::Rejected(Box::new(
                 SessionFactBody::ToolRejected {
                     additional_contexts: Vec::new(),
-                    origin: origin.clone(),
+                    origin,
                     program_role,
                     turn_id: claim.turn_id().clone(),
                     effect_id,
@@ -1271,24 +1316,24 @@ impl Driver {
         let classify = classify
             && direct
             && !needs_elevation
-            && !prepared.requires_full_access()
+            && !requires_full_access
             && program_role != rsi_tools_protocol::ToolProgramRole::Coordinator
             && matches!(
                 claim.working_coordinates().location(),
                 rsi_agent_session_protocol::ExecutionLocation::Local
             );
         let combined = combine_cancellation(cancellation, stop);
-        let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
-            .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
-                classify,
-                scope: rsi_spill::SpillScope::new("session", claim.session_id().as_str()),
-            }))
-            .map_err(fatal)?;
-        if let Some(lease) = claim.execution() {
-            extensions = extensions.with(Arc::new(lease.clone())).map_err(fatal)?;
-        }
-        let cwd = std::path::PathBuf::from(claim.working_coordinates().path());
         let execution_review = if native_short_circuit.is_none() {
+            let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
+                .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
+                    classify,
+                    scope: rsi_spill::SpillScope::new("session", claim.session_id().as_str()),
+                }))
+                .map_err(fatal)?;
+            if let Some(lease) = claim.execution() {
+                extensions = extensions.with(Arc::new(lease.clone())).map_err(fatal)?;
+            }
+            let cwd = std::path::PathBuf::from(claim.working_coordinates().path());
             prepared
                 .prepare_execution(ToolStart {
                     cancellation: combined.token(),
@@ -1307,7 +1352,7 @@ impl Driver {
             None
         };
         let token = combined.token();
-        let plan = prepared.native_plan();
+        let mut plan = prepared.native_plan();
         let mut gate = if let Some(source) = middleware {
             let output = plan.as_ref().and_then(|plan| plan.output);
             Some(policy_stage(Arc::clone(source).prepare(&invocation, output, &token)).await?)
@@ -1327,7 +1372,7 @@ impl Driver {
         if let Some(reason) = reason {
             let policy = self
                 .turns
-                .approval_policy(claim, origin)
+                .approval_policy(claim, &origin)
                 .await
                 .map_err(execution_support::turn_failure)?;
             let within_ceiling = execution_mode == turn_policy.sandbox && !needs_elevation;
@@ -1455,39 +1500,9 @@ impl Driver {
                 },
                 Vec::new(),
             ),
-            (
-                approval,
-                Some(ToolDecision::ShortCircuit {
-                    contribution_id,
-                    result,
-                    cold_receipt,
-                }),
-            ) => {
-                if let Some((native_id, native_result)) = native_short_circuit {
-                    let identity = identity
-                        .with_short_circuit(native_id.as_str())
-                        .map_err(|error| tool_failure(&error))?;
-                    return Ok(ToolPreparation::ShortCircuit(ShortCircuitToolEffect {
-                        origin: origin.clone(),
-                        program_role,
-                        effect_id,
-                        identity,
-                        name,
-                        arguments,
-                        approval,
-                        parallel_safe: scheduling == ToolScheduling::ParallelSafe,
-                        result: native_result,
-                        cold_receipt: None,
-                    }));
-                }
-                result.validate().map_err(|error| tool_failure(&error))?;
-                let deciding_id = rsi_agent_session_protocol::ContributionId::new(contribution_id)
-                    .map_err(|error| failed("tool.policy_invalid", bounded(&error.to_string())))?;
-                let identity = identity
-                    .with_short_circuit(deciding_id.as_str())
-                    .map_err(|error| tool_failure(&error))?;
-                return Ok(ToolPreparation::ShortCircuit(ShortCircuitToolEffect {
-                    origin: origin.clone(),
+            (approval, decision) => {
+                let proposal = ToolProposal {
+                    origin,
                     program_role,
                     effect_id,
                     identity,
@@ -1495,50 +1510,38 @@ impl Driver {
                     arguments,
                     approval,
                     parallel_safe: scheduling == ToolScheduling::ParallelSafe,
+                };
+                if let Some((native_id, result)) = native_short_circuit {
+                    return proposal.short_circuit(&native_id, result, None);
+                }
+                if let Some(ToolDecision::ShortCircuit {
+                    contribution_id,
                     result,
                     cold_receipt,
-                }));
-            }
-            (approval, decision) => {
-                if let Some((native_id, native_result)) = native_short_circuit {
-                    let identity = identity
-                        .with_short_circuit(native_id.as_str())
-                        .map_err(|error| tool_failure(&error))?;
-                    return Ok(ToolPreparation::ShortCircuit(ShortCircuitToolEffect {
-                        origin: origin.clone(),
-                        program_role,
-                        effect_id,
-                        identity,
-                        name,
-                        arguments,
-                        approval,
-                        parallel_safe: scheduling == ToolScheduling::ParallelSafe,
-                        result: native_result,
-                        cold_receipt: None,
-                    }));
+                }) = decision
+                {
+                    result.validate().map_err(|error| tool_failure(&error))?;
+                    let deciding_id = rsi_agent_session_protocol::ContributionId::new(
+                        contribution_id,
+                    )
+                    .map_err(|error| failed("tool.policy_invalid", bounded(&error.to_string())))?;
+                    return proposal.short_circuit(&deciding_id, result, cold_receipt);
+                }
+                if let Some(
+                    ToolDecision::Ready(continuation)
+                    | ToolDecision::ReadyWithVerifiedDigest { continuation, .. },
+                ) = decision
+                {
+                    let Some(plan) = &mut plan else {
+                        return Err(failed(
+                            "tool.middleware_unsupported",
+                            "application tool does not expose a native continuation for AroundTool",
+                        ));
+                    };
+                    *plan.continuation = Some(continuation);
                 }
                 if let Some(mut plan) = plan {
-                    match decision {
-                        Some(
-                            ToolDecision::Ready(continuation)
-                            | ToolDecision::ReadyWithVerifiedDigest { continuation, .. },
-                        ) => {
-                            *plan.continuation = Some(continuation);
-                        }
-                        Some(ToolDecision::Proceed { .. }) | None => {}
-                        Some(ToolDecision::Denied { .. } | ToolDecision::ShortCircuit { .. }) => {
-                            unreachable!("handled in earlier arms")
-                        }
-                    }
                     composition.wrap_tool_execution(&mut plan);
-                } else if matches!(
-                    decision,
-                    Some(ToolDecision::Ready(_) | ToolDecision::ReadyWithVerifiedDigest { .. })
-                ) {
-                    return Err(failed(
-                        "tool.middleware_unsupported",
-                        "application tool does not expose a native continuation for AroundTool",
-                    ));
                 }
                 let exempt = classify
                     && match prepared.prepared_effect() {
@@ -1549,15 +1552,8 @@ impl Driver {
                         rsi_tools_protocol::ToolPreparedEffect::RequiresReview => false,
                     };
                 return Ok(ToolPreparation::Ready(PendingToolEffect {
+                    proposal,
                     exempt,
-                    origin: origin.clone(),
-                    program_role,
-                    effect_id,
-                    identity,
-                    name,
-                    arguments,
-                    approval,
-                    parallel_safe: scheduling == ToolScheduling::ParallelSafe,
                     prepared,
                 }));
             }
@@ -1572,7 +1568,7 @@ impl Driver {
                 } else {
                     Vec::new()
                 },
-                origin: origin.clone(),
+                origin,
                 program_role,
                 turn_id: claim.turn_id().clone(),
                 effect_id,
@@ -1591,54 +1587,24 @@ impl Driver {
         fold: &mut ModelContextState,
         pending: PendingToolEffect,
     ) -> std::result::Result<PreparedToolEffect, DriveFailure> {
-        let PendingToolEffect {
-            origin,
-            program_role,
-            effect_id,
-            identity,
-            name,
-            arguments,
-            approval,
-            parallel_safe,
-            prepared,
-            ..
-        } = pending;
         let intent = self
-            .publish_durable(
-                claim,
-                fold,
-                vec![
-                    SessionFactBody::ToolIntent {
-                        origin,
-                        program_role,
-                        turn_id: claim.turn_id().clone(),
-                        effect_id: effect_id.clone(),
-                        identity: identity.clone(),
-                        name,
-                        arguments,
-                        approval,
-                        parallel_safe,
-                    },
-                    SessionFactBody::ToolStarted {
-                        turn_id: claim.turn_id().clone(),
-                        effect_id: effect_id.clone(),
-                        identity: identity.clone(),
-                    },
-                ],
-            )
+            .publish_first(claim, fold, pending.proposal.markers(claim))
             .await?;
-
-        self.track_tools(claim, composition, [&identity]);
+        self.track_tools(claim, composition, [intent_key(intent.body()).1]);
         Ok(PreparedToolEffect {
-            intent: intent
-                .into_facts()
-                .into_iter()
-                .next()
-                .expect("one Tool intent"),
-            effect_id,
-            identity,
-            prepared,
+            intent,
+            prepared: pending.prepared,
         })
+    }
+
+    async fn publish_first(
+        &self,
+        claim: &TurnClaim,
+        fold: &mut ModelContextState,
+        markers: Vec<SessionFactBody>,
+    ) -> std::result::Result<Arc<SessionFact>, DriveFailure> {
+        let publication = self.publish_durable(claim, fold, markers).await?;
+        Ok(publication.into_facts().swap_remove(0))
     }
 
     pub(super) async fn publish_parallel_tool_starts(
@@ -1647,66 +1613,26 @@ impl Driver {
         composition: &AgentCompositionPin,
         fold: &mut ModelContextState,
         pending: Vec<(usize, PendingToolEffect)>,
-    ) -> std::result::Result<Vec<(usize, PreparedToolEffect)>, DriveFailure> {
-        let mut markers = Vec::with_capacity(pending.len() * 2);
+    ) -> std::result::Result<impl Iterator<Item = (usize, PreparedToolEffect)>, DriveFailure> {
         let mut prepared = Vec::with_capacity(pending.len());
-        for (index, effect) in pending {
-            let PendingToolEffect {
-                origin,
-                program_role,
-                effect_id,
-                identity,
-                name,
-                arguments,
-                approval,
-                parallel_safe,
-                prepared: prepared_call,
-                ..
-            } = effect;
-            markers.push(SessionFactBody::ToolIntent {
-                origin,
-                program_role,
-                turn_id: claim.turn_id().clone(),
-                effect_id: effect_id.clone(),
-                identity: identity.clone(),
-                name,
-                arguments,
-                approval,
-                parallel_safe,
-            });
-            prepared.push((index, effect_id, identity, prepared_call));
-        }
-
-        markers.extend(prepared.iter().map(|(_, effect_id, identity, _)| {
-            SessionFactBody::ToolStarted {
-                turn_id: claim.turn_id().clone(),
-                effect_id: effect_id.clone(),
-                identity: identity.clone(),
-            }
-        }));
-        let markers = self.publish_durable(claim, fold, markers).await?;
-
-        let prepared: Vec<_> = prepared
-            .into_iter()
-            .zip(markers.into_facts())
-            .map(|((index, effect_id, identity, prepared), intent)| {
-                (
-                    index,
-                    PreparedToolEffect {
-                        intent,
-                        effect_id,
-                        identity,
-                        prepared,
-                    },
-                )
-            })
-            .collect();
+        let markers = tool_markers(
+            claim.turn_id(),
+            pending.into_iter().map(|(index, call)| {
+                prepared.push((index, call.prepared));
+                call.proposal
+            }),
+        );
+        let publication = self.publish_durable(claim, fold, markers).await?;
+        let intents = &publication.facts()[..prepared.len()];
         self.track_tools(
             claim,
             composition,
-            prepared.iter().map(|(_, effect)| &effect.identity),
+            intents.iter().map(|intent| intent_key(intent.body()).1),
         );
-        Ok(prepared)
+        Ok(prepared
+            .into_iter()
+            .zip(publication.into_facts())
+            .map(|((index, prepared), intent)| (index, PreparedToolEffect { intent, prepared })))
     }
 
     pub(super) async fn execute_short_circuit_tool(
@@ -1717,59 +1643,27 @@ impl Driver {
         short: ShortCircuitToolEffect,
     ) -> std::result::Result<SettledToolCall, DriveFailure> {
         let ShortCircuitToolEffect {
-            origin,
-            program_role,
-            effect_id,
-            identity,
-            name,
-            arguments,
-            approval,
-            parallel_safe,
+            proposal,
             result,
             cold_receipt,
         } = short;
+        let markers = proposal.markers(claim);
         if let Some(sink) = cold_receipt.as_ref() {
+            let (effect_id, identity) = intent_key(&markers[0]);
             policy_stage(sink.record(
                 claim.session_id().as_str(),
                 effect_id.as_str(),
-                &identity,
+                identity,
                 &result,
             ))
             .await?;
         }
-        let published = self
-            .publish_durable(
-                claim,
-                fold,
-                vec![
-                    SessionFactBody::ToolIntent {
-                        origin,
-                        program_role,
-                        turn_id: claim.turn_id().clone(),
-                        effect_id: effect_id.clone(),
-                        identity: identity.clone(),
-                        name,
-                        arguments,
-                        approval,
-                        parallel_safe,
-                    },
-                    SessionFactBody::ToolStarted {
-                        turn_id: claim.turn_id().clone(),
-                        effect_id: effect_id.clone(),
-                        identity,
-                    },
-                ],
-            )
-            .await?;
-        let intent = published
-            .into_facts()
-            .into_iter()
-            .next()
-            .expect("one short-circuit Tool intent");
+        let intent = self.publish_first(claim, fold, markers).await?;
         let fact = self
             .publish_tool_result_with_mode(claim, composition, fold, intent, result, false)
             .await?;
         if let Some(sink) = cold_receipt {
+            let (effect_id, _) = intent_key(fact.request().body());
             sink.release(claim.session_id().as_str(), effect_id.as_str())
                 .await;
         }
@@ -1782,26 +1676,20 @@ impl Driver {
         fold: &mut ModelContextState,
         body: SessionFactBody,
     ) -> std::result::Result<SettledToolCall, DriveFailure> {
-        let receipt = self.publish_durable(claim, fold, vec![body]).await?;
-        Ok(SettledToolCall::Rejected(
-            receipt
-                .into_facts()
-                .into_iter()
-                .next()
-                .expect("one Tool rejection"),
-        ))
+        self.publish_first(claim, fold, vec![body])
+            .await
+            .map(SettledToolCall::Rejected)
     }
 
-    pub(super) async fn publish_tool_result(
+    pub(super) fn publish_tool_result(
         &self,
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
         fold: &mut ModelContextState,
         intent: Arc<SessionFact>,
         result: ToolResult,
-    ) -> std::result::Result<SettledToolCall, DriveFailure> {
+    ) -> impl Future<Output = std::result::Result<SettledToolCall, DriveFailure>> {
         self.publish_tool_result_with_mode(claim, composition, fold, intent, result, true)
-            .await
     }
 
     #[allow(clippy::too_many_lines)] // Publication, exact receipt verification and notification must share one result owner.
@@ -1814,14 +1702,7 @@ impl Driver {
         result: ToolResult,
         commit_runtime: bool,
     ) -> std::result::Result<SettledToolCall, DriveFailure> {
-        let SessionFactBody::ToolIntent {
-            effect_id,
-            identity,
-            ..
-        } = intent.body()
-        else {
-            return Err(fatal("settlement lacks a ToolIntent"));
-        };
+        let (effect_id, identity) = intent_key(intent.body());
         let mut settlement = self
             .tool_settlement_proposals(claim, composition, &intent, &result)
             .await?;
@@ -1837,13 +1718,7 @@ impl Driver {
         };
         let mut committed_domains = None;
         let returned = if settlement.domains.is_empty() {
-            let facts = self.publish_durable(claim, fold, vec![body]).await?;
-
-            facts
-                .into_facts()
-                .into_iter()
-                .next()
-                .expect("one Tool result")
+            self.publish_first(claim, fold, vec![body]).await?
         } else {
             let request_id = effect_id.clone().into();
             let receipt = self

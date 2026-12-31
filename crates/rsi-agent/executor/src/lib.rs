@@ -337,9 +337,19 @@ struct TrackedTool {
 
 struct PreparedToolEffect {
     intent: Arc<SessionFact>,
-    effect_id: EffectId,
-    identity: ToolResultIdentity,
     prepared: Box<dyn PreparedToolCall>,
+}
+
+fn intent_key(body: &SessionFactBody) -> (&EffectId, &ToolResultIdentity) {
+    let SessionFactBody::ToolIntent {
+        effect_id,
+        identity,
+        ..
+    } = body
+    else {
+        unreachable!("the prepared Tool owns its published intent")
+    };
+    (effect_id, identity)
 }
 
 struct ToolBatch<'a> {
@@ -363,8 +373,7 @@ enum ToolInput<'a> {
     Nested(ToolCall),
 }
 
-struct PendingToolEffect {
-    exempt: bool,
+struct ToolProposal {
     origin: rsi_agent_session_protocol::ToolOrigin,
     program_role: rsi_tools_protocol::ToolProgramRole,
     effect_id: EffectId,
@@ -373,18 +382,16 @@ struct PendingToolEffect {
     arguments: Value,
     approval: Option<rsi_approval_protocol::ApprovalOutcome>,
     parallel_safe: bool,
+}
+
+struct PendingToolEffect {
+    proposal: ToolProposal,
+    exempt: bool,
     prepared: Box<dyn PreparedToolCall>,
 }
 
 struct ShortCircuitToolEffect {
-    origin: rsi_agent_session_protocol::ToolOrigin,
-    program_role: rsi_tools_protocol::ToolProgramRole,
-    effect_id: EffectId,
-    identity: ToolResultIdentity,
-    name: String,
-    arguments: Value,
-    approval: Option<rsi_approval_protocol::ApprovalOutcome>,
-    parallel_safe: bool,
+    proposal: ToolProposal,
     result: ToolResult,
     cold_receipt: Option<Arc<dyn rsi_tools_protocol::ColdToolReceiptSink>>,
 }

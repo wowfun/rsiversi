@@ -407,7 +407,7 @@ impl Driver {
         };
         let pending = self
             .prepare_tool_call(
-                &origin,
+                origin,
                 claim,
                 composition,
                 ToolInput::Nested(ToolCall {
@@ -455,11 +455,12 @@ impl Driver {
             .publish_tool_start(claim, composition, &mut cursor, pending)
             .await?;
         drop(cursor);
+        let (effect_id, identity) = intent_key(prepared.intent.body());
         let result = self
             .start_tool_raw(
-                &prepared.effect_id,
+                effect_id,
                 prepared.prepared,
-                &prepared.identity,
+                identity,
                 composition,
                 claim,
                 job_scope,

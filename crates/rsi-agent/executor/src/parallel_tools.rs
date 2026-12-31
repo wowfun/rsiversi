@@ -4,12 +4,7 @@ use futures_util::stream::{self, FuturesUnordered, Stream};
 use std::pin::{Pin, pin};
 
 type DriveResult<T> = std::result::Result<T, DriveFailure>;
-type Completion = (
-    usize,
-    Arc<SessionFact>,
-    ToolResultIdentity,
-    DriveResult<ToolResult>,
-);
+type Completion = (usize, Arc<SessionFact>, DriveResult<ToolResult>);
 const RESULT_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 
 impl ResponseCalls<'_> {
@@ -93,7 +88,7 @@ impl OrderedResults {
         pending
     }
 
-    fn receive(&mut self, batch: &ToolBatch<'_>, (index, intent, identity, result): Completion) {
+    fn receive(&mut self, batch: &ToolBatch<'_>, (index, intent, result): Completion) {
         let (outcome, bytes) = match result {
             Ok(result) if index == self.next => (Outcome::Returned(intent, result), 0),
             Ok(result) => {
@@ -107,11 +102,12 @@ impl OrderedResults {
                 }
             }
             Err(error) => {
+                let (_, identity) = intent_key(intent.body());
                 if matches!(
-                    batch.composition.tools().query(&identity),
+                    batch.composition.tools().query(identity),
                     Ok(RetainedToolResult::Absent)
                 ) {
-                    batch.driver.clear_tracked_tool(batch.claim, &identity);
+                    batch.driver.clear_tracked_tool(batch.claim, identity);
                 }
                 self.failure.get_or_insert(error);
                 (Outcome::Failed, 0)
@@ -151,9 +147,7 @@ impl OrderedResults {
                 }
                 Outcome::Retained(intent) => {
                     self.retained -= 1;
-                    let SessionFactBody::ToolIntent { identity, .. } = intent.body() else {
-                        unreachable!("a prepared Tool effect carries its published intent")
-                    };
+                    let (_, identity) = intent_key(intent.body());
                     match batch.composition.tools().query(identity) {
                         Ok(RetainedToolResult::Returned(result)) => {
                             batch
@@ -190,12 +184,13 @@ impl OrderedResults {
 
 impl ToolBatch<'_> {
     async fn execute(&self, index: usize, effect: PreparedToolEffect) -> Completion {
+        let (effect_id, identity) = intent_key(effect.intent.body());
         let result = self
             .driver
             .start_tool_raw(
-                &effect.effect_id,
+                effect_id,
                 effect.prepared,
-                &effect.identity,
+                identity,
                 self.composition,
                 self.claim,
                 self.jobs,
@@ -206,7 +201,7 @@ impl ToolBatch<'_> {
                 None,
             )
             .await;
-        (index, effect.intent, effect.identity, result)
+        (index, effect.intent, result)
     }
 
     pub(super) async fn dispatch(
@@ -261,13 +256,13 @@ impl ToolBatch<'_> {
             .driver
             .publish_tool_start(claim, composition, fold, pending)
             .await?;
-        let identity = prepared.identity;
+        let (effect_id, identity) = intent_key(prepared.intent.body());
         let (result, nested_results) = match self
             .driver
             .start_tool(
-                &prepared.effect_id,
+                effect_id,
                 prepared.prepared,
-                &identity,
+                identity,
                 composition,
                 claim,
                 self.jobs,
@@ -292,10 +287,10 @@ impl ToolBatch<'_> {
             Ok(result) => result,
             Err(failure) => {
                 if matches!(
-                    composition.tools().query(&identity),
+                    composition.tools().query(identity),
                     Ok(RetainedToolResult::Absent)
                 ) {
-                    self.driver.clear_tracked_tool(claim, &identity);
+                    self.driver.clear_tracked_tool(claim, identity);
                 }
                 return Err(failure);
             }
@@ -336,6 +331,27 @@ impl ToolBatch<'_> {
         }
     }
 
+    pub(super) fn prepare_model_call(
+        &self,
+        call: RequestedToolCall<'_>,
+        scheduling: ToolScheduling,
+        classify: bool,
+    ) -> impl Future<Output = DriveResult<ToolPreparation>> {
+        self.driver.prepare_tool_call(
+            rsi_agent_session_protocol::ToolOrigin::Model {
+                effect_id: self.source.clone(),
+            },
+            self.claim,
+            self.composition,
+            ToolInput::Model(call),
+            scheduling,
+            classify,
+            self.policy,
+            self.cancellation,
+            self.stop,
+        )
+    }
+
     async fn prepare_next(
         &self,
         calls: &mut ResponseCalls<'_>,
@@ -345,21 +361,7 @@ impl ToolBatch<'_> {
             ResponseCalls::Reviewed(prepared) => prepared.next().expect("scheduled call").0,
             ResponseCalls::Model(proposed) => {
                 let call = proposed.next().expect("scheduled call").0;
-                self.driver
-                    .prepare_tool_call(
-                        &rsi_agent_session_protocol::ToolOrigin::Model {
-                            effect_id: self.source.clone(),
-                        },
-                        self.claim,
-                        self.composition,
-                        ToolInput::Model(call),
-                        scheduling,
-                        false,
-                        self.policy,
-                        self.cancellation,
-                        self.stop,
-                    )
-                    .await?
+                self.prepare_model_call(call, scheduling, false).await?
             }
         };
         if self.stop.is_cancelled() {
@@ -445,11 +447,9 @@ impl ToolBatch<'_> {
                     pending,
                 );
                 match wave.drive(pin!(publish)).await {
-                    Ok(effects) => running.extend(
-                        effects
-                            .into_iter()
-                            .map(|(index, effect)| self.execute(index, effect)),
-                    ),
+                    Ok(effects) => {
+                        running.extend(effects.map(|(index, effect)| self.execute(index, effect)));
+                    }
                     Err(error) => results.failure = Some(error),
                 }
             }

@@ -253,6 +253,25 @@ impl RequestToolSource for MiddlewareSource {
     }
 }
 
+fn native_short_circuit() -> ContributionRegistration {
+    ContributionRegistration::new(
+        ContributionId::new("policy.short").unwrap(),
+        0,
+        ContributionKind::ToolPolicy(Arc::new(StaticToolPolicy {
+            decision: ToolPolicyDecision::ShortCircuit {
+                result: ToolResult::new(
+                    json!({"short": true}),
+                    vec![ToolContent::Text {
+                        text: "short".into(),
+                    }],
+                    false,
+                )
+                .unwrap(),
+            },
+        })),
+    )
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn two_phase_tool_policy_and_continuation() {
@@ -279,22 +298,7 @@ async fn two_phase_tool_policy_and_continuation() {
         let policy_fiber = contributions::install(
             &stack,
             vec![
-                ContributionRegistration::new(
-                    ContributionId::new("policy.short").unwrap(),
-                    0,
-                    ContributionKind::ToolPolicy(Arc::new(StaticToolPolicy {
-                        decision: ToolPolicyDecision::ShortCircuit {
-                            result: ToolResult::new(
-                                json!({"short": true}),
-                                vec![ToolContent::Text {
-                                    text: "short".into(),
-                                }],
-                                false,
-                            )
-                            .unwrap(),
-                        },
-                    })),
-                ),
+                native_short_circuit(),
                 ContributionRegistration::new(
                     ContributionId::new("policy.deny").unwrap(),
                     1,
@@ -427,9 +431,14 @@ async fn two_phase_tool_policy_and_continuation() {
         stack.dispose(language_fiber, executor).await;
     }
 
-    // 3. ShortCircuit persists durable ToolResult + cold receipt without invoking body.
-    {
+    // The selected short-circuit owns the complete receipt and never invokes the body.
+    for native in [false, true] {
         let stack = BaseStack::activate().await;
+        let policy = if native {
+            Some(contributions::install(&stack, vec![native_short_circuit()]).await)
+        } else {
+            None
+        };
         let body_calls = Arc::new(AtomicUsize::new(0));
         let trace = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::new(RecordedColdReceipts::default());
@@ -481,24 +490,56 @@ async fn two_phase_tool_policy_and_continuation() {
         assert_eq!(outcome, TurnOutcome::Completed);
         assert_eq!(body_calls.load(Ordering::SeqCst), 0);
         let receipts = sink.records.lock().unwrap().clone();
-        assert_eq!(receipts.len(), 1);
-        assert_eq!(receipts[0].0, submitted.session_id.as_str());
-        assert_eq!(
-            receipts[0].2.short_circuit_contribution(),
-            Some("ext.short-circuit")
-        );
+        let (source, expected) = if native {
+            assert!(receipts.is_empty());
+            ("policy.short", json!({"short":true}))
+        } else {
+            assert_eq!(receipts.len(), 1);
+            assert_eq!(receipts[0].0, submitted.session_id.as_str());
+            ("ext.short-circuit", json!({"cached":true}))
+        };
         let facts = stack
             .store
             .read_facts(&submitted.session_id, 0, 64, FACT_PAGE_BYTES)
             .await
             .unwrap()
             .facts;
-        assert!(facts.iter().any(|f| matches!(
-            f.body(),
-            SessionFactBody::ToolResult { identity, result, .. }
-                if identity.short_circuit_contribution() == Some("ext.short-circuit")
-                    && result.value == json!({"cached": true})
-        )));
+        let mut stages = Vec::new();
+        for fact in &facts {
+            let (stage, effect_id, identity) = match fact.body() {
+                SessionFactBody::ToolIntent {
+                    effect_id,
+                    identity,
+                    ..
+                } => ("intent", effect_id, identity),
+                SessionFactBody::ToolStarted {
+                    effect_id,
+                    identity,
+                    ..
+                } => ("start", effect_id, identity),
+                SessionFactBody::ToolResult {
+                    effect_id,
+                    identity,
+                    result,
+                    ..
+                } => {
+                    assert_eq!(result.value, expected);
+                    ("result", effect_id, identity)
+                }
+                _ => continue,
+            };
+            assert_eq!(identity.short_circuit_contribution(), Some(source));
+            assert_eq!(identity.invocation_id(), effect_id.as_str());
+            assert_eq!(identity.call_id(), "call-short");
+            if let Some(receipt) = receipts.first() {
+                assert_eq!(&receipt.2, identity);
+            }
+            stages.push(stage);
+        }
+        assert_eq!(stages, ["intent", "start", "result"]);
+        if let Some(policy) = policy {
+            assert!(policy.dispose().await.is_clean());
+        }
         drop(lease);
         assert!(worker.dispose().await.is_clean());
         stack.dispose(language_fiber, executor).await;

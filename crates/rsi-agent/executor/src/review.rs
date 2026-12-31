@@ -2,7 +2,7 @@
 use super::*;
 use rsi_agent_auto_review::{Judgment, Reviewer, Transcript};
 use rsi_agent_session_protocol::{
-    ApprovalPromptPolicy, ModelSelection, ToolOrigin, ToolRejection,
+    ApprovalPromptPolicy, ModelSelection, ToolRejection,
     auto_review::{EXHAUSTED, Failure, UNAVAILABLE},
 };
 use rsi_agent_turn_protocol::{
@@ -31,8 +31,10 @@ fn withdrawn() -> DriveFailure {
 impl ToolPreparation {
     fn fallback_call(&self) -> (&str, &serde_json::Value) {
         match self {
-            Self::Ready(call) => (&call.name, &call.arguments),
-            Self::ShortCircuit(call) => (&call.name, &call.arguments),
+            Self::Ready(PendingToolEffect { proposal, .. })
+            | Self::ShortCircuit(ShortCircuitToolEffect { proposal, .. }) => {
+                (&proposal.name, &proposal.arguments)
+            }
             Self::Rejected(body) => {
                 let SessionFactBody::ToolRejected {
                     name, arguments, ..
@@ -46,23 +48,17 @@ impl ToolPreparation {
     }
 
     fn reject(self, claim: &TurnClaim, code: Failure, reason: String) -> Self {
-        let (origin, program_role, effect_id, identity, name, arguments) = match self {
-            Self::Ready(call) => (
-                call.origin,
-                call.program_role,
-                call.effect_id,
-                call.identity,
-                call.name,
-                call.arguments,
-            ),
-            Self::ShortCircuit(call) => (
-                call.origin,
-                call.program_role,
-                call.effect_id,
-                call.identity,
-                call.name,
-                call.arguments,
-            ),
+        let ToolProposal {
+            origin,
+            program_role,
+            effect_id,
+            identity,
+            name,
+            arguments,
+            ..
+        } = match self {
+            Self::Ready(call) => call.proposal,
+            Self::ShortCircuit(call) => call.proposal,
             // Native denials are final and keep their exact attribution.
             Self::Rejected(_) => return self,
         };
@@ -101,9 +97,6 @@ impl ToolBatch<'_> {
             .refresh_working_directory(self.claim)
             .await
             .map_err(fatal)?;
-        let origin = ToolOrigin::Model {
-            effect_id: self.source.clone(),
-        };
         let mut batch = Vec::with_capacity(calls.len());
         let mut exempt = policy.safe_calls;
         let single = calls.len() == 1;
@@ -118,10 +111,7 @@ impl ToolBatch<'_> {
             let pending = tokio::select! {
                 biased;
                 () = policy.withdrawn.cancelled() => return Err(withdrawn()),
-                result = self.driver.prepare_tool_call(
-                    &origin, self.claim, self.composition, ToolInput::Model(call),
-                    scheduling, exempt, self.policy, self.cancellation, self.stop
-                ) => result?,
+                result = self.prepare_model_call(call, scheduling, exempt) => result?,
             };
             exempt &= matches!(&pending, ToolPreparation::Ready(call) if call.exempt);
             batch.push((pending, scheduling));

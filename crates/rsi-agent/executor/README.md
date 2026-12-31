@@ -308,6 +308,10 @@ review must match the admitted request before intent publication.
 Tool policy stages inspect the exact prepared identity before approval.
 Abstain preserves constraints, RequireApproval adds one, and Deny wins before
 any Tool intent/start and persists a charged ToolRejected.
+An approved response supplied by native policy takes precedence over an
+application-supplied result. Only the selected source owns the short-circuit
+identity and any cold receipt. Execution, retention and settlement use the
+effect ID and request identity on the published intent.
 
 Each stage has one 30-second deadline, including snapshot capture and all its
 callbacks. Cancellation, timeout, panic or invalid output fails the stage with
@@ -365,8 +369,8 @@ including a parallel-safe call at the end of a response. A parallel run pulls
 consecutive ready preparations up to the available slots while results awaiting
 ordered publication fit the batch's count and byte budgets. If preparation
 waits for a policy or human decision, preceding ready calls form their own
-durable wave. Publication and the one
-in-flight preparation share a task and both keep making progress while either
+durable wave. Publication and the one in-flight preparation share a task
+and both keep making progress while either
 waits for Session admission. No later proposal enters preparation before that
 decision. Result publication stays per call because budget rejection and
 retained-result commit are independently owned by each identity.
