@@ -256,3 +256,103 @@ pub(super) async fn feedback_change(
         .await?;
     Ok(seq)
 }
+
+#[tokio::test]
+async fn review_history_keeps_interrupted_attempts_in_its_record_total() {
+    use rsi_agent_session_protocol::{
+        AgentControlRecordBody, DomainMutationSource, DomainRevision, DomainStateCommit,
+        DomainStateUpdate,
+        auto_review::{Attempt, Head},
+    };
+    use rsi_agent_store_protocol::{AtomicAgentCommit, AtomicSessionAppend};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let header = header("reviews");
+    let id = header.session_id().clone();
+    let accepted = facts()[0].clone();
+    let turn = accepted.body().turn_id().unwrap();
+    let record = |seq, head: &Head| {
+        let update =
+            DomainStateUpdate::new(DomainRevision::new(seq - 1), head.snapshot().unwrap()).unwrap();
+        let commit = DomainStateCommit::new(
+            None,
+            DomainMutationSource::AutoReview {
+                turn_id: turn.clone(),
+            },
+            vec![update],
+        )
+        .unwrap();
+        AgentControlRecord::new(
+            seq,
+            seq,
+            AgentControlRecordBody::DomainStateCommitted { commit },
+        )
+        .unwrap()
+    };
+    let mut head = Head::default();
+    let mut seq = 1;
+    let mut batch = vec![Arc::new(accepted.clone())];
+    for control in 1..=2 {
+        let source = EffectId::new(format!("model-{control}")).unwrap();
+        for body in [
+            intent(turn, &source),
+            SessionFactBody::ModelStarted {
+                turn_id: turn.clone(),
+                effect_id: source.clone(),
+            },
+            SessionFactBody::ModelAttemptSettled {
+                turn_id: turn.clone(),
+                effect_id: source.clone(),
+                attempt: attempt(true),
+                purpose: ModelEventPurpose::Conversation,
+            },
+        ] {
+            seq += 1;
+            batch.push(Arc::new(SessionFact::new(seq, seq, body).unwrap()));
+        }
+        head.begin(
+            Attempt {
+                fact_anchor: seq,
+                source,
+                reviewer: None,
+            },
+            1,
+        )
+        .unwrap();
+        store
+            .commit_agent(AtomicAgentCommit {
+                sessions: vec![AtomicSessionAppend {
+                    session_id: id.clone(),
+                    header: (control == 1).then(|| header.clone()),
+                    expected_fact_seq: seq - batch.len() as u64,
+                    expected_control_seq: control - 1,
+                    facts: std::mem::take(&mut batch),
+                    controls: vec![record(control, &head)],
+                }],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            })
+            .await
+            .unwrap();
+    }
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+
+    // An individually valid revision with the right digest cannot forget attempt one.
+    let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+    let (facts, mut controls) = log_tamper::load_raw_records(root.path(), &db, id.as_str());
+    head.records = 1;
+    controls[1].replace_json(serde_json::to_string(&record(2, &head)).unwrap());
+    log_tamper::rewrite_raw_records(root.path(), &db, id.as_str(), true, facts, controls);
+    drop(db);
+    let verified = SqliteStore::verify(root.path());
+    let reopened = SqliteStore::open(root.path()).unwrap();
+    let result = reopened.read_domain_states(&id, None, None).await.map(drop);
+    for (path, observed) in [("cold read", result), ("offline verification", verified)] {
+        assert!(
+            matches!(&observed, Err(StoreError::Corrupt(e)) if e.contains("review")),
+            "{path}: {observed:?}"
+        );
+    }
+}

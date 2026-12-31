@@ -17,7 +17,7 @@ use super::{
 };
 use rsi_agent_session_protocol::{
     DomainIdentity, DomainRequestId, DomainRevision, DomainStateCommit,
-    MAXIMUM_DOMAIN_CONTROL_BYTES, MAXIMUM_SESSION_DOMAINS,
+    MAXIMUM_DOMAIN_CONTROL_BYTES, MAXIMUM_SESSION_DOMAINS, auto_review,
 };
 use rsi_agent_store_protocol::{
     StoreDomainHead, StoreDomainState, StoreDomainStatePage, StoreDomainWatermarks,
@@ -410,13 +410,18 @@ fn source_turn(commit: &DomainStateCommit) -> Option<String> {
 }
 
 fn index_review(
-    badges: &mut Vec<rsi_agent_session_protocol::auto_review::Badge>,
+    badges: &mut Vec<auto_review::Badge>,
     commit: &DomainStateCommit,
+    replay: Option<&mut auto_review::Replay>,
 ) -> Result<()> {
-    use rsi_agent_session_protocol::{DomainMutationSource, auto_review::Head};
-    if matches!(commit.source(), DomainMutationSource::AutoReview { .. }) {
-        let head = Head::from_snapshot(commit.updates()[0].snapshot())
-            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    use rsi_agent_session_protocol::DomainMutationSource;
+    if let DomainMutationSource::AutoReview { turn_id } = commit.source() {
+        let snapshot = commit.updates()[0].snapshot();
+        let head = match replay {
+            Some(history) => history.read(turn_id, snapshot),
+            None => auto_review::Head::from_snapshot(snapshot),
+        }
+        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
         if let Some(segment) = head.outcome {
             if badges
                 .last()
@@ -462,7 +467,7 @@ pub(super) fn insert(
     let heads = read_heads(connection, session)?;
     let previous_count = heads.len();
     let next = domain_heads_after(heads, record.seq(), commit)?;
-    index_review(&mut index.reviews, commit)?;
+    index_review(&mut index.reviews, commit, None)?;
     if let Some(names) = membership_update(commit, previous_count, &next) {
         index.domain_memberships.push((record.seq(), names));
     }
@@ -526,7 +531,8 @@ pub(super) struct Projection {
     memberships: Vec<(u64, Vec<String>)>,
     requests: BTreeMap<String, IndexedDomainRequest>,
     generations: Vec<u64>,
-    reviews: Vec<rsi_agent_session_protocol::auto_review::Badge>,
+    reviews: Vec<auto_review::Badge>,
+    review_history: auto_review::Replay,
 }
 
 impl Projection {
@@ -584,7 +590,7 @@ impl Projection {
                 }
             }
         }
-        index_review(&mut self.reviews, commit)?;
+        index_review(&mut self.reviews, commit, Some(&mut self.review_history))?;
         let previous_count = self.heads.len();
         let next = domain_heads_after(std::mem::take(&mut self.heads), record.seq(), commit)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;

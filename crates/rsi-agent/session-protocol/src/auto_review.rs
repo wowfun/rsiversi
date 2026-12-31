@@ -2,7 +2,7 @@
 
 use crate::{
     DomainIdentity, DomainSnapshot, DomainStateValue, EffectId, ModelSelection, ReferenceCollector,
-    Result, SessionError,
+    Result, SessionError, TurnId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -128,6 +128,16 @@ pub struct Badge {
     pub decision: Decision,
 }
 
+impl Badge {
+    fn follows(&self, anchor: u64, pending: Option<&EffectId>) -> bool {
+        if self.decision == Decision::Exempt {
+            self.fact_anchor > anchor
+        } else {
+            self.fact_anchor == anchor && pending == Some(&self.source)
+        }
+    }
+}
+
 /// One sealed segment. The control containing it owns the only reference needed.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
@@ -203,18 +213,13 @@ impl Head {
         byte_len: u32,
         reset_denials: bool,
     ) -> Result<impl FnOnce(String) + '_> {
-        if badge.decision == Decision::Exempt {
-            if badge.fact_anchor <= self.fact_anchor {
-                return Err(invalid());
-            }
-        } else if self
+        let pending = self
             .checkpoint
             .in_flight_attempt
             .as_ref()
-            .is_none_or(|pending| {
-                pending.source != badge.source || pending.fact_anchor != badge.fact_anchor
-            })
-        {
+            .filter(|attempt| attempt.fact_anchor == self.fact_anchor)
+            .map(|attempt| &attempt.source);
+        if !badge.follows(self.fact_anchor, pending) {
             return Err(invalid());
         }
         if !self.admits(calls, byte_len) {
@@ -302,6 +307,53 @@ impl Head {
         if &head.references()? != snapshot.references() {
             return Err(invalid());
         }
+        Ok(head)
+    }
+}
+
+/// State needed only while replaying a single Session's review controls in order.
+#[derive(Debug, Default)]
+pub struct Replay {
+    anchor: u64,
+    pending: Option<(TurnId, EffectId)>,
+    records: u32,
+    bytes: u32,
+}
+
+impl Replay {
+    /// Decode the next checkpoint and check its contribution to the running totals.
+    /// The caller checks the segment count against the projected badges.
+    pub fn read(&mut self, turn: &TurnId, snapshot: &DomainSnapshot) -> Result<Head> {
+        let head = Head::from_snapshot(snapshot)?;
+        rsi_counters::observe!(Verification);
+        let (records, bytes) = if let Some(segment) = &head.outcome {
+            let pending = self
+                .pending
+                .as_ref()
+                .filter(|(owner, _)| owner == turn)
+                .map(|(_, source)| source);
+            if !segment.badge.follows(self.anchor, pending) {
+                return Err(invalid());
+            }
+            (segment.calls, segment.byte_len)
+        } else {
+            if head.fact_anchor <= self.anchor {
+                return Err(invalid());
+            }
+            (1, 0)
+        };
+        // Both operands have already passed the per-Session ceilings.
+        if self.records + records != head.records || self.bytes + bytes != head.bytes {
+            return Err(invalid());
+        }
+        self.anchor = head.fact_anchor;
+        self.records = head.records;
+        self.bytes = head.bytes;
+        self.pending = head
+            .checkpoint
+            .in_flight_attempt
+            .as_ref()
+            .map(|attempt| (turn.clone(), attempt.source.clone()));
         Ok(head)
     }
 }

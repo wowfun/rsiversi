@@ -1263,6 +1263,59 @@ fn review_writes_only_a_sealed_outcome_for_an_admitted_source() {
 }
 
 #[test]
+fn replay_binds_review_decisions_to_the_pending_turn_and_exact_segment_cost() {
+    use auto_review::{Attempt, Badge, Decision, Head, Replay};
+    let turn = TurnId::new("reviewed").unwrap();
+    let other = TurnId::new("other").unwrap();
+    let source = EffectId::new("source").unwrap();
+    let mut head = Head::default();
+    head.begin(
+        Attempt {
+            fact_anchor: 7,
+            source: source.clone(),
+            reviewer: None,
+        },
+        2,
+    )
+    .unwrap();
+    let first = head.snapshot().unwrap();
+    let mut history = Replay::default();
+    history.read(&turn, &first).unwrap();
+    assert!(history.read(&turn, &first).is_err());
+
+    let badge = Badge {
+        fact_anchor: 7,
+        source,
+        decision: Decision::Denied,
+    };
+    head.admit_outcome(badge.clone(), 2, 500, false).unwrap()("a".repeat(64));
+    let outcome = head.snapshot().unwrap();
+    assert!(Replay::default().read(&turn, &outcome).is_err());
+    assert!(history.read(&other, &outcome).is_err());
+    let mut changed = head.clone();
+    changed.outcome.as_mut().unwrap().badge.source = EffectId::new("another").unwrap();
+    assert!(history.read(&turn, &changed.snapshot().unwrap()).is_err());
+    let mut changed = head.clone();
+    changed.bytes += 1;
+    assert!(history.read(&turn, &changed.snapshot().unwrap()).is_err());
+    let mut changed = head.clone();
+    changed.outcome.as_mut().unwrap().calls = 1;
+    assert!(history.read(&turn, &changed.snapshot().unwrap()).is_err());
+    history.read(&turn, &outcome).unwrap();
+    assert!(history.read(&turn, &outcome).is_err());
+
+    let exempt = Badge {
+        fact_anchor: 9,
+        decision: Decision::Exempt,
+        ..badge
+    };
+    head.admit_outcome(exempt, 1, 80, false).unwrap()("b".repeat(64));
+    let next = head.snapshot().unwrap();
+    assert_eq!(history.read(&other, &next).unwrap(), head);
+    assert!(history.read(&turn, &next).is_err());
+}
+
+#[test]
 fn withholding_detail_preserves_coordinates_code_and_partial_outputs() {
     let media = MediaRef::new(
         MediaId::new("c".repeat(64)).unwrap(),

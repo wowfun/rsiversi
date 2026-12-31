@@ -994,8 +994,13 @@ needed. Its checkpoint holds the trusted user-instructions summary (8 KiB),
 its source cut, consecutive denials and any in-flight attempt. The encoded
 checkpoint fits 16 KiB. The attempt binds the response before reviewer I/O.
 A committed decision records the source model effect and ordered outcomes at
-the model settlement Fact anchor. Neither pending nor settled evidence is an
-execution grant. Recovery never retries an unstarted response on its strength.
+the model settlement Fact anchor. Each attempt adds one record. An outcome
+adds its call count and exact segment bytes. An attempt or exemption advances
+the anchor, including after an interrupted attempt. Every other outcome must
+match the pending attempt's Turn, source effect and anchor. Cold replay checks
+these transitions in control order before using the last checkpoint. Neither
+pending nor settled evidence is an execution grant.
+Recovery never retries an unstarted response on its strength.
 
 Outcome admission checks source, order and remaining capacity before a
 CAS write. It yields a one-use operation that installs the returned digest

@@ -1579,7 +1579,9 @@ controls; their metadata cut is obtained in one scalar query at the chosen horiz
 Schema 80 accepts only Session format 57. An incompatible catalog or log
 is refused before mutation. [Review evidence](../session-protocol/README.md#response-reviews)
 uses existing Session control records and CAS reference edges. Its heads and
-segments do not add a table, column or default row. Backward paging takes
+segments do not add a table, column or default row. The canonical control
+pass checks review history alongside the Domain projections. It needs no
+separate reads of earlier checkpoints or outcome bodies. Backward paging takes
 the source range and its predecessor from the ordered index without
 opening any additional log or segment. A `ThroughTurn` fork
 requires a [branchable settlement](../session-protocol/README.md#branch-cuts).
