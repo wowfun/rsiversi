@@ -5,12 +5,15 @@ use image::{ImageBuffer, ImageFormat, Rgba};
 use rsi_api_protocol::{
     ApiClient, ApiClientContract, ApiDispatch, ApiDispatchContract, ApiError, ApiOutput,
     ApiRegistrarContract, ByteBudget, CallOrigin, ConnectionDescription, EndpointId, HostEpoch,
-    OperationClass, OperationSpec, RetainedBytes,
+    OperationClass, OperationSpec, RetainedBytes, StreamingUploadContract,
 };
 use rsi_media_api::{MediaApi, MediaApiFactory, MediaClient, MediaClientFactory};
-use rsi_media_protocol::{Media, MediaBackendContract, MediaContract, MediaError, MediaRef};
+use rsi_media_protocol::{
+    FilePublishContract, Media, MediaBackendContract, MediaContract, MediaError, MediaRef,
+};
 use rsi_meta::{
-    ActivationPlan, PluginFactory, PreparedActivation, ResolvedFactory, Runtime, UpdateMode,
+    ActivationPlan, FiberState, PluginFactory, PreparedActivation, ResolvedFactory, Runtime,
+    UpdateMode,
 };
 use serde_json::{Value, json};
 use std::{
@@ -137,8 +140,7 @@ impl PluginFactory for ConnectionFactory {
 fn linked(name: &str, factory: Arc<dyn PluginFactory>) -> ResolvedFactory {
     ResolvedFactory::linked(name, "test", UpdateMode::Replayable, factory)
 }
-async fn server(root: &std::path::Path) -> Runtime {
-    let runtime = Runtime::default();
+async fn install_services(runtime: &Runtime, root: &std::path::Path) {
     for (name, factory, config) in [
         (
             "local",
@@ -147,16 +149,106 @@ async fn server(root: &std::path::Path) -> Runtime {
         ),
         ("media", Arc::new(rsi_media::MediaFactory), Value::Null),
         ("api", Arc::new(rsi_api::ApiFactory), Value::Null),
-        ("media-api", Arc::new(MediaApiFactory), Value::Null),
     ] {
-        runtime
+        let fiber = runtime
             .root()
             .apply(linked(name, factory), config)
             .await
             .unwrap();
+        assert_eq!(fiber.snapshot().state, FiberState::Active);
     }
+}
+async fn server(root: &std::path::Path) -> Runtime {
+    let runtime = Runtime::default();
+    install_services(&runtime, root).await;
+    let fiber = runtime
+        .root()
+        .apply(linked("media-api", Arc::new(MediaApiFactory)), Value::Null)
+        .await
+        .unwrap();
+    assert_eq!(fiber.snapshot().state, FiberState::Active);
+    assert!(
+        runtime
+            .root()
+            .lookup_local::<StreamingUploadContract>()
+            .is_none()
+    );
     runtime
 }
+
+fn with_service_slots(slots: usize) -> Runtime {
+    let mut limits = rsi_meta::RuntimeLimits::default();
+    limits.topology.maximum_services = slots;
+    Runtime::new(limits).unwrap()
+}
+
+#[tokio::test]
+async fn upload_slot_exhaustion_leaves_no_partial_server_routes() {
+    for slots in [6, 7] {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = with_service_slots(slots);
+        install_services(&runtime, temp.path()).await;
+        let root = runtime.root();
+        root.apply(
+            linked(
+                "writer",
+                Arc::new(rsi_media_local::LocalAttachmentWriterFactory),
+            ),
+            json!({"root":temp.path().join("attachments")}),
+        )
+        .await
+        .unwrap();
+        assert!(root.lookup_local::<FilePublishContract>().is_some());
+        let dispatch = root.lookup_local::<ApiDispatchContract>().unwrap();
+        let fiber = root
+            .apply(linked("media-api", Arc::new(MediaApiFactory)), Value::Null)
+            .await
+            .unwrap();
+        if slots == 6 {
+            assert!(matches!(fiber.snapshot().state, FiberState::Failed(_)));
+            assert!(root.lookup_local::<StreamingUploadContract>().is_none());
+            assert!(dispatch.operations().unwrap().is_empty());
+        } else {
+            assert_eq!(fiber.snapshot().state, FiberState::Active);
+            assert!(root.lookup_local::<StreamingUploadContract>().is_some());
+            assert_eq!(
+                dispatch.operations().unwrap().len(),
+                rsi_media_api::Operation::ALL.len()
+            );
+        }
+        assert!(runtime.shutdown().await.is_clean());
+    }
+}
+
+#[tokio::test]
+async fn upload_slot_exhaustion_rolls_back_the_media_client() {
+    let temp = tempfile::tempdir().unwrap();
+    let server = server(temp.path()).await;
+    let dispatch = server.root().lookup_local::<ApiDispatchContract>().unwrap();
+    let api = Arc::new(Connection::new(dispatch, Corruption::None));
+    let runtime = with_service_slots(2);
+    let root = runtime.root();
+    root.apply(
+        linked("connection", Arc::new(ConnectionFactory(api))),
+        Value::Null,
+    )
+    .await
+    .unwrap();
+    let fiber = root
+        .apply(
+            linked("media-client", Arc::new(MediaClientFactory)),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(fiber.snapshot().state, FiberState::Failed(_)));
+    assert!(root.lookup_local::<MediaContract>().is_none());
+    assert!(root.lookup_local::<FilePublishContract>().is_none());
+    assert_eq!(runtime.resource_snapshot().services.current, 1);
+    assert!(runtime.shutdown().await.is_clean());
+    assert!(server.shutdown().await.is_clean());
+}
+
 async fn client(api: Arc<Connection>) -> Runtime {
     let runtime = Runtime::default();
     for (name, factory) in [

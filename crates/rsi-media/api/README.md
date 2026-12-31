@@ -5,6 +5,11 @@ The [Media contract](../protocol/README.md) owns the shared domain types and sem
 Ordinary endpoint and client plugins expose `media/import/2`, `media/read/1`,
 and `media/publish-file/1` (plus `StreamingUploadContract` for chunked HTTP
 `POST /api/v2/media/publish-file` when `FilePublishContract` is present).
+The client installs the Media and file publication proxies together. Server
+activation with an available publisher must reserve streaming upload before
+exposing the operations. A conflict or admission error fails activation.
+Without a publisher the server still serves images and reports file
+publication as unavailable.
 Import accepts the bounded options-and-source frame defined by the [family contract](../README.md), at most 64 MiB in total; the Media service
 owns raster decoding, canonicalization, digest calculation and publication.
 `media/publish-file/1` accepts a bounded options-and-verbatim-file frame (at most

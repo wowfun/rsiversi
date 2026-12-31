@@ -2,7 +2,9 @@ use crate::{MediaApi, MediaClient};
 use async_trait::async_trait;
 use rsi_api_protocol::{ApiClientContract, ApiRegistrarContract, StreamingUploadContract};
 use rsi_media_protocol::{FilePublishContract, MediaContract};
-use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
+use rsi_meta::{
+    ActivationPlan, ConfigValue, LocalService, MetaError, PluginFactory, PreparedActivation,
+};
 use std::sync::Arc;
 
 fn prepare(config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
@@ -26,17 +28,17 @@ impl PluginFactory for MediaApiFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let registrar = plan.local::<ApiRegistrarContract>()?;
         let files = plan.context().lookup_local::<FilePublishContract>();
+        if let Some(publisher) = &files {
+            plan.provide_local::<StreamingUploadContract>(MediaApi::streaming_upload_handler(
+                publisher.clone(),
+            ))?;
+        }
         let api = MediaApi::register_with_files(
             registrar.as_ref(),
             plan.local::<MediaContract>()?,
-            files.clone(),
+            files,
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
-        if let Some(files) = files {
-            let _ = plan.provide_local::<StreamingUploadContract>(
-                MediaApi::streaming_upload_handler(files),
-            );
-        }
         plan.defer(
             "retire Media API",
             Box::new(move || {
@@ -58,8 +60,9 @@ impl PluginFactory for MediaClientFactory {
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let client = Arc::new(MediaClient::new(plan.local::<ApiClientContract>()?));
-        plan.provide_local::<MediaContract>(client.clone())?;
-        let _ = plan.provide_local::<FilePublishContract>(client);
-        Ok(())
+        plan.provide_locals([
+            LocalService::new::<MediaContract>(client.clone()),
+            LocalService::new::<FilePublishContract>(client),
+        ])
     }
 }
