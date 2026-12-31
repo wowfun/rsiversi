@@ -15880,6 +15880,25 @@ async function checkChatNodes(context, origin, locale) {
     await q.locator("[data-node=user]").waitFor();
     await page.evaluate(()=>{
       const env=window.__E2E__;
+      env.controller.preferences.setDisplay("transcript_view","verbose");
+      env.layer("assistant-step");
+      env.controller.store.setState(s=>({...s,entries:[...s.entries,{role:"tool",id:"t-file",factSeq:3,turnId:"t",toolName:"read",text:"After"}]}));
+    });
+    const trailing = page.locator('[data-turn-tail="t"] .rsi-copy-message');
+    await show.press("Enter");
+    assert.equal(await a.locator(".rsi-copy-message").count(),0);
+    assert(await trailing.evaluate(el=>el===document.activeElement),
+      "a separate Turn footer owns the answer copy action");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.answer(34);
+      env.layer("assistant-step");
+    });
+    await show.press("Enter");
+    assert(await page.locator(".rsi-transcript").evaluate(el=>el===document.activeElement),
+      "a live answer without a footer returns focus to the transcript");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
       env.answer(34);
       env.layer("assistant-step");
       env.broken=true;

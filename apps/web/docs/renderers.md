@@ -474,6 +474,9 @@ and enforce the complete client composition contract:
   reasoning, images attached by the user, outcome and row actions. While
   the renderer owns a body, native text rendering and inline extensions
   are suspended. Removal or a failed update resumes the latest source.
+  When the removed control had focus, return to Copy message for that
+  message, including a final answer whose actions follow a tool or card.
+  Without that action in view, focus the transcript without scrolling.
   Standard action buttons retain the 44 px minimum touch size.
   Leaving Chat or unmounting the row revokes reads and subscriptions.
   Imported, inherited and abbreviated records retain native presentation.

@@ -37,7 +37,14 @@ export interface MessageRow {
 }
 
 export function focusCopy(row: MessageRow) {
-  row.actions?.querySelector<HTMLButtonElement>(".rsi-copy-message")?.focus({preventScroll:true});
+  const {entry, el} = row;
+  let copy = row.actions?.querySelector<HTMLButtonElement>(".rsi-copy-message");
+  if (!copy && entry.role === "assistant" && entry.turnId && !el.hasAttribute("data-intermediate-reply")) {
+    copy = el.parentElement?.querySelector<HTMLButtonElement>(
+      `:scope > [data-turn-tail="${CSS.escape(entry.turnId)}"] > .rsi-entry-actions > .rsi-copy-message`,
+    );
+  }
+  (copy ?? el.closest<HTMLElement>(".rsi-transcript"))?.focus({preventScroll:true});
 }
 
 function remove(row: MessageRow, key: "extra" | "before") {
