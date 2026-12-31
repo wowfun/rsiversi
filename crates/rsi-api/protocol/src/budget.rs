@@ -404,6 +404,21 @@ impl ByteAccumulator {
     }
 }
 
+impl Write for ByteReceiver {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        self.write_all(chunk)?;
+        Ok(chunk.len())
+    }
+
+    fn write_all(&mut self, chunk: &[u8]) -> io::Result<()> {
+        self.append(chunk).map_err(io::Error::other)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 impl ByteReceiver {
     /// Appends one transport fragment within the originally admitted capacity.
     pub fn append(&mut self, chunk: &[u8]) -> Result<()> {

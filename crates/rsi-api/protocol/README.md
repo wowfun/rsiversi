@@ -100,6 +100,8 @@ Finite response capacity distinguishes already reserved storage from measured
 read delivery. Splitting binary parts reduces the remaining whole-response
 ceiling; each part acquires its shared byte charge before copying. Transport
 receivers explicitly reserve the ceiling before receiving unknown-length data.
+A `ByteReceiver` also accepts `std::io::Write` chunks directly from an encoder.
+Each chunk is appended in full or rejected before the buffer changes.
 Completed JSON and receiver buffers trim spare bytes only when they exceed
 both 4,096 bytes and one quarter of the payload length. The reservation stays
 held through compaction and always covers the actual remaining capacity.

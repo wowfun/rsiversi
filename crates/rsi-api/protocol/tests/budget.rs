@@ -265,13 +265,17 @@ fn operation_identity_is_closed_and_has_no_transport_or_build_identity() {
 
 #[test]
 fn receiving_and_splitting_keep_capacity_owned_through_transport_clones() {
+    use std::io::Write as _;
+
     let budget = ByteBudget::new(12).unwrap();
     let mut all = budget.reserve(12).unwrap();
     let metadata = all.split(4).unwrap().encode(&true).unwrap();
     let mut receiver = all.receive();
     receiver.append(b"ab").unwrap();
     assert!(receiver.append(b"too large").is_err());
-    receiver.append(b"cd").unwrap();
+    assert!(receiver.write_all(b"too large").is_err());
+    assert_eq!(receiver.write(b"c").unwrap(), 1);
+    receiver.write_all(b"d").unwrap();
     assert_eq!(budget.used(), 12);
     let binary = receiver.finish().into_bytes();
     assert_eq!(binary.as_ref(), b"abcd");
