@@ -1069,6 +1069,37 @@ pub(super) fn index_frame(blob: &[u8]) -> Result<(&[u8], usize)> {
     Ok((frame, raw_len))
 }
 
+// Only multi-Session History reads use this projection. Keep the stream and
+// Turn types shared with full reads, including their coordinate checks.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct HistoryIndex {
+    page_count: u64,
+    page_bounds: Vec<PageBounds>,
+    first_turn_ord: u32,
+    base_fact_seq: u64,
+    base_control_seq: u64,
+    segments: Vec<LogSegmentMeta>,
+    tail: TailMeta,
+    turns: Vec<IndexedTurn>,
+}
+
+impl From<HistoryIndex> for SessionIndex {
+    fn from(history: HistoryIndex) -> Self {
+        Self {
+            page_count: history.page_count,
+            page_bounds: history.page_bounds,
+            first_turn_ord: history.first_turn_ord,
+            base_fact_seq: history.base_fact_seq,
+            base_control_seq: history.base_control_seq,
+            segments: history.segments,
+            tail: history.tail,
+            turns: history.turns,
+            ..Self::default()
+        }
+    }
+}
+
 fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedIndex> {
     if blob.is_empty() {
         return Ok(DecodedIndex::default());
@@ -1079,7 +1110,8 @@ fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedInd
         IndexAccess::Write => (true, None),
         IndexAccess::Scan(scan) => (false, Some(scan)),
     };
-    let cacheable = scan.is_none() && cacheable_index(blob);
+    let history = scan.is_some();
+    let cacheable = !history && cacheable_index(blob);
     if cacheable && let Some(CachedIndex::Hot(hit)) = cached_index(blob, write) {
         return Ok(hit);
     }
@@ -1099,8 +1131,12 @@ fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedInd
     let decoded = decode_frame_prefix(frame, raw_len, 0, decoders, scratch)?;
     rsi_counters::observe!(Serialization);
     rsi_counters::observe!(Verification);
-    let index: SessionIndex = serde_json::from_slice(decoded)
-        .map_err(|error| StoreError::Corrupt(format!("invalid session_index JSON: {error}")))?;
+    let index: SessionIndex = if history {
+        serde_json::from_slice::<HistoryIndex>(decoded).map(SessionIndex::from)
+    } else {
+        serde_json::from_slice(decoded)
+    }
+    .map_err(|error| StoreError::Corrupt(format!("invalid session_index JSON: {error}")))?;
     if index.page_bounds.len() as u64 != index.page_count {
         return Err(StoreError::Corrupt(
             "session_index page_bounds length disagrees with page_count".into(),
@@ -4582,6 +4618,37 @@ mod frame_tests {
             assert_eq!(tail.prefix_end, expected);
             append_log_index(&mut tail.log, b"{}").unwrap();
         }
+    }
+
+    #[test]
+    fn history_scan_projects_stream_positions_without_polluting_full_reads() {
+        let mut frame = Vec::new();
+        append_index_frame(
+            &mut frame,
+            &[],
+            br#"{
+                "page_count":1, "page_bounds":[[1,2,1,1]],
+                "first_turn_ord":1, "base_fact_seq":2, "base_control_seq":1,
+                "turns":[{"turn_id":"new","accepted_seq":3}],
+                "tail":{"raw_len":256,"first_fact_seq":3,"facts":[[128,1,1]],"first_control_seq":2},
+                "domain_versions":{"sample":[{"codec_version":1,"snapshot_bytes":8}]},
+                "queue_mutations":{"message":1}
+            }"#,
+        )
+        .unwrap();
+        let scan =
+            read_session_index(&frame, IndexAccess::Scan(&mut HistoryScan::default())).unwrap();
+        assert_eq!((scan.durable_seq, scan.control_seq), (3, 1));
+        assert_eq!(scan.index.page_bounds, [(1, 2, 1, 1)]);
+        assert_eq!(scan.index.turn_by_global_ord(1).unwrap().turn_id, "new");
+        assert!(scan.index.domain_versions.is_empty());
+        assert!(scan.index.queue_mutations.is_empty());
+
+        let full = decode_session_index(&frame).unwrap();
+        assert_eq!(full.domain_versions["sample"][0].snapshot_bytes, 8);
+        assert_eq!(full.queue_mutations["message"], 1);
+        assert_eq!(full.tail, scan.index.tail);
+        assert_eq!(full.turns, scan.index.turns);
     }
 
     #[test]

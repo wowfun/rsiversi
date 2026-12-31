@@ -109,7 +109,14 @@ from the claim through the last required control. Unrelated envelopes
 outside the selected interval cannot block the page.
 The frame's size, checksum and final line terminator apply to the whole
 frame. Full replay and offline verification inspect all records.
-Multi-source History scans reuse one open-tail decode buffer within the
+Multi-source History scans decode only the page directory, stream
+coordinates, segments, tail and Turns from the Session index. These
+fields pass the same directory, stream, frame and Turn checks as a
+point read. Independent mailbox, Domain, review and command indexes
+are skipped during JSON decoding. The projection
+never enters the shared index cache. Single-source reads can reuse the
+complete cached index.
+Multi-source scans reuse one open-tail decode buffer within the
 reader snapshot. An index that fits in the preceding tail can use that
 same space until the next tail is decoded. Larger indexes and sealed
 segments use separate buffers. The decoder limits each reused slice to
