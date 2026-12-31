@@ -825,7 +825,11 @@ async fn workspace_lookup_prefetch_is_bounded_ordered_shared_and_lazy() {
         .iter()
         .map(fixture_workspace_id)
         .collect::<Vec<_>>();
-    let selected = ids.iter().map(Some).chain([None, Some(&ids[0])]);
+    let repeated = [None, Some(&ids[0]), Some(&ids[1]), Some(&ids[0])];
+    let selected = repeated
+        .into_iter()
+        .chain(ids.iter().map(Some))
+        .chain(repeated);
     let document = account_document(fixture_workspace_id(&coordinates[0]), true);
     let lookups = owner.workspace_lookups(&document, selected.clone().enumerate());
     assert_eq!(workspaces.calls.load(SeqCst), 0);
@@ -854,6 +858,27 @@ async fn workspace_lookup_prefetch_is_bounded_ordered_shared_and_lazy() {
     drop(lookups);
     assert!(prepared.load(SeqCst) <= 4);
     assert!(workspaces.calls.load(SeqCst) <= 4);
+
+    // A cached registration and a missing membership can both precede
+    // another read that has to yield before it completes.
+    let first = Some(&ids[0]);
+    let input = [first, None, first, first, Some(&ids[1])];
+    let mut lookups = owner.workspace_lookups(&document, input.into_iter().enumerate());
+    let record = lookups.next().await.unwrap().1.unwrap().unwrap();
+    assert!(matches!(
+        futures_util::poll!(lookups.next()),
+        std::task::Poll::Ready(Some((1, Ok(None))))
+    ));
+    for index in [2, 3] {
+        let std::task::Poll::Ready(Some((row, Ok(Some(found))))) =
+            futures_util::poll!(lookups.next())
+        else {
+            panic!("cached row blocked by a later lookup");
+        };
+        assert_eq!(row, index);
+        assert!(Arc::ptr_eq(&record, &found));
+    }
+    assert!(matches!(lookups.next().await, Some((4, Ok(None)))));
 }
 #[tokio::test]
 async fn directory_search_uses_first_prompt_until_a_manual_title_is_set() {

@@ -166,9 +166,11 @@ user title restores the automatic label. Publishing the label uses the same
 Session visibility and protection grants as publishing its directory entry.
 Workspace grouping resolves exact registered identities without filesystem access
 or registration side effects. Each page, pin list or exact-summary request shares
-one lookup per enrolled registration, with at most four lookups in flight. Results
-retain input order. Account selection and lookup preparation advance with
-the four in-flight slots. An ordinary page reads access for at most its remaining
+one lookup per enrolled registration. Account selection looks ahead at most
+four rows. Only new registrations enter the read queue. Unenrolled rows
+skip lookup, and repeated rows share the page result, including an unknown
+registration. A slow later read cannot hold up an earlier result.
+An ordinary page reads access for at most its remaining
 match capacity at a time. It reuses a granted entry when publishing the newest key.
 The [wire contract](../navigation-api/README.md)
 owns external fields, bounds and client validation.

@@ -3,7 +3,7 @@
 #![warn(missing_docs)]
 #![allow(clippy::missing_errors_doc)]
 use async_trait::async_trait;
-use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream};
+use futures_util::{StreamExt, future::BoxFuture, stream};
 use rsi_agent_session_protocol::{ExecutionCoordinates, SessionId};
 use rsi_agent_store_protocol::{SessionStore, SessionStoreContract, StoreActivityRow};
 use rsi_api_protocol::{
@@ -761,28 +761,39 @@ impl Navigation {
             Result<Option<Arc<rsi_workspace_protocol::WorkspaceRecord>>>,
         ),
     > {
+        const LOOKAHEAD: usize = 4;
         if document.counts.order_members == 0 {
             return stream::iter(rows.map(|(row, _)| (row, Ok(None)))).boxed();
         }
-        let mut distinct = BTreeMap::new();
-        stream::iter(rows)
-            .map(move |(row, id)| {
-                let read = id.map(|id| {
-                    distinct
-                        .entry(id)
-                        .or_insert_with(|| self.workspace_for(id).boxed().shared())
-                        .clone()
-                });
-                async move {
-                    let workspace = match read {
-                        Some(read) => read.await,
-                        None => Ok(None),
-                    };
-                    (row, workspace)
+        let mut rows = rows.fuse();
+        async_stream::stream! {
+            let mut buffered = std::collections::VecDeque::with_capacity(LOOKAHEAD);
+            let mut reads = stream::FuturesOrdered::new();
+            let mut records = BTreeMap::new();
+            loop {
+                for (row, id) in rows.by_ref().take(LOOKAHEAD - buffered.len()) {
+                    if let Some(id) = id {
+                        records.entry(id).or_insert_with(|| {
+                            reads.push_back(self.workspace_for(id));
+                            None
+                        });
+                    }
+                    buffered.push_back((row, id));
                 }
-            })
-            .buffered(4)
-            .boxed()
+                let Some((row, id)) = buffered.pop_front() else { break };
+                let Some(id) = id else {
+                    yield (row, Ok(None));
+                    continue;
+                };
+                // The first occurrence of each ID consumes its read in insertion order.
+                let cached = records.get_mut(id).expect("registration queued with row");
+                if cached.is_none() {
+                    *cached = reads.next().await;
+                }
+                yield (row, cached.as_ref().expect("one lookup per registration").clone());
+            }
+        }
+        .boxed()
     }
     fn edit(
         self: &Arc<Self>,
