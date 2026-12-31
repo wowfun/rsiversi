@@ -5037,6 +5037,7 @@ dependencies = [
  "bytes",
  "futures-util",
  "getrandom 0.3.4",
+ "hashlink",
  "rsi-agent-auto-review",
  "rsi-agent-composition-protocol",
  "rsi-agent-context",

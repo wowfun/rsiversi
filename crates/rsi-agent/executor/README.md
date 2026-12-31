@@ -522,17 +522,21 @@ terminal does not guarantee retirement has finished.
 After a terminal prefix becomes durable, the turn driver submits a bounded
 checkpoint request. A single owned background
 writer coalesces the latest request per Session while preserving FIFO across
-Sessions. For ordinary optional checkpoints the writer waits for 200 ms
+eligible Sessions. Ordinary optional checkpoints become eligible after 200 ms
 without a newer terminal request for that Session. Waits overlap time spent
-in the queue. If another request arrives during the wait, its replacement
-queues behind other Sessions without starting the outdated rebuild. Closing
+in the queue. The first eligible request proceeds, so restarting one wait
+cannot delay or reorder other Sessions. A new
+claim withdraws its Session's queued optional rebuild during this wait.
+The next terminal submits any outstanding work. Immediate requests remain
+eligible and the Kernel checks the tail for work already in flight. Closing
 admission drains immediately. No Fact or control write waits for this timer.
 The scheduler also owns the single reusable execution prefix.
 The driver feeds the complete contiguous ending receipt to that cursor,
 including a Step closed in the terminal transaction. The next claim
 can take that state directly when it precedes acceptance. If the exact
-prefix through this terminal is below both thresholds since open or
-restore, the driver retains it without queuing maintenance. Hidden Facts
+prefix through this terminal is below both thresholds since open, restore
+or its last confirmed checkpoint, the driver retains it without queuing
+maintenance. Hidden Facts
 or a missing terminal prefix always use the writer. After restoring a
 valid cache or seeding inherited history, the writer selects the durable tail
 only when the combined new history reaches `ExecutorConfig::checkpoint_min_facts`

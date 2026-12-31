@@ -1,11 +1,11 @@
 //! Fair, bounded scheduling for optional per-Session context checkpoints.
 
+use hashlink::{LinkedHashMap, linked_hash_map::RawEntryMut};
 use rsi_agent_composition_protocol::AgentCompositionPin;
 use rsi_agent_context::{ContextLimits, ContextPage, ModelContextState};
 use rsi_agent_session_protocol::SessionId;
 use rsi_agent_turn_protocol::{CheckpointMinimum, ContextCheckpoint, TurnClaim, TurnExecution};
 use rsi_counters::Mutex;
-use std::collections::{BTreeMap, VecDeque};
 use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,7 +23,7 @@ pub(super) struct CheckpointRequest {
     composition: AgentCompositionPin,
     budget: rsi_agent_context::ContextBudget,
     minimum: CheckpointMinimum,
-    submitted: Instant,
+    ready_at: Option<Instant>,
 }
 
 impl CheckpointRequest {
@@ -40,7 +40,7 @@ impl CheckpointRequest {
             limits,
             composition,
             budget,
-            submitted: Instant::now(),
+            ready_at: (min_facts > 1).then(|| Instant::now() + CHECKPOINT_QUIET_PERIOD),
             minimum: CheckpointMinimum {
                 facts: min_facts,
                 bytes: min_bytes,
@@ -64,10 +64,15 @@ impl CheckpointRequest {
 }
 
 #[derive(Debug)]
+struct ActiveSession {
+    session: SessionId,
+    replacement: Option<CheckpointRequest>,
+}
+
+#[derive(Debug)]
 struct SchedulerState {
-    // The single writer leaves its key at the front until it finishes.
-    queue: VecDeque<SessionId>,
-    pending: BTreeMap<SessionId, CheckpointRequest>,
+    queue: LinkedHashMap<SessionId, CheckpointRequest>,
+    active: Option<ActiveSession>,
     accepting: bool,
     retained: Option<ModelContextState>,
 }
@@ -83,8 +88,8 @@ impl CheckpointScheduler {
     pub(super) fn new() -> Self {
         Self {
             state: Mutex::new(SchedulerState {
-                queue: VecDeque::new(),
-                pending: BTreeMap::new(),
+                queue: LinkedHashMap::new(),
+                active: None,
                 accepting: true,
                 retained: None,
             }),
@@ -108,7 +113,24 @@ impl CheckpointScheduler {
         builder: &rsi_agent_context::ContextBuilderIdentity,
         limits: ContextLimits,
     ) -> Option<ModelContextState> {
-        let fold = self.lock().retained.take()?;
+        let _withdrawn;
+        let fold = {
+            let mut state = self.lock();
+            if let Some(active) = &mut state.active
+                && &active.session == claim.session_id()
+            {
+                _withdrawn = active
+                    .replacement
+                    .take_if(|request| request.ready_at.is_some());
+            } else if !state.queue.is_empty()
+                && let RawEntryMut::Occupied(entry) =
+                    state.queue.raw_entry_mut().from_key(claim.session_id())
+                && entry.get().ready_at.is_some()
+            {
+                _withdrawn = Some(entry.remove());
+            }
+            state.retained.take()?
+        };
         let through = fold.through_seq();
         (through < claim.accepted_seq()
             && through <= claim.live_seq()
@@ -118,6 +140,7 @@ impl CheckpointScheduler {
 
     pub(super) fn schedule(&self, request: CheckpointRequest, retained: Option<ModelContextState>) {
         let _retired;
+        let _replaced;
         let session_id = request.session_id();
         let mut state = self.lock();
         if !state.accepting {
@@ -126,32 +149,32 @@ impl CheckpointScheduler {
         if let Some(fold) = retained {
             _retired = state.retained.replace(fold);
         }
-        if let Some(pending) = state.pending.get_mut(session_id) {
-            *pending = request;
+        if let Some(active) = &mut state.active
+            && &active.session == session_id
+        {
+            _replaced = active.replacement.replace(request);
             return;
         }
-        if state.queue.front() == Some(session_id) {
-            state.pending.insert(session_id.clone(), request);
+        let wake = state.active.is_none() && (state.queue.is_empty() || request.ready_at.is_none());
+        if state.queue.len() + usize::from(state.active.is_some()) == MAXIMUM_PENDING_SESSIONS
+            && !state.queue.contains_key(session_id)
+        {
             return;
         }
-        if state.queue.len() >= MAXIMUM_PENDING_SESSIONS {
-            return;
-        }
-        let wake = state.queue.is_empty();
-        state.queue.push_back(session_id.clone());
-        state.pending.insert(session_id.clone(), request);
+        _replaced = state.queue.replace(session_id.clone(), request);
         drop(state);
         if wake {
             self.changed.notify_one();
         }
     }
 
-    fn encode_retained(
+    fn with_retained<T>(
         &self,
         request: &CheckpointRequest,
         target: u64,
-    ) -> Option<Result<Option<ContextCheckpoint>, CheckpointFailure>> {
-        let fold = self
+        use_prefix: impl FnOnce(&mut ModelContextState) -> T,
+    ) -> Option<T> {
+        let mut fold = self
             .lock()
             .retained
             .take_if(|fold| fold.header().session_id() == request.session_id())?;
@@ -163,7 +186,7 @@ impl CheckpointScheduler {
                 request.composition.context_builder().identity(),
                 request.limits,
             ))
-        .then(|| encode(&fold));
+        .then(|| use_prefix(&mut fold));
         let mut state = self.lock();
         if state.retained.is_none() {
             state.retained = Some(fold);
@@ -179,7 +202,6 @@ impl CheckpointScheduler {
     }
 
     async fn next(&self) -> Option<CheckpointRequest> {
-        let mut waited = false;
         loop {
             // Register the close generation before checking the queue.
             let changed = self.changed.notified();
@@ -187,34 +209,37 @@ impl CheckpointScheduler {
                 let mut state = self.lock();
                 let SchedulerState {
                     queue,
-                    pending,
+                    active,
                     accepting,
                     ..
                 } = &mut *state;
-                if let Some(session_id) = queue.front() {
-                    let request = &pending[session_id];
-                    let due = request.submitted + CHECKPOINT_QUIET_PERIOD;
-                    if !*accepting || request.minimum.facts == 1 || due <= Instant::now() {
-                        return pending.remove(session_id);
-                    }
-                    if waited {
-                        // A newer request moved this deadline while we slept.
-                        // Let other Sessions use their elapsed quiet time.
-                        queue.rotate_left(1);
-                        waited = false;
-                        continue;
-                    }
-                    Some(due)
-                } else if *accepting {
-                    None
-                } else {
+                if !*accepting && queue.is_empty() {
                     return None;
                 }
+                let now = Instant::now();
+                let mut wake = None;
+                for (id, request) in queue.iter() {
+                    if *accepting
+                        && let Some(due) = request.ready_at
+                        && due > now
+                    {
+                        wake = Some(due.min(wake.unwrap_or(due)));
+                        continue;
+                    }
+                    let session = id.clone();
+                    let request = queue.remove(&session);
+                    *active = Some(ActiveSession {
+                        session,
+                        replacement: None,
+                    });
+                    return request;
+                }
+                wake
             };
             if let Some(deadline) = deadline {
                 tokio::select! {
                     () = changed => {}
-                    () = tokio::time::sleep_until(deadline) => waited = true,
+                    () = tokio::time::sleep_until(deadline) => {}
                 }
             } else {
                 changed.await;
@@ -224,10 +249,10 @@ impl CheckpointScheduler {
 
     fn finish(&self, session_id: &SessionId) {
         let mut state = self.lock();
-        let active = state.queue.pop_front().expect("checkpoint in flight");
-        debug_assert_eq!(&active, session_id);
-        if state.pending.contains_key(&active) {
-            state.queue.push_back(active);
+        let active = state.active.take().expect("checkpoint in flight");
+        debug_assert_eq!(&active.session, session_id);
+        if let Some(next) = active.replacement {
+            state.queue.insert(active.session, next);
         }
     }
 }
@@ -296,13 +321,21 @@ pub(super) async fn save_checkpoint(
     .unwrap_or(Err(CheckpointFailure::Timeout))
     .map_err(|failure| ("rebuild", failure))?;
     if let Some(checkpoint) = checkpoint {
-        tokio::time::timeout_at(
+        let through_seq = checkpoint.through_seq;
+        let stored = tokio::time::timeout_at(
             deadline,
             turns.write_context_checkpoint(&request.claim, checkpoint),
         )
         .await
         .map_err(|_| ("write", CheckpointFailure::Timeout))?
         .map_err(|error| ("write", turn_outcome(&error)))?;
+        if stored {
+            scheduler.with_retained(
+                request,
+                through_seq,
+                ModelContextState::checkpoint_published,
+            );
+        }
     }
     Ok(())
 }
@@ -409,7 +442,9 @@ async fn build_context_checkpoint(
     else {
         return Ok(None);
     };
-    if let Some(result) = scheduler.encode_retained(request, target.durable_seq()) {
+    if let Some(result) =
+        scheduler.with_retained(request, target.durable_seq(), |fold| encode(fold))
+    {
         return result;
     }
     let mut fold = match restored {
@@ -475,6 +510,14 @@ mod tests {
     use rsi_sandbox::SandboxMode;
 
     fn request(session: &str, turn: usize) -> CheckpointRequest {
+        make_request(session, turn, 1)
+    }
+
+    fn delayed(session: &str, turn: usize) -> CheckpointRequest {
+        make_request(session, turn, crate::DEFAULT_CHECKPOINT_MIN_FACTS)
+    }
+
+    fn make_request(session: &str, turn: usize, minimum: u64) -> CheckpointRequest {
         let session_id = SessionId::new(session).unwrap();
         let turn_id = TurnId::new(format!("turn-{turn}")).unwrap();
         let header = SessionHeader::new_local(
@@ -506,7 +549,7 @@ mod tests {
             ContextLimits::default(),
             crate::tests::context_pin(),
             rsi_agent_context::ContextBudget::default(),
-            1,
+            minimum,
             1,
         )
     }
@@ -515,11 +558,6 @@ mod tests {
     async fn busy_session_yields_to_a_quiet_one_and_shutdown_skips_the_wait() {
         use tokio::time::{Instant, advance};
         let scheduler = CheckpointScheduler::new();
-        let delayed = |session, turn| {
-            let mut request = request(session, turn);
-            request.minimum.facts = crate::DEFAULT_CHECKPOINT_MIN_FACTS;
-            request
-        };
         let start = Instant::now();
         scheduler.schedule(delayed("active", 1), None);
         scheduler.schedule(delayed("quiet", 1), None);
@@ -540,6 +578,65 @@ mod tests {
         let latest = next.await.unwrap();
         assert_eq!(latest.claim.turn_id().as_str(), "turn-2");
         assert_eq!(start.elapsed(), Duration::from_millis(200));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn withdrawing_a_sleeping_head_preserves_the_order_of_other_sessions() {
+        let scheduler = CheckpointScheduler::new();
+        scheduler.schedule(delayed("busy", 1), None);
+        let first = scheduler.next();
+        tokio::pin!(first);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        tokio::time::advance(Duration::from_millis(100)).await;
+        scheduler.schedule(delayed("first", 1), None);
+        scheduler.schedule(delayed("second", 1), None);
+        let resumed = request("busy", 2);
+        scheduler.take_for_claim(
+            &resumed.claim,
+            resumed.composition.context_builder().identity(),
+            resumed.limits,
+        );
+        assert_eq!(first.await.unwrap().session_id().as_str(), "first");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_immediate_checkpoint_wakes_a_writer_waiting_on_another_session() {
+        let scheduler = CheckpointScheduler::new();
+        scheduler.schedule(delayed("delayed", 1), None);
+        let start = Instant::now();
+        let first = scheduler.next();
+        tokio::pin!(first);
+        assert!(futures_util::poll!(&mut first).is_pending());
+        scheduler.schedule(request("forced", 1), None);
+        assert_eq!(first.await.unwrap().session_id().as_str(), "forced");
+        assert_eq!(start.elapsed(), Duration::ZERO);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn claim_withdraws_queued_and_replacement_work_but_keeps_immediate_checkpoints() {
+        let scheduler = CheckpointScheduler::new();
+        scheduler.schedule(request("active", 1), None);
+        let running = scheduler.next().await.unwrap();
+        scheduler.schedule(delayed("active", 2), None);
+        scheduler.schedule(delayed("busy", 1), None);
+        scheduler.schedule(request("other", 1), None);
+        scheduler.schedule(request("forced", 1), None);
+        for id in ["active", "busy", "forced"] {
+            let next = request(id, 3);
+            scheduler.take_for_claim(
+                &next.claim,
+                next.composition.context_builder().identity(),
+                next.limits,
+            );
+        }
+        scheduler.close();
+        scheduler.finish(running.session_id());
+        for id in ["other", "forced"] {
+            let ready = scheduler.next().await.unwrap();
+            assert_eq!(ready.session_id().as_str(), id);
+            scheduler.finish(ready.session_id());
+        }
+        assert!(scheduler.next().await.is_none());
     }
 
     #[tokio::test]

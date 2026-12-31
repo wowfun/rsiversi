@@ -401,7 +401,13 @@ impl ModelContextState {
         Ok(())
     }
 
-    /// True only if the complete prefix since open or restore cannot justify a checkpoint.
+    /// Start the next maintenance interval after this exact prefix was stored.
+    pub fn checkpoint_published(&mut self) {
+        self.ingested_facts = 0;
+        self.ingested_bytes = 0;
+    }
+
+    /// True only if the complete suffix since the last checkpoint is below both thresholds.
     pub fn below_checkpoint_minimum(&self, min_facts: u64, min_bytes: usize) -> bool {
         rsi_counters::observe!(
             Budgets,
@@ -516,8 +522,7 @@ impl ModelContextState {
         self.cursor = cursor;
         self.pending = pending;
         self.inherited_source = None;
-        self.ingested_facts = 0;
-        self.ingested_bytes = 0;
+        self.checkpoint_published();
         Ok(())
     }
 

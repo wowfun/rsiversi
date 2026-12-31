@@ -432,8 +432,10 @@ across claims or for direct checkpoint encoding. Session Header, builder
 identity and retention limits must all match.
 The in-memory cursor counts Facts and their already known encoded sizes
 during normal tool-context ingestion, including inherited pages. These
-increments start at zero on open or successful restore and never enter a
-checkpoint. They can exclude a small exact prefix from optional maintenance.
+increments start at zero on open, successful restore or confirmation that the
+exact retained prefix was durably checkpointed. A refused write leaves the
+counters intact. These counts stay in memory and can exclude a small exact
+prefix from optional maintenance.
 The Store still decides eligibility relative to its current durable cache.
 The default provider encodes an exact Fact prefix as a versioned JSON projection.
 It measures the borrowed projection to reserve its encoded size, then serializes

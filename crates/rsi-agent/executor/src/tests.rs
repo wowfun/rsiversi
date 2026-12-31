@@ -2343,8 +2343,14 @@ async fn retained_prefix_checkpoints_without_a_page_read_then_serves_the_next_cl
         .take_for_claim(&second, builder.identity(), limits)
         .unwrap();
     assert_eq!(reused.through_seq(), 6);
+    assert!(
+        reused.below_checkpoint_minimum(1, 1),
+        "the checkpoint covers this prefix"
+    );
     reused.ingest(ContextPage::Canonical(&facts[6..])).unwrap();
     assert_eq!(reused.through_seq(), 12);
+    assert!(!reused.below_checkpoint_minimum(6, usize::MAX));
+    assert!(reused.below_checkpoint_minimum(7, usize::MAX));
     scheduler.schedule(request, Some(reused));
     fixture.writes.lock().unwrap().clear();
     assert!(budget.used() > 0);
@@ -2355,6 +2361,55 @@ async fn retained_prefix_checkpoints_without_a_page_read_then_serves_the_next_cl
         "a prefix through the acceptance cannot serve that claim"
     );
     assert_eq!(budget.used(), 0);
+}
+
+#[tokio::test]
+async fn a_declined_or_older_checkpoint_does_not_reset_the_retained_interval() {
+    let (header, facts, _) = recovery_corpus(2);
+    let limits = ContextLimits::default();
+    let second = test_claim_issuer().issue(
+        "executor".into(),
+        2,
+        header.session_id().clone(),
+        TurnId::new("next").unwrap(),
+        Arc::new(header.clone()),
+        13,
+        13,
+        13,
+    );
+    for (fault, prefix) in [(6, 6), (0, 12)] {
+        let pin = context_pin();
+        let builder = pin.context_builder();
+        let budget = rsi_agent_context::ContextBudget::default();
+        let mut fold =
+            ModelContextState::open(builder.clone(), header.clone(), limits, budget.clone())
+                .unwrap();
+        fold.ingest(ContextPage::Canonical(&facts[..prefix]))
+            .unwrap();
+        let fixture = Arc::new(CheckpointFixture {
+            facts: facts[..6].to_vec(),
+            fork_facts: vec![],
+            writes: Mutex::new(vec![]),
+            fault,
+        });
+        let turns: Arc<dyn TurnExecution> = fixture.clone();
+        let (claim, _) = claim_turn("bench-turn-0");
+        let request = CheckpointRequest::new(claim, limits, pin, budget, 1, 1);
+        let scheduler = CheckpointScheduler::new();
+        scheduler.schedule(request.clone(), Some(fold));
+        checkpoint::save_checkpoint(&scheduler, &turns, &request)
+            .await
+            .unwrap();
+        assert_eq!(
+            fixture.writes.lock().unwrap().len(),
+            usize::from(fault == 0)
+        );
+        let retained = scheduler
+            .take_for_claim(&second, builder.identity(), limits)
+            .unwrap();
+        assert_eq!(retained.through_seq(), prefix as u64);
+        assert!(!retained.below_checkpoint_minimum(1, 1));
+    }
 }
 
 #[tokio::test]
