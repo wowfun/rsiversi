@@ -115,6 +115,7 @@
   --rsi-bg: light-dark(#fff, #151517);
   --rsi-surface: light-dark(#fff, #232324);
   --rsi-surface-layer-2: light-dark(#fff, #2c2c2e);
+  --rsi-surface-layer-3: light-dark(#fff, #353638);
   --rsi-surface-muted: light-dark(#f5f6f7, #2c2c2e);
   --rsi-menu-surface: light-dark(rgb(252 253 254 / 70%), rgb(48 49 54 / 64%));
   --rsi-sidebar: light-dark(#f9fafb, #1b1b1c);
@@ -13578,7 +13579,7 @@ button.rsi-history-notice { cursor: pointer; }
   padding: 0 12px;
   border: 0.5px solid var(--rsi-border-l4);
   border-radius: var(--rsi-radius-md);
-  background-color: light-dark(#ffffff, #353638);
+  background-color: var(--rsi-surface-layer-3);
   font-size: 13px;
 }
 @media (width < 350px) {
@@ -13617,7 +13618,7 @@ button.rsi-history-notice { cursor: pointer; }
   padding: 0 28px 0 12px;
   border: 0.5px solid var(--rsi-border-l4);
   border-radius: var(--rsi-radius-md);
-  background-color: light-dark(#ffffff, #353638);
+  background-color: var(--rsi-surface-layer-3);
   font-size: 13px;
 }
 .rsi-plugin-actions {
@@ -13627,10 +13628,7 @@ button.rsi-history-notice { cursor: pointer; }
   padding-top: 32px;
 }
 .rsi-btn.rsi-plugin-save {
-  position: relative;
-  min-width: 0;
-  height: 31px;
-  min-height: 31px;
+  appearance: none;
   padding: 5px 14px;
   border: 1px solid transparent;
   border-radius: var(--rsi-radius-md);
@@ -13638,7 +13636,7 @@ button.rsi-history-notice { cursor: pointer; }
   font-weight: 400;
   line-height: 1.5;
   background: var(--rsi-text);
-  color: light-dark(#ffffff, #212224);
+  color: var(--rsi-surface-layer-3);
 }
 .rsi-btn.rsi-plugin-save:disabled {
   opacity: 0.4;
@@ -13742,7 +13740,7 @@ button.rsi-history-notice { cursor: pointer; }
   padding: 0 12px;
   border: 0.5px solid var(--rsi-border-l4);
   border-radius: var(--rsi-radius-md);
-  background: light-dark(#ffffff, #353638);
+  background: var(--rsi-surface-layer-3);
   font-size: 13px;
   color: var(--rsi-text);
 }
@@ -13956,14 +13954,14 @@ button.rsi-history-notice { cursor: pointer; }
   .rsi-subagent-choice,
   .rsi-plugin-toggle,
   .rsi-plugins :is(
-    button:not(.rsi-plugin-save, .rsi-plugin-help-btn, .rsi-field-reset),
+    button:not(.rsi-plugin-help-btn, .rsi-field-reset),
     select:not(.rsi-subagent-select, .rsi-web-provider-field .rsi-select),
     summary
   ) { min-height: 44px; }
   .rsi-btn.rsi-plugin-save {
+    position: relative;
     isolation: isolate;
-    height: 45px;
-    padding-inline: 15px;
+    padding: 13px 15px;
     border: 0;
     border-radius: 0;
     background: transparent;

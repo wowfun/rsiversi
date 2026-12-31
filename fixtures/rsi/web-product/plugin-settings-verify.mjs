@@ -523,7 +523,14 @@ async function exercise(locale, owner) {
   await listSize.press('End');
   await resizeWorkbench(page, phone);
   assert(await listSize.isHidden());
-  await checkActionTarget(detail.locator('button[type=submit]'));
+  await checkActionTarget(shellSave);
+  assert(await shellSave.evaluate(button => {
+    const initial = button.clientHeight;
+    button.style.fontSize = '26px';
+    const fits = button.clientHeight > initial && button.scrollHeight <= button.clientHeight;
+    button.style.removeProperty('font-size');
+    return fits;
+  }), 'Save grows to fit double-size text without clipping');
   assert.equal(await input('timeout_ms').inputValue(),'3271');
   await resizeWorkbench(page, desktop);
   assert.equal(await listSize.getAttribute('aria-valuenow'),'320');

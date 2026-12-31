@@ -4276,7 +4276,9 @@ when the wait expires continue in the background. Direct commands and
 The output limit hint distinguishes the end of each stream returned in the
 result from the full output that may be saved to a file.
 Numeric hints and disclosures are associated with their inputs.
-On coarse pointers, numeric fields, Help, Reset and provider and model
+The Save label uses the same color as the input surfaces against the primary fill.
+The button grows with its label and centers it on the visible face.
+On coarse pointers, Save, numeric fields, Help, Reset and provider and model
 selectors have separate targets at least 44 CSS pixels wide and high.
 Keep compact outlines aligned with their labels. Center the native arrow
 inside the visible field and keep the touch area clear of adjacent hints.
