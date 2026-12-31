@@ -67,7 +67,7 @@ try {
       const reply = await rsiApi(page, protocols.settings, 'settings', 'read', 1, 'read', { namespace: 'rsi.shell' });
       assert.equal(reply.status, 200);
       stored = reply.body.value.timeout_ms;
-      await detail.getByRole('button', { name: 'Back to plugins', exact: true }).click();
+      await panel.getByRole('button', { name: 'Back to plugins', exact: true }).click();
       await page.locator('[data-action="close-plugins"]').click();
     } else {
       const { namespaces } = await referenceCall(page, 'settings/describe', {});
