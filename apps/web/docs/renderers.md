@@ -727,8 +727,13 @@ and enforce the complete client composition contract:
     retained winner does not republish its content when peers change.
     Disposal tears down mounts without publishing into a retiring owner.
   - `list`: mounts all matching entries in deterministic order (`only` filter
-    supported), preserving unchanged sibling DOM, focus, and state across peer
-    changes. Replacing owner props retires the old renderings and their
+    matches an exact ID when supplied), preserving unchanged sibling DOM,
+    focus and state across peer changes. Lists reuse the registry's order
+    when reconciling mounts. Retired entries release their controls before
+    replacements mount. An empty outlet watches for matching registrations
+    without keeping per-entry state. Without a fallback it
+    stays hidden until a match, avoiding repeated writes to the empty host.
+    Replacing owner props retires the old renderings and their
     actions. A Session list also retires them on Session change. Owner
     fallback content is present only while the filtered list is empty.
     A list with `focusOnRemoval` returns focus when the focused contribution

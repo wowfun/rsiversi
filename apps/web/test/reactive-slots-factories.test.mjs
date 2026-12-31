@@ -729,6 +729,74 @@ test("a generation discarded from inside a render cannot reclaim the outlet on r
   }
 });
 
+test("ordered replacements retire first and keep every surviving peer in its place", () => {
+  const slots = new SlotRegistry();
+  const slot = "sidebar.footer.action";
+  const host = createMiniDocument().createElement("div");
+  const outlet = slots.mountSlotOutlet(host, slot);
+  const events = [];
+  const add = (id, order) => slots.register({
+    slot, id, order, pluginId:"tools",
+    render(el) {
+      events.push("+" + id);
+      el.textContent = id;
+      return () => events.push("-" + id);
+    },
+  });
+  add("b", 1);
+  add("d", 2);
+  const [b,d] = host.childNodes;
+  add("c", 1);
+  const remove = add("a", 0);
+  assert.equal(host.textContent, "abcd");
+  const c = host.childNodes[2];
+  add("a", 3);
+  remove();
+  assert.equal(host.textContent, "bcda");
+  assert.equal(host.firstChild, b);
+  assert.equal(b.nextSibling, c);
+  assert.equal(c.nextSibling, d);
+  add("c", 1);
+  assert.notEqual(b.nextSibling, c);
+  assert.equal(b.nextSibling.nextSibling, d);
+  assert.deepEqual(events, ["+b","+d","+c","+a","-a","+a","-c","+c"]);
+  outlet.dispose();
+});
+
+test("an empty annotation list observes later matches without rewriting the hidden host", () => {
+  const slots = new SlotRegistry();
+  const owner = slots.declareSlot("tool.call.annotation");
+  slots.setActiveSession("a");
+  const host = createMiniDocument().createElement("span");
+  const writes = [];
+  let hidden = false;
+  Object.defineProperty(host, "hidden", {
+    get() { return hidden; },
+    set(value) { writes.push(value); hidden = value; },
+  });
+  const replace = host.replaceChildren.bind(host);
+  host.replaceChildren = (...nodes) => { writes.push("replace"); replace(...nodes); };
+  const outlet = owner.mountOutlet(host);
+  slots.setActiveSession("b");
+  assert.deepEqual(writes, [true]);
+  const add = () => slots.register({
+    slot:owner.name, pluginId:"tools", id:"annotation", order:0,
+    render(el, ctx) { el.textContent = ctx.sessionId; },
+  });
+  const remove = add();
+  assert.equal(host.textContent, "b");
+  remove();
+  assert.equal(host.firstChild, null);
+  slots.setActiveSession("c");
+  assert.deepEqual(writes, [true, false, true]);
+  const retire = add();
+  assert.equal(host.textContent, "c");
+  outlet.dispose();
+  retire();
+  assert.deepEqual(writes, [true, false, true, false, true]);
+  owner.dispose();
+});
+
 test("list fallback is replaced by the first matching entry and restored on removal", () => {
   const doc = createMiniDocument();
   const slots = new SlotRegistry();
@@ -742,6 +810,10 @@ test("list fallback is replaced by the first matching entry and restored on remo
   });
   assert.equal(host.textContent, "Edit");
   assert.equal(fallback.parentNode, null);
+  outlet.update({only:""});
+  assert.equal(host.firstChild, fallback, "an empty ID must not select every entry");
+  outlet.update({only:undefined});
+  assert.equal(host.textContent, "Edit");
   remove();
   assert.equal(host.firstChild, fallback);
   outlet.dispose();

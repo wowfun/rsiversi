@@ -332,9 +332,16 @@ function placeChild(host: HTMLElement, child: Node) {
   }
 }
 
-function resolveFallbackNode(fallback: Node | (() => Node | null) | undefined): Node | null {
-  if (!fallback) return null;
-  return typeof fallback === "function" ? fallback() : fallback;
+function renderFallback(target: HTMLElement, fallback: SlotOutletOptions["fallback"]) {
+  const node = typeof fallback === "function" ? fallback() : fallback ?? null;
+  if (node === target.firstChild && !node?.nextSibling) return;
+  if (node) target.replaceChildren(node);
+  else target.replaceChildren();
+}
+
+function hideIfEmpty(element: HTMLElement) {
+  const empty = !element.firstChild;
+  if (element.hidden !== empty) element.hidden = empty;
 }
 
 function showUnavailable(container: HTMLElement, pluginId: string, inline = false) {
@@ -354,35 +361,45 @@ export function createSlotListRenderer<Owner>(
   mount: (item: RegisteredSlotContribution, host: HTMLElement, owner: Owner) => () => void,
   keepSiblings = false,
 ) {
-  const mounted = new Map<RegisteredSlotContribution, {host: HTMLElement; dispose(): void}>();
+  type Row = {item: RegisteredSlotContribution; host: HTMLElement; dispose(): void};
+  let mounted: Row[] | undefined;
   let displayed: Owner | undefined;
   return (owner: Owner | undefined, items: readonly RegisteredSlotContribution[] = emptySlot,
       focusOnRemoval?: (element: HTMLElement) => void) => {
     const sameOwner = displayed === owner;
     displayed = owner;
-    // With only one old or one new item a direct lookup is already linear.
-    const retained = sameOwner && mounted.size > 1 && items.length > 1 ? new Set(items) : undefined;
-    for (const [item, previous] of mounted) {
-      if (sameOwner && (retained ? retained.has(item) : items.includes(item))) continue;
-      mounted.delete(item);
-      const recover = sameOwner && focusOnRemoval && previous.host.contains(element.ownerDocument.activeElement);
-      previous.dispose();
-      previous.host.remove();
-      if (recover) focusOnRemoval(element);
-    }
-    if (owner === undefined || !items.length) return;
-    element.hidden = false;
-    if (!keepSiblings && !mounted.size && element.firstChild) element.replaceChildren();
+    const next = items.length && owner !== undefined ? new Array<Row>(items.length) : undefined;
+    if (mounted) {
+      // Filtering preserves registry order. Match the two sorted lists once before mounting replacements.
+      let i = 0;
+      for (const row of mounted) {
+        if (sameOwner && next) {
+          while (i < items.length && compareContributions(items[i]!, row.item) < 0) i++;
+          if (items[i] === row.item) {
+            next[i++] = row;
+            continue;
+          }
+        }
+        const recover = sameOwner && focusOnRemoval && row.host.contains(element.ownerDocument.activeElement);
+        row.dispose();
+        row.host.remove();
+        if (recover) focusOnRemoval(element);
+      }
+    } else if (next && !keepSiblings && element.firstChild) element.replaceChildren();
+    mounted = next;
+    if (!next || owner === undefined) return;
+    if (element.hidden) element.hidden = false;
     let cursor = element.firstChild;
-    for (const item of items) {
-      const previous = mounted.get(item);
+    for (let i = 0; i < items.length; i++) {
+      const previous = next[i];
       if (previous) {
         cursor = previous.host.nextSibling;
         continue;
       }
+      const item = items[i]!;
       const host = element.ownerDocument.createElement(tag);
       element.insertBefore(host, cursor);
-      mounted.set(item, {host, dispose: mount(item, host, owner)});
+      next[i] = {item, host, dispose: mount(item, host, owner)};
     }
   };
 }
@@ -905,11 +922,11 @@ export class SlotRegistry {
 
     const opts: SlotOutletOptions = { visible: true, ...initialOptions };
     let disposed = false;
+    const bucket = this.#slot(name);
     const group = owner?.outlets ?? new SlotOutlets(this, this.subscribe.bind(this, name));
     if (owner) owner.outlets ??= group;
 
-    const list = spec.kind === "list" ? createSlotListRenderer<SlotScope>(element, tag, (item, host, scope) =>
-      this.mountContribution(item, host, opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`, opts.props, scope)) : undefined;
+    let list: ReturnType<typeof createSlotListRenderer<SlotScope>> | undefined;
     let listEpoch: number | undefined;
     // Undefined forces a new election. Null means the fallback is current.
     let winner: RegisteredSlotContribution | null | undefined;
@@ -919,21 +936,6 @@ export class SlotRegistry {
     let overlayFallbackHost: HTMLElement | undefined;
 
     const effectiveScope = (): SlotScope => opts.scope ?? spec.scope;
-
-    const clearAll = () => {
-      list?.(undefined);
-      winner = undefined;
-      singleCleanup?.();
-      singleCleanup = undefined;
-      overlayFallbackHost = undefined;
-      element.replaceChildren();
-    };
-
-    const renderFallback = (target: HTMLElement) => {
-      const node = resolveFallbackNode(opts.fallback);
-      if (!node) target.replaceChildren();
-      else if (node !== target.firstChild || node.nextSibling) target.replaceChildren(node);
-    };
 
     const choose = (entries: readonly RegisteredSlotContribution[], scope: SlotScope, start: number) => {
       if (spec.kind === "chain" && opts.fallbackOnly) return entries.length;
@@ -962,23 +964,34 @@ export class SlotRegistry {
       const overlay = opts.overlay && (spec.kind === "chain" || spec.kind === "single");
       if (disposed || !opts.visible || (noSession && !opts.mountFallback && !overlay)) {
         const hadFocus = !!(!disposed && opts.onSelection && element.contains(doc.activeElement));
-        clearAll();
-        element.hidden = true;
+        list?.(undefined);
+        list = undefined;
+        winner = undefined;
+        singleCleanup?.();
+        singleCleanup = undefined;
+        overlayFallbackHost = undefined;
+        if (element.firstChild) element.replaceChildren();
+        if (!element.hidden) element.hidden = true;
         if (!disposed) opts.onSelection?.(null, hadFocus);
         return;
       }
 
-      const entries = noSession ? emptySlot : this.contributionsFor(name);
+      const entries = noSession ? emptySlot : bucket.entries;
 
-      if (list) {
-        const filtered = opts.only ? entries.filter(e => e.id === opts.only) : entries;
+      if (spec.kind === "list") {
+        const filtered = entries.length && opts.only !== undefined ? entries.filter(e => e.id === opts.only) : entries;
         const epoch = scope === "root" ? 0 : this.#sessionEpoch;
-        if (listEpoch !== epoch) list(undefined);
+        if (listEpoch !== epoch) list?.(undefined);
         listEpoch = epoch;
-        list(scope, filtered, opts.focusOnRemoval);
-        if (!filtered.length) {
-          renderFallback(element);
-          element.hidden = element.childNodes.length === 0;
+        if (filtered.length) {
+          list ??= createSlotListRenderer<SlotScope>(element, tag, (item, host, scope) =>
+            this.mountContribution(item, host, opts.instanceId ?? `${name}:${item.pluginId}:${item.id}`, opts.props, scope));
+          list(scope, filtered, opts.focusOnRemoval);
+        } else {
+          list?.(scope, emptySlot, opts.focusOnRemoval);
+          list = undefined;
+          renderFallback(element, opts.fallback);
+          hideIfEmpty(element);
         }
         return;
       }
@@ -996,7 +1009,7 @@ export class SlotRegistry {
           if (!overlayFallbackHost) {
             overlayFallbackHost = doc.createElement(tag);
             overlayFallbackHost.dataset.slotRole = "fallback";
-            renderFallback(overlayFallbackHost);
+            renderFallback(overlayFallbackHost, opts.fallback);
             element.replaceChildren(overlayFallbackHost);
           }
           overlayFallbackHost.nextSibling?.remove();
@@ -1028,10 +1041,9 @@ export class SlotRegistry {
             if (element.firstChild) element.replaceChildren();
             element.hidden = false;
             singleCleanup = opts.mountFallback(element);
-          } else renderFallback(element);
+          } else renderFallback(element, opts.fallback);
         }
-        const empty = element.childNodes.length === 0;
-        if (element.hidden !== empty) element.hidden = empty;
+        hideIfEmpty(element);
         if (!disposed) opts.onSelection?.(winner ? element : null, hadFocus);
         return;
       }
@@ -1041,7 +1053,7 @@ export class SlotRegistry {
       if (singleCleanup && child?.isConnected && element.contains(child)) placeChild(element, child);
       singleCleanup?.();
       singleCleanup = undefined;
-      element.hidden = false;
+      if (element.hidden) element.hidden = false;
       const layers = wrapperLayers(entries, opts.entryKey);
       if (!layers.length && child) {
         if (element.firstChild !== child || child.nextSibling) element.replaceChildren(child);
@@ -1104,7 +1116,7 @@ export class SlotRegistry {
     const onEntries = () => {
       if (disposed || !opts.visible || (effectiveScope() === "session" && this.#activeSessionId === null)) return;
       if (winner !== undefined && opts.focusOnRemoval && element.contains(doc.activeElement)) {
-        const entries = this.contributionsFor(name);
+        const entries = bucket.entries;
         if (winner === (entries[choose(entries, effectiveScope(), 0)] ?? null)) return;
         // Focus recovery can synchronously release this host to another owner.
         opts.focusOnRemoval();
