@@ -4575,8 +4575,11 @@ fallback to the user or an unavailable reviewer. The accessible name
 identifies the decision. Distinguish a denied action, its stopped
 siblings, a user rejection, failed review and storage exhaustion. Keep
 the shield, inspector and other controls 8 px apart in a single accessory
-area. Clicking blank header space toggles the disclosure. Accessory clicks
-and keyboard focus are independent of the toggle.
+area. When the title and actions cannot fit side by side, move the
+accessories below the title and above the output. Keep file links
+usable at the largest text size. Blank header space toggles the
+disclosure. Accessory clicks and keyboard focus are independent of
+the toggle.
 
 The unauthenticated launcher shell detects `en` and `zh-CN` from browser
 language preferences.

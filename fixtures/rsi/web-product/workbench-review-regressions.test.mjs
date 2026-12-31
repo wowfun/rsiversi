@@ -27634,6 +27634,32 @@ async function checkReviewHeaders(context, origin, locale) {
     await shot("compact");
     assert(await page.locator(".rsi-disclosure-header,.rsi-tool-fold").evaluateAll(rows=>
       rows.every(row=>row.scrollWidth<=row.clientWidth+1)));
+    await page.setViewportSize({width:320,height:844});
+    await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",22));
+    const row = page.locator("[data-entry-id=sample7] .rsi-disclosure-header");
+    await row.scrollIntoViewIfNeeded();
+    await shot("large-text");
+    const file = row.locator("[data-action=open-tool-file]");
+    assert(await file.evaluate(el=>{
+      const a = el.getBoundingClientRect();
+      const b = el.closest(".rsi-disclosure-header").querySelector(".rsi-tool-seat").getBoundingClientRect();
+      return a.width >= 44 && (a.right <= b.left || a.bottom <= b.top);
+    }), "the filename keeps its own target next to a long review status");
+    assert(await file.evaluate(el=>{
+      const label = el.querySelector("bdi").getBoundingClientRect();
+      const target = el.getBoundingClientRect();
+      return Math.abs(label.top+label.bottom-target.top-target.bottom) <= 2;
+    }), "the filename stays centered in its target");
+    await file.click({trial:true});
+    await row.locator("summary").press("Enter");
+    const output = row.locator(".rsi-tool-output");
+    await output.waitFor();
+    assert(await row.evaluate(el=>{
+      const seat = el.querySelector(".rsi-tool-seat").getBoundingClientRect();
+      return el.querySelector(".rsi-tool-output").getBoundingClientRect().top >= seat.bottom;
+    }), "expanded output starts below the controls");
+    await output.click();
+    assert.equal(await row.locator("details[open]").count(),1);
   } finally { await page.close(); }
 }
 

@@ -2823,7 +2823,8 @@ button.rsi-job-heading[aria-expanded="true"] { background: var(--rsi-hover-bg); 
   gap: 4px;
   margin: 0;
   justify-content: center;
-  flex: 0 0 24px;
+  flex: none;
+  width: 24px;
   height: 24px;
   padding: 0;
   border: 0.5px solid var(--rsi-border-l3);
@@ -11665,36 +11666,37 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-disclosure-header, .rsi-tool-fold {
   position: relative;
   isolation: isolate;
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 8px;
   min-width: 0;
   align-items: center;
 }
-.rsi-disclosure-header {
-  display: grid;
-  grid-template-columns: minmax(0,max-content) minmax(min-content,1fr);
-}
 .rsi-disclosure-header > .rsi-tool-result { display: contents; }
 .rsi-disclosure-header > .rsi-tool-result::details-content {
-  grid-column: 1 / -1;
+  order: 1;
+  flex-basis: 100%;
   min-width: 0;
-  contain: inline-size;
+  position: relative;
 }
-.rsi-disclosure-header > .rsi-tool-result > :not(summary) { grid-column: 1 / -1; }
-.rsi-disclosure-row { grid-area: 1 / 1; }
+.rsi-disclosure-header > .rsi-tool-result > :not(summary) { order: 1; flex-basis: 100%; min-width: 0; }
+.rsi-disclosure-row { max-width: 100%; }
+@media (hover: hover) {
+  /* A hover-only Inspect button must not create an empty line by itself. */
+  .rsi-tool-result > .rsi-disclosure-row,
+  .rsi-tool-fold > .rsi-disclosure-row { max-width: calc(100% - 32px); }
+}
 .rsi-disclosure-row:not(:disabled,[aria-disabled="true"])::after {
   content: "";
   position: absolute;
   inset: 0;
-  grid-column: 1 / -1;
-  grid-row: 1;
   z-index: -1;
 }
 .rsi-tool-seat {
   display: inline-flex;
-  grid-area: 1 / 2;
-  justify-self: start;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  margin-inline-start: 8px;
   max-width: 100%;
 }
 .rsi-tool-seat > [data-slot] { display: contents; }
@@ -11708,9 +11710,9 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   font: 500 12px/16px var(--rsi-text-font);
   color: var(--rsi-text-muted);
   background: var(--rsi-surface-muted);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
-.rsi-review-badge .rsi-icon { width: 12px; height: 12px; }
+.rsi-review-badge .rsi-icon { flex: none; width: 12px; height: 12px; }
 .rsi-review-badge:is([data-review="exempt"],[data-review="user_allowed"]) { padding-inline: 0; background: none; }
 .rsi-review-badge[data-tone] { background: color-mix(in srgb, currentColor 9%, transparent); }
 .rsi-review-badge[data-tone="danger"] { color: var(--rsi-danger-ink); }
@@ -11739,7 +11741,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   color: inherit;
 }
 .rsi-process-summary.is-error { color: var(--rsi-danger); }
+.rsi-disclosure-row .rsi-process-title { flex-shrink: 1; min-width: 0; overflow-wrap: anywhere; }
 .rsi-tool-result > summary :is(button,a).rsi-process-summary {
+  flex-basis: 0;
+  min-width: 44px;
   border: 0; padding: 0; background: transparent; font: inherit; color: inherit;
   text-align: start; cursor: pointer;
 }
@@ -11753,7 +11758,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-tool-result > summary :is(button,a), .rsi-tool-seat .rsi-tool-inspect { min-height: 44px; min-width: 44px; }
 }
 .rsi-tool-result > summary bdi {
-  display: inline-block;
+  display: block;
   flex: 0 1 auto;
   max-inline-size: 100%;
   overflow: hidden;
@@ -15376,21 +15381,24 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-turn-fold-toggle[data-action="more-subcalls"] .rsi-turn-fold-chevron {
   display: none;
 }
-.rsi-tool-fold { display: flex; }
 .rsi-tool-fold > .rsi-disclosure-row { width: auto; }
-.rsi-tool-fold .rsi-tool-icon-base { flex: 0 0 16px; width: 16px; height: 16px; }
+.rsi-tool-fold .rsi-tool-icon-base {
+  flex: none;
+  width: calc(16px + var(--rsi-content-font-delta, 0px));
+  height: calc(16px + var(--rsi-content-font-delta, 0px));
+}
 .rsi-tool-fold .rsi-turn-fold-label { flex-shrink: 0; }
 .rsi-step-fold > .rsi-turn-fold-toggle,
 .rsi-tool-fold > .rsi-turn-fold-toggle {
   min-width: 0;
   height: auto;
-  max-width: 100%;
-  padding-block: 4px;
+  padding-block: 0;
+  gap: 6px;
   border: 0;
   font-size: var(--rsi-content-font-size-secondary, 13px);
   line-height: calc(24px + var(--rsi-content-font-delta, 0px));
 }
-.rsi-step-fold > .rsi-turn-fold-toggle { font-size: var(--rsi-font-size); gap: 6px; }
+.rsi-step-fold > .rsi-turn-fold-toggle { font-size: var(--rsi-font-size); padding-block: 4px; }
 .rsi-step-fold .rsi-turn-fold-chevron { width: 16px; }
 @media (hover: hover) {
   .rsi-turn-fold-toggle:hover { color: var(--rsi-text-muted); }
