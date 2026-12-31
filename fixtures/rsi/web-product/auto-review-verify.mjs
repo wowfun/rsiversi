@@ -156,7 +156,8 @@ try {
     await waitUntil(async () => {
       if (await card.isVisible()) {
         assert.equal(mode,'fallback','review unexpectedly fell back to the user');
-        assert.equal(await card.locator('dt').count(),2);
+        assert.deepEqual(await card.getByRole('listitem').locator('strong').allTextContents(),['run_code','run_code']);
+        assert.deepEqual(await card.locator('pre').allTextContents(),[code,code]);
         assert.equal(await card.locator('input').count(),0);
         await shot('batch');
         await card.locator('[data-action=reject-response]').click();

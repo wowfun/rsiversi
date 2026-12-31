@@ -16,7 +16,7 @@ import { createTodoDock, previousTodos } from "../features/composer/todo-dock.ts
 import { mountHistoryDocument, planCard, writtenPlan, type OpenHistory } from "../features/conversation/plan-view.ts";
 import { createTabHostPool } from "../kernel/tab-host.ts";
 import { createInspectorTabs, inspectorKey, inspectorTabTitle, mountInspectorStart, renameTerminalTitle } from "./inspector-tabs.ts";
-import { createInteractionCards, questionTakesComposer } from "./interaction-cards.ts";
+import { createInteractionCards, focusInteraction, interactionTakesComposer } from "./interaction-cards.ts";
 import { createSettingsLauncher, settingsOnboarding } from "./settings-launcher.ts";
 import { singleRootSlot } from "./single-root-slot.ts";
 import { createDesktopMenu } from "./desktop-menu.ts";
@@ -4317,11 +4317,15 @@ export function mountWorkbenchApp(
     scrollBody.scrollTop = 0;
   }
 
-  function syncQuestionTakeover(state: WorkbenchModelState) {
-    const questionTakeover = questionTakesComposer(state.questions);
-    if (composerCard.hidden === questionTakeover) return;
-    composerCard.hidden = questionTakeover;
-    if (questionTakeover) closeComposerOverlays();
+  function syncComposerTakeover(state: WorkbenchModelState, restore = false) {
+    const covered = interactionTakesComposer(state);
+    if (composerCard.hidden === covered) return;
+    const editing = composerCard.contains(doc.activeElement);
+    composerCard.hidden = covered;
+    if (covered) {
+      closeComposerOverlays();
+      if (editing) focusInteraction(interactionZone);
+    } else if (restore && nativeComposerActive()) promptInput.focus({preventScroll:true});
   }
   let realInteractions: ReturnType<typeof createInteractionCards> | undefined;
   let interactionKey: string | undefined;
@@ -4351,7 +4355,7 @@ export function mountWorkbenchApp(
     },
   };
   interactionKey = interactions.render();
-  syncQuestionTakeover(controller.store.getSnapshot());
+  syncComposerTakeover(controller.store.getSnapshot());
 
   let nativeRequest = false;
   function openNativeInspector(tab: BuiltinRightDockTab) {
@@ -5657,8 +5661,9 @@ export function mountWorkbenchApp(
     const interactionsChanged = next.approvals !== prevModel.approvals || next.questions !== prevModel.questions ||
       next.responseApproval !== prevModel.responseApproval;
     if (interactionsChanged) {
+      const answering = !sessionChanged && composerCard.hidden && interactionZone.contains(doc.activeElement);
       interactionKey = interactions.render();
-      syncQuestionTakeover(next);
+      syncComposerTakeover(next,answering);
     }
     if (sessionChanged) {
       fileTransfers.cancel();

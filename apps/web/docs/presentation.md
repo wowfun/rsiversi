@@ -4588,8 +4588,19 @@ it on and change “Allow safe calls without review” independently. Disabling
 it follows the [Host policy](../../../crates/rsi-agent/permission/README.md).
 For new Sessions, show the [effective default](../../../crates/rsi/core/README.md#live-agent-settings)
 when the saved Auto default is unavailable.
-A pending review fallback shows all proposed calls together and offers one
-allow or reject decision for that response. No remember action is offered.
+A pending review fallback shows the total above the ordered list so the
+scope of the decision stays visible while scrolling. Each numbered Tool
+uses the same previews as a direct approval, with literal commands and
+program text. The Host supplies the original arguments here. Keep unrecognized
+arguments and requested timing options visible as JSON, without inferring
+prepared limits or a sandbox.
+
+Use the composer's space in the owning Chat pane during this decision. Keep
+the draft mounted. Move focus from the editor to the scrollable proposals
+when the batch arrives. Keep the countdown and both decision buttons outside
+the scrolling text. Only an explicit button choice answers the whole response.
+No remember action is offered. A keyboard decision returns focus to the same
+editor unless the user moved on while the answer was pending.
 Exact prepared approval rules remain separately editable in the permission
 menu. Answer receipt and rule persistence report their outcomes separately.
 

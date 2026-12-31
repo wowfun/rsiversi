@@ -29050,6 +29050,8 @@ async function checkSideRootQuestion(context, origin, locale, compact = false) {
       .filter(c => c.path.includes("/session/answer-question/")).map(c => c.req)),
       compact ? [attempt,attempt] : [attempt]);
     assert.equal(await saved(),null);
+    await checkBatchApproval(page,locale,compact,input);
+    assert.equal(await main.evaluate(el => el.value),"Parent draft");
   } finally { await page.close(); }
 }
 
@@ -30429,14 +30431,26 @@ async function checkMenuHover(context,origin) {
   } finally { await page.close(); }
 }
 
-async function checkBatchApproval(page, locale, compact) {
-  const args = [{path:"a<file>"},{command:"echo <script>"}];
-  await page.evaluate(args => {
+async function checkBatchApproval(page, locale, compact, sideInput) {
+  const target = sideInput ? "usage-fixture" : "sess_a";
+  const draft = sideInput ?? page.locator("[data-composer-input]");
+  await draft.fill("Keep this draft");
+  await draft.focus();
+  const code = 'const file = await tools.read({ file_path: "a<file>" });\nconsole.log(file);';
+  const description = "Inspect <em>a</em>";
+  const command = 'echo "<script>"\necho done';
+  const timing = {foreground_wait_ms:1000, hard_execution_limit_ms:null};
+  const calls = [
+    {name:"run_code",arguments:{description,code,other:true}},
+    {name:"read",arguments:{file_path:" a<file>\n"}},
+    {name:"bash",arguments:{command,...timing}},
+    {name:"custom",arguments:{code:"<script>",text:"x".repeat(128)}},
+  ];
+  await page.evaluate(({target,calls}) => {
     const env = window.__E2E__;
-    const src = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/11/stream") && s.req.input.chat);
-    const target = src.req.target;
-    const request = {session_id:target,turn_id:"t",claim_id:17,source_model_effect_id:"model-one",
-      calls:[{name:"read",arguments:args[0]},{name:"bash",arguments:args[1]}]};
+    const src = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/11/stream") &&
+      s.req.input.chat && s.req.target===target);
+    const request = {session_id:target,turn_id:"t",claim_id:17,source_model_effect_id:"model-one",calls};
     const response = {request,deadline_ms:Date.now()+30000};
     env.batchDecisions = [];
     const mux = env.controller.mux;
@@ -30444,25 +30458,78 @@ async function checkBatchApproval(page, locale, compact) {
     mux.call = async function(path,req,signal) {
       if (!path.endsWith("/session/answer-response/1/mutation")) return original.call(this,path,req,signal);
       mux.call = original;
-      env.batchDecisions.push(req.input);
-      return {target,body:true};
+      env.batchDecisions.push(req);
+      return new Promise(resolve => { env.acceptBatch = () => resolve({target,body:true}); });
     };
     src.handlers.onItem({source:"interactions",target,body:{approvals:[],questions:[],response}});
-  },args);
+  },{target,calls});
   const batch = page.locator("[data-response-approval]");
   await batch.waitFor();
-  assert.deepEqual(await batch.locator("dt").allTextContents(),["1. read","2. bash"]);
-  assert.deepEqual((await batch.locator("pre").allTextContents()).map(text=>JSON.parse(text)),args);
+  const title = locale === "en" ? "Actions to review (4)" : "审核操作（4）";
+  const list = batch.getByRole("region",{name:title});
+  assert.equal(await batch.locator(":scope > strong").textContent(),title);
+  assert(await batch.getByRole("group",{name:title}).isVisible());
+  assert(await draft.isHidden());
+  assert(await list.evaluate(el=>el===document.activeElement));
+  await list.press("Enter");
+  assert.deepEqual(await page.evaluate(()=>window.__E2E__.batchDecisions),[]);
+  const items = list.getByRole("listitem");
+  assert.deepEqual(await items.locator("strong").allTextContents(),calls.map(call=>call.name));
+  assert.deepEqual(await items.first().locator("dt").allTextContents(),locale === "en"
+    ? ["Description","Code","Other arguments"] : ["描述","代码","其他参数"]);
+  assert.equal(await items.first().locator("dd").first().textContent(),description);
+  assert.equal(await items.nth(1).locator("dd").textContent(),JSON.stringify(calls[1].arguments.file_path));
+  const previews = await list.locator("pre").allTextContents();
+  assert.equal(previews[0],code);
+  assert.deepEqual(JSON.parse(previews[1]),{other:true});
+  assert.equal(previews[2],command);
+  assert.deepEqual(JSON.parse(previews[3]),timing);
+  assert.deepEqual(JSON.parse(previews[4]),calls[3].arguments);
+  assert.equal(await list.locator("em,script").count(),0);
+  assert(await list.evaluate(el=>el.scrollWidth<=el.clientWidth));
   assert.equal(await batch.locator("button").count(),2);
   assert.equal(await batch.locator("input,script").count(),0);
   assert.equal(await batch.getByRole("timer").count(),1);
   assert(await batch.evaluate(el=>el.scrollWidth<=el.clientWidth));
-  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
-    `batch-${locale}-${compact ? "touch" : "wide"}.png`)});
-  await batch.locator(compact ? "[data-action=allow-response]" : "[data-action=reject-response]").click();
+  const capture = async phase => {
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
+      `batch-${sideInput ? "side-" : ""}${phase}-${locale}-${compact ? "touch" : "wide"}.png`)});
+  };
+  await capture("start");
+  await list.press("End");
+  await page.waitForFunction(() => {
+    const list = document.querySelector("[data-response-approval] .rsi-response-calls");
+    return list.lastElementChild.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom + 1;
+  });
+  await capture("last");
+  assert(await batch.evaluate(el=> {
+    const text = el.querySelector(".rsi-response-calls").getBoundingClientRect();
+    const bar = el.querySelector("fieldset").getBoundingClientRect();
+    return bar.top >= text.bottom && bar.bottom <= innerHeight + 1 && bar.top >= 0 &&
+      [...el.querySelectorAll("button")].every(button=>{
+        const {x,y,width,height} = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(x+width/2,y+height/2));
+      });
+  }));
+  const decision = batch.locator(compact ? "[data-action=allow-response]" : "[data-action=reject-response]");
+  if (compact && !sideInput) await decision.click();
+  else await decision.press("Enter");
+  assert(await decision.isDisabled());
+  const away = compact && sideInput && page.locator(".rsi-child-history-actions")
+    .getByRole("button",{name:locale==="en"?"Refresh":"刷新",exact:true});
+  if (away) {
+    await away.focus();
+    assert(await away.evaluate(el=>el===document.activeElement));
+  }
+  await page.evaluate(()=>window.__E2E__.acceptBatch());
   await batch.waitFor({state:"detached"});
+  assert(await draft.isVisible());
+  if (away) assert(await away.evaluate(el=>el===document.activeElement));
+  else if (!compact) assert(await draft.evaluate(el=>el===document.activeElement));
+  assert.equal(await draft.evaluate(el=>el.value),"Keep this draft");
+  await draft.fill("");
   assert.deepEqual(await page.evaluate(()=>window.__E2E__.batchDecisions),
-    [{claim_id:17,source_model_effect_id:"model-one",allow:compact}]);
+    [{target,input:{claim_id:17,source_model_effect_id:"model-one",allow:compact}}]);
 }
 
 async function checkSavedApproval(page, locale, compact) {

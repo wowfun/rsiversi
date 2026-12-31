@@ -6,7 +6,7 @@ import { createTerminalPreview } from "../primitives/terminal-block.ts";
 import { recordedCode } from "../primitives/syntax-highlight.ts";
 import { renderSafeMarkdown } from "./markdown.ts";
 import type { SubagentCatalog } from "../models/session-observations.ts";
-import { hasPendingInteraction, type ResponseApproval, type PendingApprovalItem, type PendingQuestionItem, type WorkbenchController, type SessionViewController } from "../models/session-store.ts";
+import { hasPendingInteraction, type ResponseApproval, type PendingApprovalItem, type PendingQuestionItem, type WorkbenchController, type WorkbenchModelState, type SessionViewController } from "../models/session-store.ts";
 
 const RECOMMENDED_SUFFIX = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i;
 
@@ -16,16 +16,19 @@ function parseRecommendedOption(raw: string): { label: string; recommended: bool
     : { label: raw, recommended: false };
 }
 
-async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, send: () => Promise<boolean>) {
+async function sendDecision(card: HTMLElement, controls: HTMLFieldSetElement, send: () => Promise<boolean>,
+  pendingFocus?: HTMLElement) {
   if (controls.disabled || !card.isConnected) return;
   const doc = card.ownerDocument;
   const focused = doc.activeElement;
+  if (pendingFocus && controls.contains(focused)) pendingFocus.focus({preventScroll:true});
   controls.disabled = true;
   card.setAttribute("aria-busy", "true");
   if (!await send() && card.isConnected) {
     controls.disabled = false;
     card.removeAttribute("aria-busy");
-    if (doc.activeElement === doc.body && focused instanceof HTMLElement && controls.contains(focused)) focused.focus();
+    if ((doc.activeElement === doc.body || doc.activeElement === pendingFocus) &&
+        focused instanceof HTMLElement && controls.contains(focused)) focused.focus();
   }
 }
 
@@ -38,24 +41,116 @@ function childIdentity(owner: string, roster?: SubagentCatalog["byParent"], tabs
   return title && title !== owner ? `${title} (${owner})` : owner;
 }
 
+function approvalDetails(doc: Document, tool: string | undefined,
+  review: NonNullable<PendingApprovalItem["review"]> | ResponseApproval["request"]["calls"][number]) {
+  const details = doc.createElement("dl");
+  details.className = "rsi-approval-details";
+  const row = (label: string) => {
+    const term = doc.createElement("dt");
+    term.dataset.label = label;
+    const value = doc.createElement("dd");
+    details.append(term, value);
+    return value;
+  };
+  const prepared = "cwd" in review;
+  if (prepared) {
+    details.tabIndex = 0;
+    details.classList.add("rsi-review-document");
+    if (review.execution) {
+      const location = review.execution.binding.location;
+      const value = row("approval.location");
+      if (location.kind === "local") value.dataset.label = "approval.local";
+      else value.textContent = `SSH · ${location.target}`;
+      if (review.execution.workspace !== review.cwd) row("approval.workspace").textContent = review.execution.workspace;
+    }
+    row("approval.cwd").textContent = review.cwd;
+    row("approval.sandbox").dataset.label = sandboxLabels[review.sandbox];
+  }
+  function code(label: string, block: HTMLElement) {
+    const value = row(label);
+    value.className = "rsi-approval-code";
+    value.append(block);
+  }
+  function literal(label: string, text: string) {
+    const pre = doc.createElement("pre");
+    pre.textContent = text;
+    code(label,pre);
+  }
+  function extra(options: object) {
+    if (Object.keys(options).length) literal("approval.otherArguments",JSON.stringify(options,null,2));
+  }
+  function shellTime(options: Record<string, unknown>, key: string, label: string) {
+    const ms = options[key];
+    if (key === "hard_execution_limit_ms" && ms === null) {
+      row(label).dataset.label = "approval.untilExit";
+    } else if (typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0) {
+      const seconds = ms % 1000 === 0;
+      const unit = doc.createElement("span");
+      unit.dataset.label = seconds ? "duration.s" : "duration.ms";
+      row(label).append(String(seconds ? ms / 1000 : ms),unit);
+    } else return;
+    delete options[key];
+  }
+  const args = review.arguments && typeof review.arguments === "object"
+    ? review.arguments as Record<string, unknown> : undefined;
+  const pathKey = prepared ? "path" : "file_path";
+  if ((tool === "bash" || tool === "pwsh") && typeof args?.command === "string") {
+    const {command,...options} = args;
+    code("approval.command",createTerminalPreview(doc,command));
+    if (prepared) {
+      shellTime(options,"foreground_wait_ms","approval.foregroundWait");
+      shellTime(options,"hard_execution_limit_ms","approval.executionLimit");
+    }
+    extra(options);
+  } else if (tool === "run_code" && typeof args?.code === "string") {
+    const {code:source,...options} = args;
+    if (typeof options.description === "string") {
+      row("approval.description").textContent = options.description;
+      delete options.description;
+    }
+    code("trajectory.code",recordedCode(doc,source,"ts"));
+    extra(options);
+  } else if (tool === "read" && typeof args?.[pathKey] === "string") {
+    const {[pathKey]:path,...options} = args;
+    row("approval.path").textContent = JSON.stringify(path);
+    extra(options);
+  } else if (tool === "apply_patch" && typeof args?.patch === "string") {
+    const {patch,...options} = args;
+    code("approval.patch",recordedCode(doc,patch,"diff"));
+    extra(options);
+  } else if (tool === "edit" && typeof args?.old_string === "string" && typeof args.new_string === "string") {
+    const {old_string,new_string,...options} = args;
+    extra(options);
+    literal("approval.remove",old_string);
+    literal("approval.insert",new_string);
+  } else literal(prepared ? "approval.arguments" : "trajectory.arguments",JSON.stringify(review.arguments,null,2));
+  return details;
+}
+
+function labelApproval(element: HTMLElement) {
+  for (const label of element.querySelectorAll<HTMLElement>(":scope > :is(dl, .rsi-response-calls, fieldset, aside) [data-label]")) {
+    label.textContent = t(label.dataset.label!);
+  }
+}
+
 function responseCard(doc:Document, controller:WorkbenchController | SessionViewController, response:ResponseApproval) {
   const element = doc.createElement("div");
   element.className = "rsi-interaction-card";
   element.dataset.responseApproval = response.request.source_model_effect_id;
   const title = doc.createElement("strong");
   const reason = doc.createElement("p");
-  const details = doc.createElement("dl");
-  details.className = "rsi-approval-details rsi-review-document";
+  const details = doc.createElement("div");
+  details.className = "rsi-response-calls rsi-review-document";
   details.tabIndex = 0;
-  for (const [index,call] of response.request.calls.entries()) {
-    const name = doc.createElement("dt");
-    name.textContent = `${index + 1}. ${call.name}`;
-    const body = doc.createElement("dd");
-    body.className = "rsi-approval-code";
-    const args = doc.createElement("pre");
-    args.textContent = JSON.stringify(call.arguments, null, 2);
-    body.append(args);
-    details.append(name,body);
+  details.setAttribute("role","region");
+  const calls = doc.createElement("ol");
+  details.append(reason,calls);
+  for (const call of response.request.calls) {
+    const item = doc.createElement("li");
+    const name = doc.createElement("strong");
+    name.textContent = call.name;
+    item.append(name, approvalDetails(doc, call.name, call));
+    calls.append(item);
   }
   const actions = doc.createElement("fieldset");
   actions.className = "rsi-approval-actions rsi-composer-group";
@@ -64,17 +159,21 @@ function responseCard(doc:Document, controller:WorkbenchController | SessionView
     button.type = "button";
     button.className = allow ? "rsi-btn rsi-btn-primary" : "rsi-btn rsi-btn-ghost";
     button.dataset.action = allow ? "allow-response" : "reject-response";
-    button.onclick = () => sendDecision(element, actions, () => controller.answerResponse(response,allow));
+    button.onclick = event => sendDecision(element, actions,
+      () => controller.answerResponse(response,allow), event.detail === 0 ? details : undefined);
     actions.append(button);
     return button;
   }
   const deny = decision(false);
   const approve = decision(true);
-  element.append(title,reason,details,actions);
+  element.append(title,details,actions);
   function label() {
-    title.textContent = t("approval.batchTitle");
+    title.textContent = t("approval.batchTitle",{count:response.request.calls.length});
     reason.textContent = t("approval.batchReason");
+    details.setAttribute("aria-label",title.textContent);
+    labelApproval(element);
     actions.setAttribute("aria-label",title.textContent);
+    actions.setAttribute("aria-description",reason.textContent);
     deny.textContent = t("approval.rejectBatch");
     approve.textContent = t("approval.allowBatch");
   }
@@ -92,81 +191,7 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
   if (actor) card.append(actor);
   if (approval.review) {
     const review = approval.review;
-    const details = doc.createElement("dl");
-    details.className = "rsi-approval-details rsi-review-document";
-    details.tabIndex = 0;
-    const row = (label: string) => {
-      const term = doc.createElement("dt");
-      term.dataset.label = label;
-      const value = doc.createElement("dd");
-      details.append(term, value);
-      return value;
-    };
-    if (review.execution) {
-      const location = review.execution.binding.location;
-      const value = row("approval.location");
-      if (location.kind === "local") value.dataset.label = "approval.local";
-      else value.textContent = `SSH · ${location.target}`;
-      if (review.execution.workspace !== review.cwd) row("approval.workspace").textContent = review.execution.workspace;
-    }
-    row("approval.cwd").textContent = review.cwd;
-    row("approval.sandbox").dataset.label = sandboxLabels[review.sandbox];
-    function code(label: string, block: HTMLElement) {
-      const value = row(label);
-      value.className = "rsi-approval-code";
-      value.append(block);
-    }
-    function literal(label: string, text: string) {
-      const pre = doc.createElement("pre");
-      pre.textContent = text;
-      code(label,pre);
-    }
-    function extra(options: object) {
-      if (Object.keys(options).length) literal("approval.arguments",JSON.stringify(options,null,2));
-    }
-    function shellTime(options: Record<string, unknown>, key: string, label: string) {
-      const ms = options[key];
-      if (key === "hard_execution_limit_ms" && ms === null) {
-        row(label).dataset.label = "approval.untilExit";
-      } else if (typeof ms === "number" && Number.isSafeInteger(ms) && ms >= 0) {
-        const seconds = ms % 1000 === 0;
-        const unit = doc.createElement("span");
-        unit.dataset.label = seconds ? "duration.s" : "duration.ms";
-        row(label).append(String(seconds ? ms / 1000 : ms),unit);
-      } else return;
-      delete options[key];
-    }
-    const args = review.arguments && typeof review.arguments === "object"
-      ? review.arguments as Record<string, unknown> : undefined;
-    if ((tool === "bash" || tool === "pwsh") && typeof args?.command === "string") {
-      const {command,...options} = args;
-      code("approval.command",createTerminalPreview(doc,command));
-      shellTime(options,"foreground_wait_ms","approval.foregroundWait");
-      shellTime(options,"hard_execution_limit_ms","approval.executionLimit");
-      extra(options);
-    } else if (tool === "run_code" && typeof args?.code === "string") {
-      const {code:source,...options} = args;
-      if (typeof options.description === "string") {
-        row("approval.description").textContent = options.description;
-        delete options.description;
-      }
-      code("trajectory.code",recordedCode(doc,source,"ts"));
-      extra(options);
-    } else if (tool === "read" && typeof args?.path === "string") {
-      const {path,...options} = args;
-      row("approval.path").textContent = JSON.stringify(path);
-      extra(options);
-    } else if (tool === "apply_patch" && typeof args?.patch === "string") {
-      const {patch,...options} = args;
-      code("approval.patch",recordedCode(doc,patch,"diff"));
-      extra(options);
-    } else if (tool === "edit" && typeof args?.old_string === "string" && typeof args.new_string === "string") {
-      const {old_string,new_string,...options} = args;
-      extra(options);
-      literal("approval.remove",old_string);
-      literal("approval.insert",new_string);
-    } else literal("approval.arguments",JSON.stringify(review.arguments,null,2));
-    card.append(details);
+    card.append(approvalDetails(doc, tool, review));
     if (review.sandbox === "danger-full-access") {
       const warning = doc.createElement("aside");
       warning.className = "rsi-approval-warning";
@@ -231,8 +256,12 @@ function approvalCard(doc: Document, controller: WorkbenchController | SessionVi
   return {element:card, label};
 }
 
-export function questionTakesComposer(questions: readonly PendingQuestionItem[]) {
-  return !!questions[0] && !questions[0].review;
+export function interactionTakesComposer({questions, responseApproval}: Pick<WorkbenchModelState, "questions" | "responseApproval">) {
+  return !!responseApproval || (!!questions[0] && !questions[0].review);
+}
+
+export function focusInteraction(zone: HTMLElement) {
+  zone.querySelector<HTMLElement>(".rsi-response-calls, form[data-question-id]")?.focus({preventScroll:true});
 }
 
 function questionCard(doc: Document, controller: WorkbenchController | SessionViewController, session: string, question: PendingQuestionItem) {
@@ -663,9 +692,7 @@ export function createInteractionCards(
       if (reason.textContent !== explanation) reason.textContent = explanation;
       if (card !== existing || localeChanged || renamed) {
         card.label?.();
-        for (const label of el.querySelectorAll<HTMLElement>(":scope > :is(dl, fieldset, aside) [data-label]")) {
-          label.textContent = t(label.dataset.label!);
-        }
+        labelApproval(el);
       }
       next.set(key, card);
     }

@@ -3213,13 +3213,13 @@ small.rsi-turn-trigger-head { cursor: default; }
 }
 .rsi-child-chat > p[role="status"] { margin: 0; padding: 8px 16px; font-size: 13px; color: var(--rsi-text-muted); }
 .rsi-side-interactions { max-height: 48%; overflow: auto; margin: 8px 16px; }
-.rsi-side-interactions:has(> form[data-question-id]) {
+.rsi-side-interactions:has(> :is(form[data-question-id], [data-response-approval])) {
   max-height: none;
   overflow: visible;
   margin-inline: clamp(0px, (100% - 320px) / 2, 16px);
 }
 @media (height < 360px) {
-  .rsi-child-chat:has(> .rsi-side-interactions > form[data-question-id]) {
+  .rsi-child-chat:has(> .rsi-side-interactions > :is(form[data-question-id], [data-response-approval])) {
     & > :is(.rsi-child-history-actions, .rsi-child-history) { padding-block: 0; }
     & > .rsi-child-history { flex-basis: 0; }
     & > p[role="status"] { padding-block: 2px; }
@@ -5492,9 +5492,42 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   flex-wrap: wrap;
   gap: 8px;
 }
-.rsi-interactions:has([data-approval-id], [data-response-approval]) { max-block-size: 65dvh; }
+.rsi-interactions:has([data-approval-id]) { max-block-size: 65dvh; }
+.rsi-interactions:has(> [data-response-approval]) {
+  max-block-size: none;
+  overflow: visible;
+}
+.rsi-interaction-card[data-response-approval] {
+  display: grid;
+  min-block-size: 0;
+  grid-template-rows: auto minmax(2lh, 1fr) auto;
+  max-block-size: calc(100dvh - 100px);
+}
+@media (height < 450px) {
+  .rsi-interaction-card[data-response-approval] {
+    padding: 4px 12px;
+    gap: 4px;
+    max-block-size: calc(100dvh - 92px);
+  }
+}
+.rsi-approval-details.rsi-review-document { max-block-size: min(35dvh, 420px); }
+.rsi-response-calls {
+  align-self: stretch;
+  max-block-size: min(45dvh, 480px);
+}
+.rsi-response-calls ol {
+  margin: 8px 0 0;
+  padding-inline-start: 2em;
+  list-style: decimal;
+}
+.rsi-response-calls li + li {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--rsi-border);
+}
+.rsi-response-calls li::marker { color: var(--rsi-text-muted); }
+.rsi-response-calls strong { display: block; margin-bottom: 4px; }
 .rsi-approval-details {
-  max-block-size: min(35dvh, 420px);
   display: grid;
   grid-template-columns: auto minmax(0, 1fr);
   gap: 4px 12px;

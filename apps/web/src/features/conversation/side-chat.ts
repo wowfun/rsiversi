@@ -7,7 +7,7 @@ import { modelDisplayName, modelRouteKey, type ModelRefWire } from "../../models
 import { createSearchableModelPicker } from "../composer/model-selection.ts";
 import { icon } from "../../primitives/icon.ts";
 import { attachmentThumbnail, createAttachmentRow, installFilePaste } from "../../plugins/attachment-row.ts";
-import { createInteractionCards, questionTakesComposer } from "../../plugins/interaction-cards.ts";
+import { createInteractionCards, focusInteraction, interactionTakesComposer } from "../../plugins/interaction-cards.ts";
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import type { AppendClock } from "../../plugins/message-clock.ts";
 import { messageFeedbackActions } from "../../plugins/message-feedback.ts";
@@ -642,9 +642,9 @@ function mountHistory(
       admitting(snap.inbox.admitting);
       steering(snap.inbox.steering);
     }
-    const questionsChanged = snap.questions !== previous?.questions;
-    const answering = questionsChanged && composer?.form.hidden && interactions.contains(doc.activeElement);
-    if (snap.approvals !== previous?.approvals || snap.responseApproval !== previous?.responseApproval || questionsChanged) cards.render();
+    const promptChanged = snap.questions !== previous?.questions || snap.responseApproval !== previous?.responseApproval;
+    const answering = promptChanged && composer?.form.hidden && interactions.contains(doc.activeElement);
+    if (snap.approvals !== previous?.approvals || promptChanged) cards.render();
     const lineageChanged = snap.lineage !== previous?.lineage;
     if (lineageChanged) updateLineage(snap.lineage);
     if (lineageChanged || historyLoaded !== previous?.historyLoaded ||
@@ -675,14 +675,14 @@ function mountHistory(
     if (composer && (modeChanged || snap.inbox !== previous?.inbox || snap.archivedBy !== previous?.archivedBy)) {
       composer.queue.render(snap, !!snap.archivedBy);
     }
-    if (composer && questionsChanged) {
-      const asking = questionTakesComposer(snap.questions);
+    if (composer && (promptChanged || modeChanged)) {
+      const asking = interactionTakesComposer(snap);
       const editing = composer.form.contains(doc.activeElement);
       composer.takeOver(asking,header);
-      if (asking && editing) interactions.querySelector<HTMLFormElement>("form[data-question-id]")?.focus({preventScroll:true});
+      if (asking && editing) focusInteraction(interactions);
       else if (!asking && answering) composer.input.focus({preventScroll:true});
     }
-    if (visible && (revealing || questionsChanged || snap.lastTerminalTurn !== previous?.lastTerminalTurn ||
+    if (visible && (revealing || promptChanged || snap.lastTerminalTurn !== previous?.lastTerminalTurn ||
         snap.activeSessionRunning !== previous?.activeSessionRunning || historyLoaded !== previous?.historyLoaded)) {
       composer?.refreshMeter();
     }
