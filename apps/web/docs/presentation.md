@@ -1391,7 +1391,9 @@ activities. Use neutral labels so a denied action never reads as executed.
 For a settled group with only reasoning, label the group Analysis and
 the individual disclosure Think.
 Chat groups Program subcalls beneath their coordinator in admission
-order. The header shows the common activity or Tool call for mixed actions,
+order. Align the child guide with the coordinator title as text scales.
+Limit indentation in narrow panes so nested actions remain usable.
+The header shows the common activity or Tool call for mixed actions,
 the count for several calls, and the authored description. One Inspect
 action on that header identifies the settled coordinator. A
 keyboard-operable disclosure shows source and result,

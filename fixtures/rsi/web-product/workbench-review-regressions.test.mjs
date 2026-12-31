@@ -21288,6 +21288,12 @@ async function checkToolResults(page, locale) {
     await children.first().waitFor();
     assert.deepEqual(await children.evaluateAll(rows => rows.map(row => row.dataset.entryId)), ['earlier-child','later-child']);
     assert.deepEqual(await children.locator('summary bdi').allTextContents(), ['a.txt','b.txt']);
+    const aligned = () => group.evaluate(button=>{
+      const label = button.querySelector(".rsi-turn-fold-label").getBoundingClientRect();
+      const guide = document.querySelector('[data-entry-id="earlier-child"]').getBoundingClientRect();
+      return Math.abs(label.left - guide.left) <= 1;
+    });
+    assert(await aligned(), "the child guide aligns with the coordinator title");
     assert(await group.evaluate(el => el === document.activeElement));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'nested-calls-'+locale+'.png')});
     await group.press('Space');
