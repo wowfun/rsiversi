@@ -363,6 +363,54 @@ fn call(id: &str) -> MessageContent {
 }
 
 #[test]
+fn assistant_projection_keeps_visible_blocks_and_only_their_weight() {
+    use std::borrow::Cow;
+    let reasoning = || MessageContent::Reasoning {
+        text: "private".into(),
+        evidence: Some(ProviderExtension::new("fixture", 1, json!("signature")).unwrap()),
+    };
+    let text = || MessageContent::Text {
+        text: "reply".into(),
+    };
+    let expected = Message::assistant(vec![text(), call("one")]).unwrap();
+    let bytes = serde_json::to_vec(&expected).unwrap();
+    for blocks in [
+        vec![reasoning(), text(), call("one")],
+        vec![text(), call("one"), reasoning()],
+        vec![text(), reasoning(), call("one")],
+        vec![
+            reasoning(),
+            reasoning(),
+            text(),
+            reasoning(),
+            call("one"),
+            reasoning(),
+        ],
+    ] {
+        let mut original = Message::assistant(blocks).unwrap();
+        let full = original.measure_retained().unwrap();
+        assert!(full > bytes.len());
+        for source in [Cow::Borrowed(&original), Cow::Owned(original.clone())] {
+            let visible = Message::without_reasoning(source).unwrap();
+            assert_eq!(*visible, expected);
+            assert_eq!(serde_json::to_vec(&visible).unwrap(), bytes);
+            assert_eq!(visible.encoded_len().unwrap(), bytes.len());
+        }
+        assert_eq!(serde_json::to_vec(&original).unwrap().len(), full);
+    }
+    let hidden = Message::assistant(vec![reasoning(), reasoning()]).unwrap();
+    assert!(Message::without_reasoning(Cow::Owned(hidden)).is_none());
+    assert!(matches!(
+        Message::without_reasoning(Cow::Borrowed(&expected)),
+        Some(Cow::Borrowed(_))
+    ));
+    let text = Message::user_text("plain").unwrap();
+    let ptr = text.content().as_ptr();
+    let visible = Message::without_reasoning(Cow::Owned(text)).unwrap();
+    assert_eq!(visible.content().as_ptr(), ptr);
+}
+
+#[test]
 fn tool_call_result_correlation_is_conversation_wide_and_unambiguous() {
     let error = LanguageRequest::new(vec![
         Message::assistant(vec![call("same")]).unwrap(),

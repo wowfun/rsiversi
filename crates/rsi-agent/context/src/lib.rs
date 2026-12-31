@@ -37,7 +37,7 @@ use rsi_ai_protocol::{
 };
 use rsi_tools_protocol::{ToolContent, ToolResult};
 use serde::{Deserialize, Serialize};
-use std::borrow::{Borrow, Cow};
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 #[cfg(test)]
 use std::sync::Arc;
@@ -1527,31 +1527,6 @@ fn emission_limits(limits: ContextLimits, options: &LanguageRequestOptions) -> C
 
 fn encoded_bytes<T: Serialize + ?Sized>(value: &T) -> Result<usize> {
     rsi_agent_session_protocol::compact_json_len(value)
-        .map_err(|error| ContextError::Invalid(error.to_string()))
-}
-
-fn without_unscoped_provider_message(
-    message: Cow<'_, Message>,
-) -> Result<Option<Cow<'_, Message>>> {
-    if message.role() != rsi_ai_protocol::MessageRole::Assistant
-        || !message
-            .content()
-            .iter()
-            .any(|block| matches!(block, MessageContent::Reasoning { .. }))
-    {
-        return Ok(Some(message));
-    }
-    let content = message
-        .content()
-        .iter()
-        .filter(|block| !matches!(block, MessageContent::Reasoning { .. }))
-        .cloned()
-        .collect::<Vec<_>>();
-    if content.is_empty() {
-        return Ok(None);
-    }
-    Message::assistant(content)
-        .map(|message| Some(Cow::Owned(message)))
         .map_err(|error| ContextError::Invalid(error.to_string()))
 }
 

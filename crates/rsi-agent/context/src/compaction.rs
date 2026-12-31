@@ -130,17 +130,14 @@ fn assemble_view<'a>(
     region: bool,
 ) -> Result<Vec<Cow<'a, Message>>> {
     let mut messages = Vec::new();
-    let mut append = |message| {
-        messages.extend(crate::without_unscoped_provider_message(message)?);
-        Ok(())
-    };
+    let mut append = |message| messages.extend(Message::without_reasoning(message));
     for message in system.map(Cow::Borrowed).into_iter().chain(summary) {
-        append(message)?;
+        append(message);
     }
     for (turn, batches, terminal) in turns {
         if region {
             for message in turn {
-                append(Cow::Borrowed(message))?;
+                append(Cow::Borrowed(message));
             }
         } else {
             crate::outcomes::visit_normalized(turn, batches, terminal, &mut append)?;
@@ -1027,13 +1024,12 @@ impl ContextFold {
                 .get(&key)
                 .ok_or_else(|| invalid("missing selected Turn"))?;
             let range = selection.first as usize..(selection.first + selection.count) as usize;
-            for message in &messages[range] {
-                if let Some(message) =
-                    crate::without_unscoped_provider_message(Cow::Borrowed(message))?
-                {
-                    transcript.push(message);
-                }
-            }
+            transcript.extend(
+                messages[range]
+                    .iter()
+                    .map(Cow::Borrowed)
+                    .filter_map(Message::without_reasoning),
+            );
         }
         let plan = ContextCompactionPlan {
             session: self.header.session_id().clone(),
@@ -1407,7 +1403,7 @@ impl ContextFold {
                 let mut next_request = request_bytes;
                 let messages = &projected[turn];
                 for message in &messages[first..first + count] {
-                    let source = crate::without_unscoped_provider_message(Cow::Borrowed(message))?;
+                    let source = Message::without_reasoning(Cow::Borrowed(message));
                     rsi_counters::observe!(Budgets);
                     if matches!(messages, Cow::Borrowed(_))
                         && let Some(Cow::Borrowed(unchanged)) = &source
@@ -2331,11 +2327,9 @@ mod view_tests {
         .unwrap();
         let borrowed: Vec<_> = [&plain, &mixed, &reasoning]
             .into_iter()
-            .filter_map(|message| {
-                crate::without_unscoped_provider_message(Cow::Borrowed(message)).transpose()
-            })
-            .collect::<Result<_>>()
-            .unwrap();
+            .map(Cow::Borrowed)
+            .filter_map(Message::without_reasoning)
+            .collect();
         assert!(matches!(borrowed[0], Cow::Borrowed(_)));
         assert!(matches!(borrowed[1], Cow::Owned(_)));
         let expected = serde_json::to_vec(&[&plain, &visible]).unwrap();

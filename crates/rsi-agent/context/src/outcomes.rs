@@ -276,7 +276,7 @@ pub(super) fn visit_normalized<'a>(
     messages: &'a [Message],
     batches: &Batches,
     terminal: bool,
-    mut emit: impl FnMut(Cow<'a, Message>) -> Result<()>,
+    mut emit: impl FnMut(Cow<'a, Message>),
 ) -> Result<()> {
     visit_view(messages, batches, terminal, |message| {
         emit(match message {
@@ -289,7 +289,8 @@ pub(super) fn visit_normalized<'a>(
                 )
                 .map_err(|error| ContextError::Invalid(error.to_string()))?,
             ),
-        })
+        });
+        Ok(())
     })
 }
 
@@ -1222,7 +1223,6 @@ mod tests {
         let mut view = Vec::new();
         visit_normalized(&turn.messages, &turn.batches, true, |message| {
             view.push(message);
-            Ok(())
         })
         .unwrap();
         assert_eq!(view.len(), 4, "terminal view synthesizes a, retains b");

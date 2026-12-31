@@ -252,6 +252,10 @@ bounds. An image or audio block checks its kind against the immutable
 [descriptor](../../rsi-media/protocol/README.md). Each occurrence still counts
 toward its request's byte and media limits. Invalid nested content reports its
 indexed path. Successful validation does not allocate diagnostic paths.
+`Message::without_reasoning` returns unchanged messages in their original
+ownership form and drops reasoning-only messages. A filtered assistant
+message contains only surviving validated blocks, in order. It retains
+neither the original private blocks nor the original encoded length.
 An owner measuring a message for retention uses `Message::measure_retained`.
 That exact size follows the immutable message through clones. It is excluded
 from equality and the wire. One-off messages need no advance measurement.

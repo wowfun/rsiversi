@@ -719,6 +719,42 @@ impl Message {
         &self.content
     }
 
+    /// Removes private assistant reasoning and its replay evidence, omitting empty messages.
+    pub fn without_reasoning(message: Cow<'_, Self>) -> Option<Cow<'_, Self>> {
+        if message.role != MessageRole::Assistant {
+            return Some(message);
+        }
+        let mut visible = message.content();
+        while let [MessageContent::Reasoning { .. }, tail @ ..] = visible {
+            visible = tail;
+        }
+        while let [head @ .., MessageContent::Reasoning { .. }] = visible {
+            visible = head;
+        }
+        if visible.is_empty() {
+            return None;
+        }
+        let keep = |block: &MessageContent| !matches!(block, MessageContent::Reasoning { .. });
+        let content = if visible.iter().all(keep) {
+            if visible.len() == message.content().len() {
+                return Some(message);
+            }
+            visible.into()
+        } else {
+            visible
+                .iter()
+                .filter(|block| keep(block))
+                .cloned()
+                .collect()
+        };
+        // Removing blocks preserves role and content bounds, but changes the encoded size.
+        Some(Cow::Owned(Self {
+            role: MessageRole::Assistant,
+            content,
+            measured: None,
+        }))
+    }
+
     /// Exact JSON length, reusing a retained measurement when available.
     pub fn encoded_len(&self) -> Result<usize, SemanticError> {
         if let Some(bytes) = self.measured {
