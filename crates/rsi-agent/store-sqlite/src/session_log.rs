@@ -692,7 +692,7 @@ fn decoder_dict() -> &'static zstd::dict::DecoderDictionary<'static> {
     DICT.get_or_init(|| zstd::dict::DecoderDictionary::copy(SESSION_LOG_ZSTD_DICT))
 }
 
-const INDEX_CACHE_CAPACITY: usize = 16;
+pub(super) const INDEX_CACHE_CAPACITY: usize = 16;
 
 type FrameCache<T> = std::sync::OnceLock<rsi_counters::Mutex<T>>;
 type EncoderPool = [FrameCache<Option<zstd::bulk::Compressor<'static>>>; 1];
@@ -728,11 +728,45 @@ enum CachedIndex {
     Page(PageBounds, Arc<SessionIndexPage>),
 }
 
-type IndexCache = hashlink::LruCache<Box<[u8]>, CachedIndex>;
+#[derive(Default)]
+struct IndexCache(Vec<(Box<[u8]>, CachedIndex)>);
+
+impl IndexCache {
+    fn position(&self, blob: &[u8]) -> Option<usize> {
+        // The frame already ends in a checksum. Use it to skip mismatches,
+        // never to establish equality.
+        self.0.iter().rposition(|(key, _)| {
+            key.len() == blob.len()
+                && key.last_chunk::<4>() == blob.last_chunk::<4>()
+                && key.as_ref() == blob
+        })
+    }
+
+    fn get(&mut self, blob: &[u8]) -> Option<&CachedIndex> {
+        let slot = self.position(blob)?;
+        self.0[slot..].rotate_left(1);
+        Some(&self.0.last()?.1)
+    }
+
+    fn remove(&mut self, blob: &[u8]) -> Option<CachedIndex> {
+        let slot = self.position(blob)?;
+        Some(self.0.remove(slot).1)
+    }
+
+    fn insert(&mut self, key: Box<[u8]>, index: CachedIndex) -> Option<CachedIndex> {
+        let retired = self.remove(&key).or_else(|| {
+            rsi_counters::observe!(Budgets, self.0.len() == INDEX_CACHE_CAPACITY)
+                .then(|| self.0.remove(0).1)
+        });
+        self.0.push((key, index));
+        retired
+    }
+}
+
 static INDEX_CACHE: FrameCache<IndexCache> = FrameCache::new();
 
 fn index_cache() -> &'static rsi_counters::Mutex<IndexCache> {
-    INDEX_CACHE.get_or_init(|| rsi_counters::Mutex::new(IndexCache::new(INDEX_CACHE_CAPACITY)))
+    INDEX_CACHE.get_or_init(|| rsi_counters::Mutex::new(IndexCache::default()))
 }
 
 fn cacheable_index(blob: &[u8]) -> bool {
@@ -750,7 +784,9 @@ fn cached_index(blob: &[u8], write: bool) -> Option<CachedIndex> {
 
 fn cache_index(key: Box<[u8]>, entry: CachedIndex) {
     if let Ok(mut entries) = index_cache().lock() {
-        entries.insert(key, entry);
+        let retired = entries.insert(key, entry);
+        drop(entries);
+        drop(retired);
     }
 }
 
@@ -791,9 +827,7 @@ pub fn trim_idle_caches() {
     {
         release_if_idle(pool, || None);
     }
-    release_if_idle(&INDEX_CACHE, || {
-        hashlink::LruCache::new(INDEX_CACHE_CAPACITY)
-    });
+    release_if_idle(&INDEX_CACHE, IndexCache::default);
 }
 
 fn with_codec<T>(
@@ -4246,6 +4280,31 @@ mod frame_tests {
                 assert!(mode.includes(body.as_bytes()), "{body}");
             }
         }
+    }
+
+    #[test]
+    fn index_cache_returns_evictions_and_requires_an_exact_match() {
+        let mut entries = IndexCache::default();
+        let key = |n: usize| format!("head{n:03}tail").into_bytes().into_boxed_slice();
+        let page = |n: usize| CachedIndex::Page((n as u64, 0, 0, 0), Arc::default());
+        for n in 0..INDEX_CACHE_CAPACITY {
+            assert!(entries.insert(key(n), page(n)).is_none());
+        }
+        assert!(entries.get(key(999).as_ref()).is_none());
+        assert!(matches!(
+            entries.get(key(0).as_ref()),
+            Some(CachedIndex::Page((0, ..), _))
+        ));
+        let retired = entries.insert(key(999), page(999));
+        assert!(matches!(retired, Some(CachedIndex::Page((1, ..), _))));
+        let replaced = entries.insert(key(0), CachedIndex::Hot(DecodedIndex::default()));
+        assert!(matches!(replaced, Some(CachedIndex::Page((0, ..), _))));
+        assert!(matches!(
+            entries.remove(key(0).as_ref()),
+            Some(CachedIndex::Hot(_))
+        ));
+        assert!(entries.get(key(0).as_ref()).is_none());
+        assert!(entries.get(key(2).as_ref()).is_some());
     }
 
     #[test]

@@ -454,29 +454,83 @@ async fn warm_page_lookups_share_only_unchanged_bytes() {
     }
     let db = rusqlite::Connection::open(root.path().join("sessions.sqlite3")).unwrap();
     let missing = TurnId::new("missing").unwrap();
-    let lookup = || async { store.read_turn_boundary(&id, &missing).await };
-    assert!(matches!(
-        lookup().await,
-        Err(StoreError::TurnNotFound { .. })
-    ));
-    let before = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed);
-    assert!(matches!(
-        lookup().await,
-        Err(StoreError::TurnNotFound { .. })
-    ));
-    let copies = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed) - before;
+    let miss = || async {
+        let before = LONG_ID_ALLOCATIONS.load(Ordering::Relaxed);
+        assert!(matches!(
+            store.read_turn_boundary(&id, &missing).await,
+            Err(StoreError::TurnNotFound { .. })
+        ));
+        LONG_ID_ALLOCATIONS.load(Ordering::Relaxed) - before
+    };
+    miss().await;
+    let copies = miss().await;
     println!("cached_page exact_turn_id_allocations={copies}");
-    let changed = db.execute(
-        "UPDATE session_index_pages SET page_blob = zeroblob(length(page_blob)) WHERE page_seq = 0",
-        [],
-    ).unwrap();
+    assert_eq!(copies, 0, "a warm miss decoded the historical Turn again");
+
+    // Each isolated record seals another segment. The 511 long open IDs
+    // stay in the mutable index while the oldest page retains the closed one.
+    for seq in 515..=531 {
+        let fact = text_fact(&format!("page-{seq}"), "x".repeat(40 * 1024));
+        store
+            .append(AppendBatch {
+                session_id: id.clone(),
+                expected_seq: seq - 1,
+                header: None,
+                facts: vec![
+                    SessionFact::new(seq, seq, fact.body().clone())
+                        .unwrap()
+                        .into(),
+                ],
+            })
+            .await
+            .unwrap();
+    }
+    let count: i64 = db
+        .query_row("SELECT count(*) FROM session_index_pages", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(count > 16);
+    miss().await;
+    let scanned = miss().await;
+    println!("history_scan pages={count} exact_turn_id_allocations={scanned}");
+    assert!(scanned <= 1, "a full scan evicted the mutable Turn index");
+
+    check_changed_page(&db, &store, &id, &missing, 0).await;
+    check_changed_page(&db, &store, &id, &missing, count - 1).await;
+}
+
+async fn check_changed_page(
+    db: &rusqlite::Connection,
+    store: &SqliteStore,
+    id: &SessionId,
+    missing: &TurnId,
+    page: i64,
+) {
+    let original: Vec<u8> = db
+        .query_row(
+            "SELECT page_blob FROM session_index_pages WHERE page_seq = ?1",
+            [page],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let changed = db
+        .execute(
+            "UPDATE session_index_pages SET page_blob = zeroblob(length(page_blob)) WHERE page_seq = ?1",
+            [page],
+        )
+        .unwrap();
     assert_eq!(changed, 1);
-    let corrupt = lookup().await;
+    let corrupt = store.read_turn_boundary(id, missing).await;
     assert!(
         matches!(corrupt, Err(StoreError::Corrupt(_))),
         "{corrupt:?}"
     );
-    assert_eq!(copies, 0, "a warm miss decoded the historical Turn again");
+    db.execute(
+        "UPDATE session_index_pages SET page_blob = ?1 WHERE page_seq = ?2",
+        rusqlite::params![original, page],
+    )
+    .unwrap();
 }
 
 async fn read_history_and_domain_pages(store: &SqliteStore, id: &SessionId, turn: &TurnId) {

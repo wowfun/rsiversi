@@ -398,8 +398,13 @@ A writer uses those admitted ends until it advances the streams in its transacti
 These checks neither open historical pages nor parse unselected bodies.
 The process cache shares up to 16 slots between hot indexes and immutable
 historical pages. Each key covers the exact compressed bytes including any
-page bounds, at most 64 KiB. Only the matching kind can supply a hit.
-Historical lookups still read the current SQLite row in their snapshot.
+page bounds, at most 64 KiB. Search the slots newest first, skipping keys
+of a different size or with a different frame trailer. Reuse requires the
+same kind and a complete byte match. Replacing the least recently used
+entry releases its decoded data after unlocking the cache.
+A range scan admits at most the first 15 pages it visits to the shared
+cache. It leaves a slot for the hot index and reads any remaining pages
+directly. Historical lookups still read the current SQLite row in their snapshot.
 A point lookup compares its bounds with the current directory even on
 a hit. Historical ranges in either direction and full merges reuse their
 prepared plans across Session IDs, page intervals and lookahead limits,

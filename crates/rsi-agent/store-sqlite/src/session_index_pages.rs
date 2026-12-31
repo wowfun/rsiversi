@@ -1000,10 +1000,19 @@ fn stream_index_pages(
             i64::try_from(MAXIMUM_INDEX_PAGE_BLOB_BYTES).expect("bounded page blob"),
         ])
         .map_err(sql_error)?;
+    let mut cache_slots = 1..super::session_log::INDEX_CACHE_CAPACITY;
     while let Some(row) = rows.next().map_err(sql_error)? {
         super::cold_validation::check()?;
-        let (bounds, page) = read_index_page(page_blob(row, 0)?)?;
-        if visit(bounds, &page)?.is_break() {
+        let blob = page_blob(row, 0)?;
+        // Leave room for the hot index. A longer scan would evict its own prefix.
+        let action = if rsi_counters::observe!(Budgets, cache_slots.next().is_some()) {
+            let (bounds, page) = read_index_page(blob)?;
+            visit(bounds, &page)?
+        } else {
+            let (bounds, page) = decode_index_page(blob)?;
+            visit(bounds, &page)?
+        };
+        if action.is_break() {
             break;
         }
     }
