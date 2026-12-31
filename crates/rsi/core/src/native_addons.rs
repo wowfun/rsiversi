@@ -131,7 +131,6 @@ pub struct NativeAddonManager {
     refresh: Mutex<()>,
     state: Mutex<State>,
     closed: AtomicBool,
-    retained: AtomicBool,
     service_owner: Mutex<Option<Arc<rsi_service_host::HostOwnerLease>>>,
     observed_stamp: Mutex<Option<crate::addon_store::StoreWatchStamp>>,
     changed: tokio::sync::watch::Sender<u64>,
@@ -141,7 +140,7 @@ impl std::fmt::Debug for NativeAddonManager {
         formatter
             .debug_struct("NativeAddonManager")
             .field("closed", &self.closed.load(Ordering::Acquire))
-            .field("retained", &self.retained.load(Ordering::Acquire))
+            .field("retained", &self.loader.has_retained_failed_finalization())
             .finish_non_exhaustive()
     }
 }
@@ -176,7 +175,6 @@ impl NativeAddonManager {
                 attempted: None,
             }),
             closed: AtomicBool::new(false),
-            retained: AtomicBool::new(false),
             service_owner: Mutex::new(None),
             observed_stamp: Mutex::new(None),
             changed: tokio::sync::watch::channel(0).0,
@@ -480,12 +478,9 @@ impl NativeAddonManager {
     pub fn inspect(&self) -> NativeAddonInspection {
         let source = self.store.snapshot().ok();
         let resources = self.loader.snapshot();
-        if resources.retained_failed_finalizations != 0 {
-            self.retained.store(true, Ordering::Release);
-        }
         let state = self.state();
         let staged = state.current.as_ref();
-        let health = if self.retained.load(Ordering::Acquire) {
+        let health = if resources.retained_failed_finalizations != 0 {
             NativeAddonHealth::Retained
         } else if self.closed.load(Ordering::Acquire) {
             NativeAddonHealth::Closed
@@ -516,10 +511,7 @@ impl NativeAddonManager {
     }
 
     fn check_admission(&self) -> Result<()> {
-        if self.loader.snapshot().retained_failed_finalizations != 0 {
-            self.retained.store(true, Ordering::Release);
-        }
-        if self.retained.load(Ordering::Acquire) {
+        if self.loader.has_retained_failed_finalization() {
             return Err(NativeAddonUpdateError::Retained);
         }
         if self.closed.load(Ordering::Acquire) {

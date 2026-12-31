@@ -287,6 +287,11 @@ impl NativeCatalog {
         })
     }
 
+    /// Reports the permanent finalization failure that closes further load admission.
+    pub fn has_retained_failed_finalization(&self) -> bool {
+        self.inner.host_resources.has_retained_failed_finalization()
+    }
+
     /// Captures logical cache, staging, callback, and destruction usage.
     pub fn snapshot(&self) -> NativeCatalogSnapshot {
         let ledger = self.inner.ledger.snapshot();
@@ -413,7 +418,7 @@ impl NativeCatalog {
     }
 
     pub(super) fn try_reserve_load(&self) -> Result<LoadAdmission, LoaderError> {
-        if self.inner.host_resources.has_retained_failed_finalization() {
+        if self.has_retained_failed_finalization() {
             self.inner
                 .load_stats
                 .rejected
@@ -434,7 +439,7 @@ impl NativeCatalog {
                     .load_stats
                     .rejected
                     .fetch_add(1, Ordering::Relaxed);
-                if self.inner.host_resources.has_retained_failed_finalization() {
+                if self.has_retained_failed_finalization() {
                     LoaderError::FinalizationPoisoned
                 } else {
                     LoaderError::Busy { operation: "load" }
@@ -846,8 +851,12 @@ mod tests {
     fn retained_failed_finalization_closes_later_catalog_load_admission() {
         let cache = tempfile::tempdir().unwrap();
         let catalog = NativeCatalog::new(CatalogOptions::new(cache.path())).unwrap();
+        let manager = catalog.clone();
+        assert!(!manager.has_retained_failed_finalization());
         catalog.inner.retain_failed_finalization();
 
+        assert!(manager.has_retained_failed_finalization());
+        assert_eq!(manager.snapshot().retained_failed_finalizations, 1);
         assert!(matches!(
             catalog.try_reserve_load(),
             Err(LoaderError::FinalizationPoisoned)

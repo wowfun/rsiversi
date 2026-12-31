@@ -908,8 +908,11 @@ recipes are not a recovery dependency. History remains until explicit Session
 purge; see the [generation contract](../../rsi-agent/docs/subsystems/composition-generations.md).
 The process hashes its executable once, using the running image on Linux.
 The Service source retains one compiler/catalog snapshot per successful staging
-publication. Unchanged per-request capture reuses that snapshot; source health
-checks still run before fresh admission.
+publication. Unchanged requests reuse that snapshot. Source health checks
+still run before fresh admission. The manager checks the [Loader's retained
+failure state](../../rsi-meta/native-loader/README.md) before reading the
+selection and again before handing it out. Inspection and shutdown use the
+full resource snapshot.
 
 The manager Fiber owns one worker and one Loader for its activation. With an
 explicit source-watch lifetime, the worker polls desired metadata once per second

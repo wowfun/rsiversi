@@ -216,6 +216,10 @@ registered instances. Factory destruction follows the last external resolved
 factory, instance, or issued-capability owner; Runtime shutdown cannot claim
 ownership it does not hold.
 
+`NativeCatalog::has_retained_failed_finalization` reads the same permanent
+failure state that closes admission for the catalog and all its clones.
+Admission checks need no resource inventory.
+
 `NativeCatalog::snapshot` reports logical cache, staging, load, callback,
 instance, finalizer, destruction, and capability use with high-water and
 rejection counts. It does not report allocator RSS.
