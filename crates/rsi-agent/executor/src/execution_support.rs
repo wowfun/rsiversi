@@ -228,8 +228,7 @@ pub(super) fn next_effect_id() -> Result<EffectId> {
 pub(super) fn next_effect_id_with_sample() -> Result<(EffectId, u32)> {
     let seed = effect_seed()?;
     let seq = EFFECT_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let id = EffectId::new(format!("effect-{seed:016x}-{seq}"))
-        .map_err(|error| ExecutorError::Invalid(error.to_string()))?;
+    let id = EffectId::generated(seed, seq);
     let sample = (splitmix64(seed ^ seq) >> 32) as u32;
     Ok((id, sample))
 }

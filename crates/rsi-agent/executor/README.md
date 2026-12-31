@@ -455,8 +455,9 @@ Either match still requires an available attempt, an admissible dispatch
 and an in-range delay. Cancellation prevents scheduling.
 On an eligible provider failure the executor records the chosen delay and next
 effect identity with the failed attempt and flushes before starting its timer.
-Local backoff uses an independent jitter sample from the new effect's random
-identity. A provider-specified retry delay is used exactly.
+Each Effect ID encodes a process-wide random seed and a unique sequence as
+`e{seed:016x}-{seq}`. Local backoff draws its jitter sample from those same
+coordinates. A provider-specified retry delay is used exactly.
 A failed flush ends the attempt path. Cancellation interrupts the wait. A new
 intent and start are required to establish that the scheduled attempt ran.
 

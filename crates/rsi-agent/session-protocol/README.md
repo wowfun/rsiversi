@@ -18,8 +18,11 @@ Session, Turn and Effect IDs and the other identifiers defined by
 `string_identity!` carry immutable text. Clones keep short names inline and
 share longer names without a new buffer. Their constructors accept text
 convertible to `SmolStr`. Wire and schema values remain strings. Decoding and
-direct construction apply the same nonempty ASCII grammar and
-`MAXIMUM_AGENT_IDENTIFIER_BYTES` bound.
+direct text construction apply the same nonempty ASCII grammar and
+`MAXIMUM_AGENT_IDENTIFIER_BYTES` bound. Generated Turn, Activation, Step and
+Effect IDs format bounded numeric coordinates directly into the same type.
+Their fixed prefixes and decimal or hexadecimal digits satisfy that grammar
+by construction. Stored IDs remain opaque strings.
 
 Model route and effort identifiers retain the invariants of their AI
 protocol constructors on decode. Messages and Turns check that an effort

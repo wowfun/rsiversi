@@ -829,8 +829,7 @@ impl AgentKernel {
                     continue;
                 }
                 let path = header.agent_path().clone();
-                let suffix = message.control_seq;
-                let turn_id = message_turn_id(&message.session_id, suffix);
+                let seq = message.control_seq;
                 let prepared = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Ok(false),
@@ -846,16 +845,10 @@ impl AgentKernel {
                         ClaimMessage {
                             session: prepared,
                             message_id: message.message_id.clone(),
-                            activation_id: rsi_agent_session_protocol::ActivationId::new(format!(
-                                "activation-{suffix}"
-                            ))
-                            .map_err(|error| TurnError::Invalid(error.to_string()))?,
+                            activation_id: rsi_agent_session_protocol::ActivationId::message(seq),
                             path,
-                            turn_id,
-                            step_id: rsi_agent_session_protocol::StepId::new(format!(
-                                "step-message-{suffix}"
-                            ))
-                            .map_err(|error| TurnError::Invalid(error.to_string()))?,
+                            turn_id: TurnId::message(&message.session_id, seq),
+                            step_id: rsi_agent_session_protocol::StepId::message(seq),
                         },
                         Some(lane),
                         Some(cancellation),
@@ -1464,40 +1457,5 @@ pub(super) async fn wait_on_flush_status(
                 )));
             }
         }
-    }
-}
-
-fn message_turn_id(session: &SessionId, control_seq: u64) -> TurnId {
-    use sha2::{Digest as _, Sha256};
-    rsi_counters::observe!(Fingerprinting);
-    let mut hash = rsi_counters::observe!(Hashing, Sha256::new());
-    hash.update(b"rsi.message-turn.v2\0");
-    hash.update(session.as_str().as_bytes());
-    let digest = hash.finalize();
-    let tag = u64::from_be_bytes([
-        digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
-    ]);
-    TurnId::new(format!("message-{tag:016x}-{control_seq}"))
-        .expect("bounded session-tagged turn identity")
-}
-
-#[cfg(test)]
-mod message_identity_tests {
-    #[test]
-    fn message_turns_remain_distinct_across_parent_and_child_control_sequences() {
-        let parent = rsi_agent_session_protocol::SessionId::new("parent").unwrap();
-        let child = rsi_agent_session_protocol::SessionId::new("child").unwrap();
-        let parent_3 = super::message_turn_id(&parent, 3);
-        let parent_4 = super::message_turn_id(&parent, 4);
-        assert_eq!(parent_3, super::message_turn_id(&parent, 3));
-        assert!(parent_3.as_str().starts_with("message-"));
-        assert!(parent_3.as_str().ends_with("-3"));
-        assert_eq!(parent_3.as_str().len(), "message-".len() + 16 + "-3".len());
-        assert_eq!(&parent_3.as_str()[..25], &parent_4.as_str()[..25]);
-        assert_ne!(parent_3, super::message_turn_id(&child, 3));
-        assert_ne!(
-            super::message_turn_id(&child, 3),
-            super::message_turn_id(&child, 4)
-        );
     }
 }

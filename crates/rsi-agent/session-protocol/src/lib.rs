@@ -2661,7 +2661,46 @@ pub enum ImportedReply {
     Empty {},
 }
 
+impl ActivationId {
+    /// Identifies the activation of a Session's accepted message.
+    pub fn message(control_seq: u64) -> Self {
+        Self(smol_str::format_smolstr!("activation-{control_seq}"))
+    }
+}
+
+impl StepId {
+    /// Identifies a Step opened for the first message in a claim.
+    pub fn message(control_seq: u64) -> Self {
+        Self(smol_str::format_smolstr!("step-message-{control_seq}"))
+    }
+
+    /// Identifies the Step opened at a context contribution's Fact sequence.
+    pub fn context(fact_seq: u64) -> Self {
+        Self(smol_str::format_smolstr!("step-context-{fact_seq}"))
+    }
+}
+
+impl EffectId {
+    /// Identifies an effect by its issuer's random seed and sequence.
+    pub fn generated(seed: u64, seq: u64) -> Self {
+        Self(smol_str::format_smolstr!("e{seed:016x}-{seq}"))
+    }
+}
+
 impl TurnId {
+    /// Identifies an accepted message across a Session and its forked history.
+    pub fn message(session: &SessionId, control_seq: u64) -> Self {
+        rsi_counters::observe!(Fingerprinting);
+        let mut hash = rsi_counters::observe!(Hashing, Sha256::new());
+        hash.update(b"rsi.message-turn.v2\0");
+        hash.update(session.as_str().as_bytes());
+        let digest = hash.finalize();
+        let tag = u64::from_be_bytes([
+            digest[0], digest[1], digest[2], digest[3], digest[4], digest[5], digest[6], digest[7],
+        ]);
+        Self(smol_str::format_smolstr!("m{tag:016x}-{control_seq}"))
+    }
+
     /// Groups one imported Fact for conversation readers without an execution identity.
     pub fn imported(seq: u64) -> Self {
         Self(smol_str::format_smolstr!("imported-{seq}"))
@@ -3987,6 +4026,47 @@ impl ToolOrigin {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod generated_id_tests {
+    use super::*;
+
+    #[test]
+    fn message_turns_preserve_session_and_sequence_across_forks() {
+        let parent = SessionId::new("parent").unwrap();
+        let child = SessionId::new("child").unwrap();
+        let turn = TurnId::message(&parent, 3);
+        assert_eq!(turn.as_str(), "m8bea8f26b4052c3c-3");
+        assert_eq!(turn, TurnId::message(&parent, 3));
+        assert_ne!(turn, TurnId::message(&parent, 4));
+        assert_ne!(turn, TurnId::message(&child, 3));
+        assert_ne!(StepId::message(3), StepId::context(3));
+        assert_ne!(EffectId::generated(3, 1), EffectId::generated(1, 3));
+    }
+
+    #[test]
+    fn generated_ids_stay_inline_for_ordinary_turns_and_round_trip_at_the_limit() {
+        let session = SessionId::new("test").unwrap();
+        for seq in [0, 99_999, u64::MAX] {
+            for id in [
+                ActivationId::message(seq).0,
+                StepId::message(seq).0,
+                StepId::context(seq).0,
+                TurnId::message(&session, seq).0,
+                EffectId::generated(u64::MAX, seq).0,
+            ] {
+                validate_identifier("generated", &id).unwrap();
+                if seq <= 99_999 {
+                    assert!(!id.is_heap_allocated(), "{id}");
+                }
+            }
+        }
+        let effect = EffectId::generated(u64::MAX, u64::MAX);
+        assert_eq!(effect.as_str(), "effffffffffffffff-18446744073709551615");
+        let bytes = serde_json::to_vec(&effect).unwrap();
+        assert_eq!(effect, serde_json::from_slice(&bytes).unwrap());
     }
 }
 

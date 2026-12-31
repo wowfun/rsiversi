@@ -215,8 +215,7 @@ impl AgentKernel {
                     .map_err(turn_kernel_error)?
                     .checked_add(1)
                     .ok_or_else(|| TurnError::Invariant("Step sequence exhausted".into()))?;
-                new_step = StepId::new(format!("step-context-{next}"))
-                    .map_err(|error| TurnError::Invalid(error.to_string()))?;
+                new_step = StepId::context(next);
                 bodies.push(SessionFactBody::StepStarted {
                     turn_id: claim.turn_id().clone(),
                     step_id: new_step.clone(),

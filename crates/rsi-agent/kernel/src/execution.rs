@@ -732,11 +732,8 @@ impl TurnExecution for AgentKernel {
                 clone_turn_control(turn),
             )
         };
-        let next_step = rsi_agent_session_protocol::StepId::new(format!(
-            "step-message-{}",
-            pending[0].accepted_control_seq
-        ))
-        .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        let next_step =
+            rsi_agent_session_protocol::StepId::message(pending[0].accepted_control_seq);
         let mut bodies = Vec::new();
         if let Some(source) = original
             .tool_source
