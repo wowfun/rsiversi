@@ -45,21 +45,14 @@ impl NativeCatalog {
         expected: Option<&str>,
     ) -> Result<ResolvedFactory, LoaderError> {
         let _admission = self.try_reserve_load()?;
-        self.inner
-            .modules
-            .lock()
-            .expect("catalog poisoned")
-            .retain(|_, module| module.strong_count() != 0);
         let mut digest = Self::source_digest(source)?;
-        check_expected_digest(&digest, expected)?;
-        if let Some(module) = self.live_module(&digest) {
-            return Ok(Self::factory_for(module));
-        }
-
         let mut staged = None;
         let mut rekeys = SourceRekeyBudget::new();
         loop {
             check_expected_digest(&digest, expected)?;
+            if let Some(module) = self.live_module(&digest) {
+                return Ok(NativeFactory::resolved(module));
+            }
             let load_gate = self.load_gate(&digest);
             let load = load_gate
                 .callback
@@ -71,38 +64,33 @@ impl NativeCatalog {
                     message: "a previous timed-out worker is still inside this artifact".to_owned(),
                 });
             }
-            if let Some(module) = self.live_module(&digest) {
-                if staged.is_some() {
-                    return Ok(Self::factory_for(module));
+            let authoritative = if let Some(module) = self.live_module(&digest) {
+                // A waiter must recheck the source after the winner finishes.
+                // A private copy from a previous pass is already stable.
+                if staged.is_some() || Self::source_digest(source)? == digest {
+                    return Ok(NativeFactory::resolved(module));
                 }
-                let confirmed = Self::source_digest(source)?;
-                if confirmed == digest {
-                    return Ok(Self::factory_for(module));
+                let copy = self.stage_source(source)?;
+                if copy.digest == digest {
+                    return Ok(NativeFactory::resolved(module));
                 }
-                let authoritative = self.stage_source(source)?;
-                if authoritative.digest == digest {
-                    return Ok(Self::factory_for(module));
+                copy
+            } else {
+                let copy = match staged.take() {
+                    Some(copy) => copy,
+                    None => self.stage_source(source)?,
+                };
+                if copy.digest == digest {
+                    return self
+                        .load_staged(copy, digest, &load_gate)
+                        .map(NativeFactory::resolved);
                 }
-                rekeys.consume()?;
-                digest.clone_from(&authoritative.digest);
-                staged = Some(authoritative);
-                drop(load);
-                continue;
-            }
-
-            let authoritative = match staged.take() {
-                Some(staged) => staged,
-                None => self.stage_source(source)?,
+                copy
             };
-            if authoritative.digest != digest {
-                rekeys.consume()?;
-                digest.clone_from(&authoritative.digest);
-                staged = Some(authoritative);
-                drop(load);
-                continue;
-            }
-            let module = self.load_staged(authoritative, &digest, &load_gate)?;
-            return Ok(Self::factory_for(module));
+            drop(load);
+            rekeys.consume()?;
+            digest.clone_from(&authoritative.digest);
+            staged = Some(authoritative);
         }
     }
 
@@ -117,10 +105,10 @@ impl NativeCatalog {
 
     fn load_gate(&self, digest: &str) -> Arc<LoadGate> {
         let mut gates = self.inner.load_gates.lock().expect("catalog poisoned");
-        gates.retain(|_, gate| gate.strong_count() != 0);
         if let Some(gate) = gates.get(digest).and_then(Weak::upgrade) {
             gate
         } else {
+            gates.retain(|_, gate| gate.strong_count() != 0);
             let gate = Arc::new(LoadGate::default());
             gates.insert(digest.to_owned(), Arc::downgrade(&gate));
             gate
@@ -130,7 +118,7 @@ impl NativeCatalog {
     fn load_staged(
         &self,
         staged: StagedArtifact,
-        digest: &str,
+        digest: String,
         load_gate: &Arc<LoadGate>,
     ) -> Result<Arc<NativeModule>, LoaderError> {
         let factory_destruction_permit = self.inner.executor.reserve_factory_destruction()?;
@@ -172,18 +160,12 @@ impl NativeCatalog {
                 });
             }
         };
-        self.commit_cache(digest, loaded.staged_artifact())?;
+        self.commit_cache(&digest, loaded.staged_artifact())?;
+        // Only the owner of this digest gate can publish its module.
         let mut modules = self.inner.modules.lock().expect("catalog poisoned");
-        if let Some(existing) = modules.get(digest).and_then(Weak::upgrade) {
-            Ok(existing)
-        } else {
-            modules.insert(digest.to_owned(), Arc::downgrade(&loaded));
-            Ok(loaded)
-        }
-    }
-
-    fn factory_for(module: Arc<NativeModule>) -> ResolvedFactory {
-        NativeFactory::resolved(module)
+        modules.retain(|_, module| module.strong_count() != 0);
+        modules.insert(digest, Arc::downgrade(&loaded));
+        Ok(loaded)
     }
 }
 

@@ -225,8 +225,8 @@ async fn concurrent_cold_same_digest_loads_share_one_staging_artifact() {
     wait_for_file(&identity_entered).await;
     let second = tokio::task::spawn_blocking({
         let catalog = catalog.clone();
-        let artifact = artifact.clone();
-        move || catalog.load(artifact)
+        let digest = hex::encode(Sha256::digest(std::fs::read(&artifact).unwrap()));
+        move || catalog.load_exact(artifact, &digest)
     });
     let admission_deadline = std::time::Instant::now() + Duration::from_secs(1);
     while catalog.snapshot().active_loads < 2
@@ -350,6 +350,12 @@ fn live_module_reuse_does_not_claim_a_second_staging_artifact() {
     assert_eq!(first.identity(), second.identity());
     assert_eq!(catalog.snapshot().staging_bytes, artifact_bytes);
     drop((first, second));
+    wait_for_staging_release(&catalog);
+
+    let reloaded = catalog.load(native_fixture()).unwrap();
+    assert_eq!(catalog.snapshot().cache_artifacts, 1);
+    assert_eq!(catalog.snapshot().staging_bytes, artifact_bytes);
+    drop(reloaded);
     wait_for_staging_release(&catalog);
 }
 

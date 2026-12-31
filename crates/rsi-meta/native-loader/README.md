@@ -32,7 +32,8 @@ call uses the same catalog admission, gates, cache and retained-failure fence as
 The catalog rejects symlinks, special files, unmanaged cache entries, zero or
 overflowing limits, and callback deadlines above 24 hours. It first hashes a
 bounded regular source through a fixed 64 KiB buffer. A live digest reuses its
-verified mapped module. A miss performs a second bounded read into a private
+verified mapped module by direct lookup. A cold publication retires dead
+module entries. Reuse and identity mismatches never scan other modules. A miss performs a second bounded read into a private
 stable staging file; that copy's digest is authoritative if the source changed
 between reads.
 
