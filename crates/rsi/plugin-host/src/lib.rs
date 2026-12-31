@@ -230,8 +230,7 @@ impl PluginHostConfig {
     }
 
     fn validate_and_collect_credentials(&self) -> Result<BTreeSet<CredentialRef>, String> {
-        rsi_tools_protocol::validate_identifier("plugin host id", &self.host_id)
-            .map_err(|e| e.to_string())?;
+        rsi_plugin_receipts::validate_host_id(&self.host_id).map_err(|e| e.to_string())?;
         if let Some(binding) = &self.runtime {
             rsi_packages::validate_identifier(&binding.package).map_err(|e| e.to_string())?;
             rsi_packages::validate_identifier(&binding.process_export)

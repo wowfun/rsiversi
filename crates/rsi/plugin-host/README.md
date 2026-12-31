@@ -175,6 +175,9 @@ child termination) does the host close its `ExtensionConnection` and drop its
 
 ## Cold Tool Receipts & DeepSeek Request Fields
 
+Configuration checks the [receipt host ID](../plugin-receipts/README.md)
+before using it in a storage path or HTTP route.
+
 Tool policy uses the admitted [invocation](../../rsi-tools/protocol/README.md)
 digest for local approval. The worker independently receives the digest of
 the canonical argument text alone, excluding the Tool name.

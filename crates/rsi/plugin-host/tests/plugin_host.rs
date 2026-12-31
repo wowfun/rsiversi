@@ -2614,6 +2614,14 @@ fn plugin_host_config_rejects_invalid_ingress_and_web_styles() {
         SubmitIngressTurnGrant,
     };
 
+    for host_id in [".", ".."] {
+        let config = PluginHostConfig {
+            host_id: host_id.into(),
+            ..Default::default()
+        };
+        assert!(config.validate().is_err());
+    }
+
     // Duplicate ingress_id rejected
     let dup = PluginHostConfig {
         admitted_public_routes: vec![

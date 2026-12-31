@@ -18,8 +18,12 @@ Neutral, standing cold tool-receipt storage and recovery crate (`rsi.plugin.rece
   `ColdToolReceiptSink` handles (`registration_sink` / `unregistered_sink`)
   instantiated exclusively by an active plugin host under
   `{state}/plugin-receipts/<host_id>/<sha256(session_id, effect_id)>.json`
-  using no-follow directory handles (`rsi_files_native_fs`) and atomic
-  write-sync-rename publication.
+  using [Native Files](../../rsi-files/native-fs/README.md) throughout. A host ID
+  must name one normal directory component. Creation follows no aliases and
+  syncs each newly created parent entry. Publication syncs the private file
+  before replacement and the host directory after replacement on Unix.
+  Staging names are process-wide. An occupied name belongs to another write or a prior process with a reused PID.
+  Publication selects another name without touching that file.
 
 ## On-Disk Contract
 
@@ -39,8 +43,10 @@ Neutral, standing cold tool-receipt storage and recovery crate (`rsi.plugin.rece
   and filename. A different host can have the same Session and effect
   coordinates. Its receipts remain untouched. On startup,
   `PluginReceiptsFactory::activate` sweeps crash-orphaned `.tmp-<pid>-*` staging
-  files from dead processes. `ColdReceiptReader::prune_settled` considers only
+  files from other PIDs under the exclusive Service owner lease.
+  `ColdReceiptReader::prune_settled` considers only
   receipt names of the form `<64 lowercase hex digits>.json` and leaves unrelated
   files alone. It removes confirmed-settled receipts oldest first, retaining the
   newest `retain_settled_per_host` per host by the modification time of the file
-  it read. It also sweeps stale staging files.
+  it read. With zero retention, it removes settled entries as they are found
+  without reading modification times. It also sweeps stale staging files.

@@ -10,7 +10,7 @@ use rsi_agent_kernel::{
 };
 use rsi_agent_session_protocol::{EffectId, SessionId, write_bounded_compact_json};
 use rsi_files_native_fs::{
-    Directory, DirectoryCreationError, EntryKind, create_directory_no_follow,
+    Directory, DirectoryEntry, EntryKind, create_absolute_directory_and_sync_no_follow,
     create_relative_private_file_no_follow, open_absolute_directory_no_follow,
     open_relative_directory_no_follow, open_relative_file_no_follow,
 };
@@ -80,56 +80,21 @@ fn is_receipt_file_name(name: &str) -> bool {
     })
 }
 
-fn ensure_child_dir(parent: &Directory, name: &str) -> std::io::Result<Directory> {
-    match open_relative_directory_no_follow(parent, Path::new(name)) {
-        Ok(dir) => Ok(dir),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            match create_directory_no_follow(parent, name.as_ref()) {
-                Ok(dir) => Ok(dir),
-                Err(DirectoryCreationError::NotCreated(e))
-                    if e.kind() == std::io::ErrorKind::AlreadyExists =>
-                {
-                    open_relative_directory_no_follow(parent, Path::new(name))
-                }
-                Err(DirectoryCreationError::NotCreated(e) | DirectoryCreationError::Created(e)) => {
-                    Err(e)
-                }
-            }
-        }
-        Err(err) => Err(err),
+/// Check the Tool identifier grammar and its use as a single host directory name.
+pub fn validate_host_id(id: &str) -> rsi_tools_protocol::Result<()> {
+    validate_identifier("plugin host id", id)?;
+    if Path::new(id).file_name() != Some(std::ffi::OsStr::new(id)) {
+        return Err(ToolError::InvalidInput(
+            "plugin host id must name one directory".into(),
+        ));
     }
+    Ok(())
 }
 
-fn open_or_create_receipts_root(state_root: &Path) -> std::io::Result<Directory> {
-    std::fs::create_dir_all(state_root)?;
-    let state_dir = open_absolute_directory_no_follow(state_root)?;
-    ensure_child_dir(&state_dir, "plugin-receipts")
-}
-
-#[cfg(unix)]
-fn rename_in_dir(dir: &Directory, from: &Path, to: &Path) -> std::io::Result<()> {
-    rustix::fs::renameat(dir, from, dir, to).map_err(std::io::Error::from)?;
-    dir.sync_all()
-}
-
-#[cfg(windows)]
-fn rename_in_dir(dir: &Directory, from: &Path, to: &Path) -> std::io::Result<()> {
-    dir.publish_child(from, to, EntryKind::File, true)
-}
-
-fn remove_receipt(state_root: &Path, host_id: &str, file_name: &str) {
-    let Ok(state_dir) = open_absolute_directory_no_follow(state_root) else {
-        return;
-    };
-    let Ok(receipts_dir) =
-        open_relative_directory_no_follow(&state_dir, Path::new("plugin-receipts"))
-    else {
-        return;
-    };
-    let Ok(host_dir) = open_relative_directory_no_follow(&receipts_dir, Path::new(host_id)) else {
-        return;
-    };
-    let _ = host_dir.remove_child(Path::new(file_name));
+fn remove_receipt(directory: &Path, file_name: &str) {
+    if let Ok(host_dir) = open_absolute_directory_no_follow(directory) {
+        let _ = host_dir.remove_child(Path::new(file_name));
+    }
 }
 
 fn read_bounded_receipt(
@@ -156,9 +121,8 @@ fn read_bounded_receipt(
 /// Host-scoped cold tool receipt writer under `{state}/plugin-receipts/<host_id>/`.
 #[derive(Debug)]
 pub struct ColdReceiptStore {
-    state_root: PathBuf,
+    directory: PathBuf,
     host_id: String,
-    staging_seq: AtomicU64,
 }
 
 impl ColdReceiptStore {
@@ -168,11 +132,10 @@ impl ColdReceiptStore {
         host_id: impl Into<String>,
     ) -> Result<Self, ToolError> {
         let host_id = host_id.into();
-        validate_identifier("plugin host id", &host_id)?;
+        validate_host_id(&host_id)?;
         Ok(Self {
-            state_root: state_root.into(),
+            directory: state_root.into().join("plugin-receipts").join(&host_id),
             host_id,
-            staging_seq: AtomicU64::new(1),
         })
     }
 
@@ -191,6 +154,7 @@ impl ColdReceiptStore {
         identity: &ToolResultIdentity,
         result: &ToolResult,
     ) -> Result<(), ToolError> {
+        static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
         result.validate()?;
         let envelope = StoredColdReceiptRef {
             version: 1,
@@ -204,39 +168,42 @@ impl ColdReceiptStore {
         let mut bytes = Vec::new();
         write_bounded_compact_json(&mut bytes, &envelope, MAXIMUM_COLD_RECEIPT_BYTES)
             .map_err(|_| ToolError::Capacity)?;
-        let receipts_dir = open_or_create_receipts_root(&self.state_root)
-            .map_err(|e| ToolError::Execution(format!("open plugin-receipts root: {e}")))?;
-        let host_dir = ensure_child_dir(&receipts_dir, &self.host_id)
+        let host_dir = create_absolute_directory_and_sync_no_follow(&self.directory)
             .map_err(|e| ToolError::Execution(format!("open host receipt dir: {e}")))?;
-        let seq = self.staging_seq.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let tmp_name = format!(".tmp-{pid}-{seq}.json");
-        let final_name = receipt_file_name(session_id, effect_id);
-        let tmp_path = Path::new(&tmp_name);
-        {
-            let mut file = create_relative_private_file_no_follow(&host_dir, tmp_path)
-                .map_err(|e| ToolError::Execution(format!("stage cold receipt: {e}")))?;
-            if let Err(err) = file.write_all(&bytes).and_then(|()| file.sync_all()) {
-                drop(file);
-                let _ = host_dir.remove_child(tmp_path);
-                return Err(ToolError::Execution(format!("write cold receipt: {err}")));
+        let (tmp_name, mut file) = loop {
+            let sequence = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+            let name = format!(".tmp-{pid}-{sequence}.json");
+            match create_relative_private_file_no_follow(&host_dir, Path::new(&name)) {
+                Ok(file) => break (name, file),
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(err) => return Err(ToolError::Execution(format!("stage cold receipt: {err}"))),
             }
-            // Close file handle before Windows NtSetInformationFile rename.
+        };
+        let tmp_path = Path::new(&tmp_name);
+        let write = file.write_all(&bytes).and_then(|()| file.sync_all());
+        drop(file);
+        if let Err(err) = write {
+            let _ = host_dir.remove_child(tmp_path);
+            return Err(ToolError::Execution(format!("write cold receipt: {err}")));
         }
-        if let Err(err) = rename_in_dir(&host_dir, tmp_path, Path::new(&final_name)) {
+        let final_name = receipt_file_name(session_id, effect_id);
+        if let Err(err) =
+            host_dir.publish_child(tmp_path, Path::new(&final_name), EntryKind::File, true)
+        {
             let _ = host_dir.remove_child(tmp_path);
             return Err(ToolError::Execution(format!("publish cold receipt: {err}")));
         }
+        #[cfg(unix)]
+        host_dir
+            .sync_all()
+            .map_err(|e| ToolError::Execution(format!("sync receipt directory: {e}")))?;
         Ok(())
     }
 
     /// Best-effort deletion of one settled receipt file under this host's receipt directory.
     pub fn remove_blocking(&self, session_id: &str, effect_id: &str) {
-        remove_receipt(
-            &self.state_root,
-            &self.host_id,
-            &receipt_file_name(session_id, effect_id),
-        );
+        remove_receipt(&self.directory, &receipt_file_name(session_id, effect_id));
     }
 
     /// Creates a sink that records cold receipts bound to an exact application `registration`.
@@ -311,7 +278,7 @@ fn is_stale_temp_receipt_file(name: &str, current_pid: u32) -> bool {
 /// even when all plugins are disabled or no runtime binary is installed.
 #[derive(Clone, Debug)]
 pub struct ColdReceiptReader {
-    state_root: PathBuf,
+    directory: PathBuf,
 }
 
 /// Summary returned by [`ColdReceiptReader::prune_settled`].
@@ -325,26 +292,55 @@ pub struct ReceiptPruneReport {
     pub kept_files: usize,
 }
 
+impl ReceiptPruneReport {
+    fn remove(&mut self, host: &Directory, name: &str) {
+        if host.remove_child(Path::new(name)).is_ok() {
+            self.removed_files += 1;
+        } else {
+            self.kept_files += 1;
+        }
+    }
+}
+
+fn host_directories(
+    root: &Directory,
+) -> rsi_agent_kernel::Result<impl Iterator<Item = rsi_agent_kernel::Result<(String, Directory)>>> {
+    let entries = root
+        .entries()
+        .map_err(|e| KernelError::Invariant(format!("enumerate plugin-receipts: {e}")))?;
+    let open = |entry: std::io::Result<DirectoryEntry>| {
+        let entry = entry.map_err(|e| KernelError::Invariant(e.to_string()))?;
+        if entry
+            .file_type()
+            .map_err(|e| KernelError::Invariant(e.to_string()))?
+            != EntryKind::Directory
+        {
+            return Ok(None);
+        }
+        let Ok(name) = entry.file_name().into_string() else {
+            return Ok(None);
+        };
+        if validate_host_id(&name).is_err() {
+            return Ok(None);
+        }
+        Ok(open_relative_directory_no_follow(root, Path::new(&name))
+            .ok()
+            .map(|dir| (name, dir)))
+    };
+    Ok(entries.filter_map(move |entry| open(entry).transpose()))
+}
+
 impl ColdReceiptReader {
     /// Creates a cold receipt reader rooted at `{state}`.
     #[must_use]
     pub fn new(state_root: impl Into<PathBuf>) -> Self {
         Self {
-            state_root: state_root.into(),
+            directory: state_root.into().join("plugin-receipts"),
         }
     }
 
     fn open_receipts_root(&self) -> Result<Option<Directory>, KernelError> {
-        let state_dir = match open_absolute_directory_no_follow(&self.state_root) {
-            Ok(dir) => dir,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(err) => {
-                return Err(KernelError::Invariant(format!(
-                    "open state directory for plugin-receipts: {err}"
-                )));
-            }
-        };
-        match open_relative_directory_no_follow(&state_dir, Path::new("plugin-receipts")) {
+        match open_absolute_directory_no_follow(&self.directory) {
             Ok(dir) => Ok(Some(dir)),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(err) => Err(KernelError::Invariant(format!(
@@ -360,30 +356,8 @@ impl ColdReceiptReader {
         };
         let current_pid = std::process::id();
         let mut removed = 0;
-        let host_entries = receipts_dir
-            .entries()
-            .map_err(|e| KernelError::Invariant(format!("enumerate plugin-receipts: {e}")))?;
-        for host_entry in host_entries {
-            let host_entry = host_entry.map_err(|e| KernelError::Invariant(e.to_string()))?;
-            if host_entry
-                .file_type()
-                .map_err(|e| KernelError::Invariant(e.to_string()))?
-                != EntryKind::Directory
-            {
-                continue;
-            }
-            let host_name = host_entry.file_name();
-            let Some(host_str) = host_name.to_str() else {
-                continue;
-            };
-            if validate_identifier("plugin host id", host_str).is_err() {
-                continue;
-            }
-            let Ok(host_dir) =
-                open_relative_directory_no_follow(&receipts_dir, Path::new(host_str))
-            else {
-                continue;
-            };
+        for host in host_directories(&receipts_dir)? {
+            let (_, host_dir) = host?;
             let Ok(file_entries) = host_dir.entries() else {
                 continue;
             };
@@ -422,30 +396,8 @@ impl ColdReceiptReader {
         };
         let current_pid = std::process::id();
         let mut report = ReceiptPruneReport::default();
-        let host_entries = receipts_dir
-            .entries()
-            .map_err(|e| KernelError::Invariant(format!("enumerate plugin-receipts: {e}")))?;
-        for host_entry in host_entries {
-            let host_entry = host_entry.map_err(|e| KernelError::Invariant(e.to_string()))?;
-            if host_entry
-                .file_type()
-                .map_err(|e| KernelError::Invariant(e.to_string()))?
-                != EntryKind::Directory
-            {
-                continue;
-            }
-            let host_name = host_entry.file_name();
-            let Some(host_str) = host_name.to_str() else {
-                continue;
-            };
-            if validate_identifier("plugin host id", host_str).is_err() {
-                continue;
-            }
-            let Ok(host_dir) =
-                open_relative_directory_no_follow(&receipts_dir, Path::new(host_str))
-            else {
-                continue;
-            };
+        for host in host_directories(&receipts_dir)? {
+            let (host_str, host_dir) = host?;
             let mut settled_files: Vec<(SystemTime, String)> = Vec::new();
             let file_entries = host_dir
                 .entries()
@@ -476,8 +428,13 @@ impl ColdReceiptReader {
                     Ok((stored, file))
                         if stored.version == 1
                             && stored.host_id == host_str
-                            && is_settled(host_str, &stored.session_id, &stored.effect_id) =>
+                            && is_settled(&host_str, &stored.session_id, &stored.effect_id) =>
                     {
+                        if retain_settled_per_host == 0 {
+                            drop(file);
+                            report.remove(&host_dir, name_str);
+                            continue;
+                        }
                         let mtime = file
                             .metadata()
                             .and_then(|m| m.modified())
@@ -490,16 +447,12 @@ impl ColdReceiptReader {
                 }
             }
             // Sort oldest first (mtime ascending, filename tie-break) so newest N are retained.
-            settled_files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            settled_files.sort_unstable();
             let to_remove = settled_files.len().saturating_sub(retain_settled_per_host);
+            report.kept_files += settled_files.len() - to_remove;
             for (_, name) in settled_files.iter().take(to_remove) {
-                if host_dir.remove_child(Path::new(name)).is_ok() {
-                    report.removed_files += 1;
-                } else {
-                    report.kept_files += 1;
-                }
+                report.remove(&host_dir, name);
             }
-            report.kept_files += settled_files.len().saturating_sub(to_remove);
         }
         Ok(report)
     }
@@ -517,30 +470,8 @@ impl PluginToolReceiptReader for ColdReceiptReader {
             return Ok(None);
         };
         let target_file = receipt_file_name(session_id.as_str(), effect_id.as_str());
-        let entries = receipts_dir
-            .entries()
-            .map_err(|e| KernelError::Invariant(format!("enumerate plugin-receipts: {e}")))?;
-        for entry in entries {
-            let entry = entry.map_err(|e| KernelError::Invariant(e.to_string()))?;
-            if entry
-                .file_type()
-                .map_err(|e| KernelError::Invariant(e.to_string()))?
-                != EntryKind::Directory
-            {
-                continue;
-            }
-            let host_name = entry.file_name();
-            let Some(host_str) = host_name.to_str() else {
-                continue;
-            };
-            if validate_identifier("plugin host id", host_str).is_err() {
-                continue;
-            }
-            let Ok(host_dir) =
-                open_relative_directory_no_follow(&receipts_dir, Path::new(host_str))
-            else {
-                continue;
-            };
+        for host in host_directories(&receipts_dir)? {
+            let (host_str, host_dir) = host?;
             let Ok(kind) = host_dir.child_kind(Path::new(&target_file)) else {
                 continue;
             };
@@ -560,7 +491,7 @@ impl PluginToolReceiptReader for ColdReceiptReader {
             return Ok(Some(PluginToolReceipt {
                 result: stored.result,
                 release: Box::new(move || {
-                    remove_receipt(&self.state_root, &stored.host_id, &target_file);
+                    remove_receipt(&self.directory.join(stored.host_id), &target_file);
                 }),
             }));
         }
@@ -860,5 +791,61 @@ mod tests {
                 .join(receipt_file_name(sess.as_str(), eff_new.as_str()))
                 .exists()
         );
+    }
+    #[test]
+    fn a_new_writer_skips_an_occupied_stage_without_touching_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let host = dir.path().join("plugin-receipts/default");
+        std::fs::create_dir_all(&host).unwrap();
+        let occupied = host.join(format!(".tmp-{}-1.json", std::process::id()));
+        std::fs::write(&occupied, b"still writing").unwrap();
+        let store = ColdReceiptStore::new(dir.path(), "default").unwrap();
+        let session = SessionId::new("session").unwrap();
+        let effect = EffectId::new("effect").unwrap();
+        let identity = sample_identity("call");
+        let result = sample_result("committed");
+        store
+            .write_blocking(session.as_str(), effect.as_str(), None, &identity, &result)
+            .unwrap();
+        let reader = ColdReceiptReader::new(dir.path());
+        assert_eq!(reader.sweep_stale_temp_files().unwrap(), 0);
+        assert_eq!(std::fs::read(occupied).unwrap(), b"still writing");
+        assert_eq!(
+            reader
+                .read_receipt(&session, &effect, &identity, None)
+                .unwrap()
+                .unwrap()
+                .result,
+            result
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_state_directory_never_creates_a_prefix_through_an_alias() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(&target, &alias).unwrap();
+        let store = ColdReceiptStore::new(alias.join("state"), "default").unwrap();
+        assert!(
+            store
+                .write_blocking(
+                    "session",
+                    "effect",
+                    None,
+                    &sample_identity("call"),
+                    &sample_result("result")
+                )
+                .is_err()
+        );
+        assert!(!target.join("state").exists());
+    }
+
+    #[test]
+    fn the_host_must_name_one_directory() {
+        for host in [".", ".."] {
+            assert!(ColdReceiptStore::new("state", host).is_err());
+        }
     }
 }

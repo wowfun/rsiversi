@@ -7603,7 +7603,6 @@ dependencies = [
  "rsi-files-native-fs",
  "rsi-meta",
  "rsi-tools-protocol",
- "rustix 1.1.4",
  "serde",
  "serde_json",
  "sha2",
