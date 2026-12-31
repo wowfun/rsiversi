@@ -4866,8 +4866,10 @@ above the workspace and folder in a touch overlay. The two lines share
 one details button beside Edit workspace. Align the workspace and main
 folder text with the task labels below. On touch screens keep both lines
 inside one control as tall as the adjacent Edit workspace button. Align
-the edit icon with the workspace name. The heading and activity buttons
-provide their own vertical spacing on touch screens. Keep the divider below
+the edit icon with the workspace name. Environment rows use the same
+28 px minimum as other folder rows. The heading and folder lines grow
+with the font, including a browser minimum text size. The heading and
+activity buttons provide their own vertical spacing on touch screens. Keep the divider below
 the Environment rows and omit extra space above and below the panel. The Session island groups the
 panel toggle with the Jobs shortcut while
 work runs. Its border glows for running activity and respects reduced motion.

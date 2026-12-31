@@ -14724,9 +14724,6 @@ button.rsi-history-notice { cursor: pointer; }
   background: transparent;
   color: var(--rsi-text-muted);
   font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 20px;
   text-align: start;
   cursor: pointer;
   transition: background-color var(--rsi-transition-fast) ease, color var(--rsi-transition-fast) ease;
@@ -14837,7 +14834,7 @@ button.rsi-history-notice { cursor: pointer; }
   display: grid;
   place-items: center;
   width: 28px;
-  height: 28px;
+  height: max(28px, 1lh + 6px);
   color: var(--rsi-text-tertiary);
 }
 .rsi-session-environment [data-action="edit-workspace"] svg { width: 16px; height: 16px; }
@@ -14847,7 +14844,7 @@ button.rsi-history-notice { cursor: pointer; }
   min-width: 0;
   margin: 0;
   padding: 0;
-  line-height: 20px;
+  line-height: calc(20 / 12);
   color: inherit;
   font-size: 12px;
   font-weight: 500;
@@ -14860,7 +14857,7 @@ button.rsi-history-notice { cursor: pointer; }
   min-height: 28px;
   padding: 3px 2px 3px 6px;
   font-size: 13px;
-  line-height: 20px;
+  line-height: calc(20 / 13);
   text-align: start;
 }
 .rsi-session-folders:empty, .rsi-session-paths:empty { display: none; }
@@ -14963,13 +14960,9 @@ button.rsi-history-notice { cursor: pointer; }
 }
 .rsi-session-details { padding: 6px 6px 4px; }
 @media (pointer: coarse) {
-  .rsi-session-environment .rsi-session-folder {
-    min-height: 22px;
-    padding-block: 1px;
-  }
   .rsi-session-environment > [data-action="edit-workspace"] {
-    align-content: start;
-    padding-block-start: 3px;
+    height: auto;
+    grid-template-rows: 1fr 1fr;
   }
 }
 .rsi-session-panel-section {

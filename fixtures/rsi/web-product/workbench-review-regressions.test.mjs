@@ -29465,22 +29465,34 @@ async function checkTeamBoard(context, origin, locale) {
     assert.match(await edit.getAttribute("aria-label"), /Repo A/);
     const rows = panel.locator(".rsi-shared-tasks li");
     await rows.first().waitFor();
-    const alignment = await panel.evaluate(el => {
-      const rect = selector => el.querySelector(selector).getBoundingClientRect();
-      const center = box => box.y + box.height / 2;
-      const name = rect('.rsi-session-environment .rsi-session-folder bdi');
-      const settings = '[data-action=edit-workspace]';
-      return {
-        gear: Math.abs(center(rect(settings + ' svg')) - center(name)),
-        labels: [name.left, rect('.rsi-session-folder-name').left, rect('.rsi-team-subject').left],
-        touch: matchMedia('(pointer:coarse)').matches,
-        heights: [rect('[data-action=session-details]').height, rect(settings).height],
-      };
+    const checkAlignment = async () => {
+      const alignment = await panel.evaluate(el => {
+        const rect = selector => el.querySelector(selector).getBoundingClientRect();
+        const center = box => box.y + box.height / 2;
+        const title = '.rsi-session-environment .rsi-session-folder > bdi';
+        const name = rect(title);
+        const settings = '[data-action=edit-workspace]';
+        const labels = el.querySelectorAll(title + ', .rsi-session-folder-name, .rsi-panel-head-title');
+        return {
+          gear: Math.abs(center(rect(settings + ' svg')) - center(name)),
+          labels: [name.left, rect('.rsi-session-folder-name').left, rect('.rsi-team-subject').left],
+          clipped: [...labels].filter(label => label.scrollHeight > label.clientHeight + 1).map(label => label.textContent),
+          touch: matchMedia('(pointer:coarse)').matches,
+          heights: [rect('[data-action=session-details]').height, rect(settings).height],
+        };
+      });
+      assert.deepEqual(alignment.clipped, [], 'Session panel labels need a full line of text');
+      assert(alignment.gear < 2, `Workspace settings icon is ${alignment.gear}px from the workspace name`);
+      assert(Math.max(...alignment.labels) - Math.min(...alignment.labels) < 1,
+        `Workspace, folder and task labels at ${alignment.labels}`);
+      if (alignment.touch) assert.equal(alignment.heights[0], alignment.heights[1]);
+    };
+    await checkAlignment();
+    const enlarged = await page.addStyleTag({content:
+      ".rsi-panel-head-toggle, .rsi-session-folder, .rsi-session-environment > button {font-size:26px !important}"
     });
-    assert(alignment.gear < 2, `Workspace settings icon is ${alignment.gear}px from the workspace name`);
-    assert(Math.max(...alignment.labels) - Math.min(...alignment.labels) < 1,
-      `Workspace, folder and task labels at ${alignment.labels}`);
-    if (alignment.touch) assert.equal(alignment.heights[0], alignment.heights[1]);
+    await checkAlignment();
+    await enlarged.evaluate(el => el.remove());
     await page.evaluate(() => {
       const checks = window.__E2E__.folderChecks = [];
       window.__E2E__.controller.checkWorkspaceFolders = (_id, folders) =>
