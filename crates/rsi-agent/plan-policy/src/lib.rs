@@ -267,9 +267,8 @@ impl PluginFactory for PlanPolicyFactory {
     }
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config: Config = plan.take_state()?;
-        let definition = DomainDefinition::new(
+        let definition = DomainDefinition::<bool>::from_default(
             DomainIdentity::new(PLAN_POLICY_DOMAIN, PLAN_CODEC_VERSION).expect("static domain"),
-            &false,
             rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;
@@ -277,9 +276,8 @@ impl PluginFactory for PlanPolicyFactory {
         let (state, domain_lease) = definition
             .register(plan.local::<DomainRegistrarContract>()?.as_ref(), &context)
             .map_err(|error| MetaError::Activation(error.to_string()))?;
-        let (review, review_lease) = DomainDefinition::new(
+        let (review, review_lease) = DomainDefinition::from_default(
             DomainIdentity::new(REVIEW_DOMAIN, REVIEW_CODEC_VERSION).expect("static domain"),
-            &ReviewState::default(),
             rsi_agent_composition_protocol::DomainValidation::WithReferences(ReviewState::validate),
         )
         .map_err(|e| MetaError::Activation(e.to_string()))?

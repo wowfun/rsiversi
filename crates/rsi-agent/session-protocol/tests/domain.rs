@@ -578,6 +578,7 @@ fn domain_lengths_follow_the_retained_value_after_duplicate_and_escape_decoding(
     let parsed: DomainStateValue =
         serde_json::from_str(r#"{ "key": "superseded", "key": "\u6811" }"#).unwrap();
     assert_eq!(typed, parsed);
+    assert_eq!(DomainStateValue::from_bounded(&Repeated).unwrap(), parsed);
     assert_eq!(typed.value(), &serde_json::json!({"key": "树"}));
     assert_eq!(
         typed.encoded_len(),
@@ -591,8 +592,10 @@ fn complete_domain_value_limits_apply_to_constructors_encoding_and_decode() {
     let fitting = "x".repeat(MAXIMUM_DOMAIN_STATE_BYTES - 2);
     let state = DomainStateValue::encode(&fitting).unwrap();
     assert_eq!(state.encoded_len(), MAXIMUM_DOMAIN_STATE_BYTES);
+    assert_eq!(DomainStateValue::from_bounded(&fitting).unwrap(), state);
     let oversized = format!("{fitting}x");
     assert!(DomainStateValue::encode(&oversized).is_err());
+    assert!(DomainStateValue::from_bounded(&oversized).is_err());
     assert!(DomainStateValue::new(oversized.clone().into()).is_err());
     assert!(
         serde_json::from_str::<DomainStateValue>(&serde_json::to_string(&oversized).unwrap())
@@ -602,6 +605,7 @@ fn complete_domain_value_limits_apply_to_constructors_encoding_and_decode() {
     for _ in 0..66 {
         nested = serde_json::json!([nested]);
     }
+    assert!(DomainStateValue::from_bounded(&nested).is_err());
     assert!(DomainStateValue::new(nested).is_err());
     assert!(DomainStateValue::new(serde_json::json!(vec![0; 65_537])).is_err());
 }

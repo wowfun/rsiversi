@@ -286,14 +286,12 @@ impl Head {
 
     /// Seal a domain snapshot without copying any predecessor CAS data.
     pub fn snapshot(&self) -> Result<DomainSnapshot> {
-        let state = DomainStateValue::new(
-            serde_json::to_value(self).map_err(|e| SessionError::Encoding(e.to_string()))?,
-        )?;
+        let references = self.references()?;
+        let state = DomainStateValue::from_bounded(self)?;
         if state.encoded_len() > MAX_CHECKPOINT {
             return Err(SessionError::Invalid(EXHAUSTED.into()));
         }
-        Ok(DomainSnapshot::new(DomainIdentity::AUTO_REVIEW, state)
-            .with_references(self.references()?))
+        Ok(DomainSnapshot::new(DomainIdentity::AUTO_REVIEW, state).with_references(references))
     }
 
     /// Validate a persisted checkpoint at the owning boundary.

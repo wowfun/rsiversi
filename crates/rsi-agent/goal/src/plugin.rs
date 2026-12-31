@@ -227,9 +227,8 @@ impl PluginFactory for GoalFactory {
     #[allow(clippy::too_many_lines)] // Registration leases share one rollback scope.
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config: Config = plan.take_state()?;
-        let definition = DomainDefinition::new(
+        let definition = DomainDefinition::from_default(
             DomainIdentity::new(GOAL_DOMAIN, crate::GOAL_CODEC_VERSION).map_err(activation)?,
-            &GoalState::default(),
             rsi_agent_composition_protocol::DomainValidation::NoReferences(GoalState::validate),
         )
         .map_err(activation)?;

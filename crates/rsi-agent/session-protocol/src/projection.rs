@@ -64,10 +64,7 @@ impl ProjectionValue {
     /// This allocates JSON directly and checks structure and canonical byte limits.
     /// Use [`Self::encode`] if output size is unknown before serialization.
     pub fn from_bounded<T: Serialize + ?Sized>(view: &T) -> Result<Self> {
-        rsi_counters::observe!(Serialization);
-        let value = serde_json::to_value(view)
-            .map_err(|error| SessionError::Encoding(error.to_string()))?;
-        Self::new(value)
+        Self::try_from(DomainStateValue::from_bounded(view)?)
     }
 
     /// Encodes linked typed output through a bounded writer before JSON allocation.

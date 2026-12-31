@@ -40,13 +40,8 @@ impl WorkspaceReviewRef {
         let mut refs = ReferenceCollector::default();
         self.check_references(Some(&mut refs))
             .map_err(SessionError::Invalid)?;
-        let state = serde_json::to_value(self)
-            .map_err(|error| SessionError::Encoding(error.to_string()))?;
-        Ok(DomainSnapshot::new(
-            DomainIdentity::WORKSPACE_REVIEW,
-            DomainStateValue::new(state)?,
-        )
-        .with_references(refs))
+        let state = DomainStateValue::from_bounded(self)?;
+        Ok(DomainSnapshot::new(DomainIdentity::WORKSPACE_REVIEW, state).with_references(refs))
     }
 }
 

@@ -56,9 +56,8 @@ type Result<T> = std::result::Result<T, DomainError>;
 /// # Errors
 /// Returns an error if the initial state fails domain validation.
 pub fn plugin_records_domain() -> Result<DomainDefinition<PluginRecords>> {
-    DomainDefinition::new(
+    DomainDefinition::from_default(
         DomainIdentity::PLUGIN_RECORDS,
-        &PluginRecords::default(),
         DomainValidation::WithReferences(PluginRecords::check_references),
     )
 }
@@ -70,10 +69,9 @@ pub fn plugin_records_domain() -> Result<DomainDefinition<PluginRecords>> {
 #[allow(clippy::missing_panics_doc)]
 pub fn session_permission_domain()
 -> Result<DomainDefinition<Option<rsi_agent_session_protocol::PermissionState>>> {
-    DomainDefinition::new(
+    DomainDefinition::<Option<rsi_agent_session_protocol::PermissionState>>::from_default(
         DomainIdentity::new(SessionPermission::DOMAIN, SessionPermission::VERSION)
             .expect("static permission identity"),
-        &None::<rsi_agent_session_protocol::PermissionState>,
         DomainValidation::NoReferences(|state| {
             state.as_ref().map_or(Ok(()), |value| {
                 value.validate().map_err(|error| error.to_string())
@@ -233,6 +231,20 @@ impl<T: Serialize + DeserializeOwned + Send + Sync + 'static> DomainDefinition<T
         validation: DomainValidation<T>,
     ) -> Result<Self> {
         let state = encode(&identity, initial)?;
+        Self::from_state(identity, state, validation).map(|(definition, _)| definition)
+    }
+
+    /// Freezes a small, fixed default with a wire-equivalent JSON representation.
+    /// Use [`Self::new`] for dynamically sized initial values.
+    ///
+    /// # Errors
+    /// Rejects encoding, structural or semantic failures as `InvalidState`.
+    pub fn from_default(identity: DomainIdentity, validation: DomainValidation<T>) -> Result<Self>
+    where
+        T: Default,
+    {
+        let state = DomainStateValue::from_bounded(&T::default())
+            .map_err(|_| invalid(&identity, "default state encoding failed"))?;
         Self::from_state(identity, state, validation).map(|(definition, _)| definition)
     }
 

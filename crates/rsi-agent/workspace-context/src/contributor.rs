@@ -275,9 +275,8 @@ impl PluginFactory for WorkspaceContributorFactory {
             .requiring_local::<ContributionRegistrarContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let definition = DomainDefinition::new(
+        let definition = DomainDefinition::from_default(
             DomainIdentity::new(DOMAIN_ID, CODEC_VERSION).expect("static domain"),
-            &State::default(),
             rsi_agent_composition_protocol::DomainValidation::WithReferences(validate_state),
         )
         .map_err(|error| MetaError::Activation(error.to_string()))?;

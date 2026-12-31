@@ -776,10 +776,9 @@ impl PluginFactory for ScheduleFactory {
             .requiring_local::<ScheduleControllerContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let definition = DomainDefinition::new(
+        let definition = DomainDefinition::from_default(
             DomainIdentity::new(SCHEDULE_DOMAIN, crate::SCHEDULE_CODEC_VERSION)
                 .map_err(activation)?,
-            &ScheduleState::default(),
             rsi_agent_composition_protocol::DomainValidation::NoReferences(ScheduleState::validate),
         )
         .map_err(activation)?

@@ -363,6 +363,11 @@ prevent carrying a previous operator's Session grants to other Sessions.
 `DomainDefinition<T>` owns one exact domain identity/version, a validated initial
 state, and the pure bounded validator for `T`. Encoding passes through the
 Session protocol's bounded complete-state value before a proposal can exist.
+`DomainDefinition::from_default` builds the JSON value directly for a small
+fixed default such as an empty list or an absent selection. The producer
+owns the size bound and uses a default with the same representation as its
+wire JSON. Dynamic initial values and proposals use the bounded writer.
+Both paths validate the resulting state with the owning codec.
 Given a state already encoded for the selected Domain, `DomainDefinition::from_state`
 retains that exact value as its initial state. One typed decode runs the
 owner's validator, derives the reference set and returns the validated

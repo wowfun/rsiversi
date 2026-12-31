@@ -6,9 +6,35 @@ use rsi_agent_session_protocol::{DomainIdentity, DomainSnapshot, DomainStateValu
 use rsi_tools_protocol::ToolOutputDeclaration;
 
 #[test]
-fn only_new_or_changed_inputs_need_hashes() {
+fn domain_startup_work() {
+    fixed_defaults();
     seed_identity();
     restored_output_catalog();
+}
+
+fn fixed_defaults() {
+    use rsi_agent_composition_protocol::{plugin_records_domain, session_permission_domain};
+    use rsi_counters::Category::Serialization;
+
+    rsi_counters::snapshot(true);
+    let plugin = plugin_records_domain().unwrap();
+    let permission = session_permission_domain().unwrap();
+    let work = rsi_counters::snapshot(true);
+    assert_eq!(
+        work[Serialization as usize], 2,
+        "one conversion per fixed default"
+    );
+    let catalog = DomainCatalog::new([plugin.registration(), permission.registration()]).unwrap();
+    for snapshot in catalog.baseline() {
+        let expected = if snapshot.identity() == &DomainIdentity::PLUGIN_RECORDS {
+            DomainStateValue::encode(&rsi_agent_session_protocol::PluginRecords::default()).unwrap()
+        } else {
+            DomainStateValue::encode(&None::<rsi_agent_session_protocol::PermissionState>).unwrap()
+        };
+        assert!(
+            snapshot.same_encoding(&DomainSnapshot::new(snapshot.identity().clone(), expected))
+        );
+    }
 }
 
 fn seed_identity() {

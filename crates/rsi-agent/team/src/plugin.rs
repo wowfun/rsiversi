@@ -27,9 +27,8 @@ use tokio_util::sync::CancellationToken;
 pub struct TeamFactory;
 
 pub(super) static DEFINITION: LazyLock<DomainDefinition<Board>> = LazyLock::new(|| {
-    DomainDefinition::new(
+    DomainDefinition::from_default(
         DomainIdentity::new(DOMAIN, CODEC_VERSION).expect("static Team identity"),
-        &Board::default(),
         DomainValidation::WithReferences(Board::validate),
     )
     .expect("valid empty board")

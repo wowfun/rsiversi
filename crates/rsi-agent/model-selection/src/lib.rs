@@ -132,9 +132,8 @@ impl PluginFactory for ModelSelectionFactory {
             .requiring_local::<LanguageCallContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let definition = DomainDefinition::new(
+        let definition = DomainDefinition::<Option<ModelSelection>>::from_default(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).expect("static domain"),
-            &None::<ModelSelection>,
             rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .map_err(|e| MetaError::Activation(e.to_string()))?

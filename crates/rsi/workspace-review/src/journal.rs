@@ -32,9 +32,8 @@ fn validate_summary(summary: &Summary) -> Result<()> {
 }
 
 pub(super) fn definition() -> DomainDefinition<Option<Review>> {
-    DomainDefinition::new(
+    DomainDefinition::from_default(
         DomainIdentity::WORKSPACE_REVIEW,
-        &None,
         DomainValidation::WithReferences(|reference: &Option<Review>, output| {
             if let Some(reference) = reference {
                 validate_summary(&reference.summary).map_err(|e| e.to_string())?;

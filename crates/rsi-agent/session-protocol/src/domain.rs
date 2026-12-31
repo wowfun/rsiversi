@@ -138,6 +138,15 @@ impl DomainStateValue {
         crate::checked_json_len(value, "domain state", MAXIMUM_DOMAIN_STATE_BYTES)
     }
 
+    /// Builds JSON directly when the linked producer has already bounded
+    /// every field and collection. Use [`Self::encode`] for dynamic output.
+    pub fn from_bounded<T: Serialize + ?Sized>(value: &T) -> Result<Self> {
+        rsi_counters::observe!(Serialization);
+        let value = serde_json::to_value(value)
+            .map_err(|error| SessionError::Encoding(error.to_string()))?;
+        Self::new(value)
+    }
+
     /// Serializes typed linked state with a bounded output writer before allocating JSON.
     pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Self> {
         let mut bytes = Vec::new();

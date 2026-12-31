@@ -74,9 +74,8 @@ impl ContextContributor for Seed {
 
 pub(super) fn register(plan: &ActivationPlan) -> rsi_meta::Result<()> {
     let context = plan.context().registration_context()?;
-    let (state, domain_lease) = DomainDefinition::new(
+    let (state, domain_lease) = DomainDefinition::<String>::from_default(
         DomainIdentity::new(DOMAIN, CODEC_VERSION).expect("static domain"),
-        &String::new(),
         DomainValidation::NoReferences(|text| {
             if text.len() <= 64 * 1024 {
                 Ok(())

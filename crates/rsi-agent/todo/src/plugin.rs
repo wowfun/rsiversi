@@ -143,9 +143,8 @@ impl PluginFactory for TodoFactory {
             .requiring_local::<ToolRegistrarContract>())
     }
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
-        let definition = DomainDefinition::new(
+        let definition = DomainDefinition::<TodoList>::from_default(
             DomainIdentity::new(DOMAIN, CODEC_VERSION).map_err(activation)?,
-            &TodoList::default(),
             rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
         )
         .map_err(activation)?
