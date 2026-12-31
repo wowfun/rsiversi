@@ -754,7 +754,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "pluginSettings.titles.hint": "Generating a title can send the first message to the selected model and may incur charges.",
     "pluginSettings.generate_titles": "Generate titles for new sessions",
     "pluginSettings.timeout_ms": "Default foreground wait (ms)",
-    "pluginSettings.timeout_ms.hint": "Direct commands go to the background. Those in run_code stop.",
+    "pluginSettings.timeout_ms.hint": "Longer commands continue in the background.",
     "pluginSettings.output_bytes": "Output cap per stream (bytes)",
     "pluginSettings.output_bytes.hint": "Keeps the most recent bytes. Full output may be saved to a file.",
     "pluginSettings.loop": "Agent loop",

@@ -464,8 +464,8 @@ async function exercise(locale, owner) {
   await checkArtwork('terminal');
   const shell = await read('rsi.shell');
   assert.match(await fieldHint('output_bytes'), zh ? /末尾.*完整输出.*可能.*文件/ : /most recent bytes.*full output may.*file/i);
-  assert.match(await fieldHint('timeout_ms'), zh ? /超时后.*直接执行的命令.*后台.*run_code.*命令.*停止/ :
-    /direct commands.*background.*in run_code stop/i);
+  assert.equal(await fieldHint('timeout_ms'), zh ? '等待结束后，命令转入后台。' :
+    'Longer commands continue in the background.');
   assert.match(await input('timeout_ms').evaluate(el => el.labels[0].textContent),
     zh ? /默认前台等待时间（毫秒）/ : /Default foreground wait \(ms\)/);
   await input('timeout_ms').fill('4111');

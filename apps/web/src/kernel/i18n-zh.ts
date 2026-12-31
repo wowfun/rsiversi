@@ -749,7 +749,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "pluginSettings.titles.hint": "生成标题可能会将首条消息发送给所选模型，并产生费用。",
     "pluginSettings.generate_titles": "为新会话生成标题",
     "pluginSettings.timeout_ms": "默认前台等待时间（毫秒）",
-    "pluginSettings.timeout_ms.hint": "超时后，直接执行的命令转入后台，run_code 中的命令停止。",
+    "pluginSettings.timeout_ms.hint": "等待结束后，命令转入后台。",
     "pluginSettings.output_bytes": "单流输出上限（字节）",
     "pluginSettings.output_bytes.hint": "结果保留末尾内容，完整输出可能另存为文件。",
     "pluginSettings.loop": "Agent 循环",
