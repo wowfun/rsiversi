@@ -110,7 +110,7 @@ impl LocalSessionService {
         };
         tokio::select! {
             biased;
-            () = self.projection_stopped.cancelled() => Err(SessionError::ShuttingDown),
+            () = self.services.projection_stopped.cancelled() => Err(SessionError::ShuttingDown),
             result = tokio::time::timeout(std::time::Duration::from_secs(30), collect) =>
                 result.map_err(|_| SessionError::Invalid("activity read deadline elapsed".into()))?,
         }
@@ -149,7 +149,8 @@ impl LocalSessionService {
         let mut rows = if missing.is_empty() {
             Vec::new()
         } else {
-            self.store
+            self.services
+                .store
                 .session_access(&missing)
                 .await
                 .map_err(super::map_store_error)?
@@ -174,7 +175,7 @@ impl LocalSessionService {
             .chunks(MAXIMUM_ACTIVITY_SELECTION)
             .zip(visible.chunks(MAXIMUM_ACTIVITY_SELECTION))
         {
-            match self.store.session_activity_cuts(batch).await {
+            match self.services.store.session_activity_cuts(batch).await {
                 Ok(rows) => {
                     for ((index, _), row) in slots.iter().zip(rows) {
                         cuts[*index] = match row {
@@ -196,6 +197,7 @@ impl LocalSessionService {
         if !visible.is_empty()
             && let Some(revision) = revision
             && self
+                .services
                 .projection_service
                 .activity_revision()
                 .is_some_and(|now| now.number == revision)
@@ -275,6 +277,7 @@ impl LocalSessionService {
         let mut leases = Vec::new();
         if !sessions.is_empty() {
             let rows = self
+                .services
                 .store
                 .session_access(sessions)
                 .await
@@ -296,8 +299,8 @@ impl LocalSessionService {
             return Ok(());
         }
         let visible: Vec<_> = entries.iter().map(|row| row.session.as_str()).collect();
-        let approvals = self.approvals.pending_identities(&visible).await?;
-        let questions = match &self.questions {
+        let approvals = self.services.approvals.pending_identities(&visible).await?;
+        let questions = match &self.services.questions {
             Some(owner) => owner
                 .pending_identities(&visible)
                 .await
@@ -334,10 +337,11 @@ impl LocalSessionService {
 
     async fn activity_snapshot(&self) -> Result<SessionActivityPage> {
         let residents = self
+            .services
             .projection_service
             .resident_activity()
             .map_err(map_turn_error)?;
-        let revision = self.projection_service.activity_revision();
+        let revision = self.services.projection_service.activity_revision();
         let (mut selected, snapshot) = {
             let mut cache = self.activity.cached.lock().expect("Session activity cache");
             let snapshot = revision.map(|now| {

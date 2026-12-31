@@ -38,6 +38,7 @@ impl LocalSessionService {
         let mut notify = command == SCHEDULE_DELETE
             && (attached
                 || self
+                    .services
                     .projection_service
                     .resident_composition(session)
                     .is_ok_and(|state| {
@@ -48,6 +49,7 @@ impl LocalSessionService {
                     }));
         loop {
             let Some((control_seq, row)) = self
+                .services
                 .turns
                 .domain_state(session, SCHEDULE_DOMAIN)
                 .await
@@ -92,14 +94,16 @@ impl LocalSessionService {
     }
 
     pub(super) fn navigation(&self) -> Option<std::sync::Arc<rsi_navigation::Navigation>> {
-        self.plugin_context
+        self.services
+            .plugin_context
             .as_ref()?
             .lookup_local::<rsi_navigation::NavigationContract>()
     }
     fn schedule_controller(
         &self,
     ) -> Option<std::sync::Arc<dyn rsi_agent_schedule::ScheduleController>> {
-        self.plugin_context
+        self.services
+            .plugin_context
             .as_ref()?
             .lookup_local::<rsi_agent_schedule::ScheduleControllerContract>()
     }
@@ -131,6 +135,7 @@ impl LocalSessionService {
         cut: Option<u64>,
     ) -> Result<ScheduleState> {
         let page = self
+            .services
             .store
             .read_domain_states(session, cut, Some(SCHEDULE_DOMAIN))
             .await
@@ -168,6 +173,7 @@ impl LocalSessionService {
         for group in groups {
             let handle = self.attach_local(&group.session_id).await?;
             let cut = self
+                .services
                 .store
                 .read_watermarks(&group.session_id)
                 .await
@@ -226,12 +232,13 @@ impl LocalSessionService {
     pub(super) fn observe_catalog(&self) -> Result<ScheduleCatalogStream> {
         self.check_origin()?;
         let mut schedule_edits = self
+            .services
             .projection_service
             .watch_edited_domain(rsi_agent_schedule::SCHEDULE_DOMAIN)
             .map_err(map_turn_error)?;
         let mut visibility = self.visibility_changes();
         let revoked = self.origin.revoked_token().cloned();
-        let stopped = self.projection_stopped.clone();
+        let stopped = self.services.projection_stopped.clone();
         let cancelled = async move {
             match revoked {
                 Some(device) => tokio::select! {
@@ -241,7 +248,7 @@ impl LocalSessionService {
                 None => stopped.cancelled().await,
             }
         };
-        let mut owners = self.plugin_context.as_ref().map(|ctx| {
+        let mut owners = self.services.plugin_context.as_ref().map(|ctx| {
             (
                 ctx.subscribe_local::<rsi_agent_schedule::ScheduleControllerContract>(),
                 ctx.subscribe_local::<rsi_navigation::NavigationContract>(),

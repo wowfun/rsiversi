@@ -241,8 +241,12 @@ all live streams.
 and narrow `SessionTurnIngressContract`
 from one service generation, injecting its exact
 Kernel, Store, composition, Workspace, Settings and live capabilities through
-Meta, including the shared `ContextBudgetContract`. All clients of that generation receive the same service. The standard
-Host's approval broker is also an ordinary plugin; the launcher neither
+Meta, including the shared `ContextBudgetContract`. Scoped services and handles
+share one immutable set of generation dependencies. A builder that reconfigures a
+clone keeps its changes local. Caller identity, lifecycle admission, protection
+leases and draft ownership remain separate. The registry that holds drafts stays
+outside those dependencies so a handle cannot keep its own registry alive.
+The standard Host's approval broker is also an ordinary plugin; the launcher neither
 constructs Session adapters nor registers a second broker per client.
 
 Trusted ingress binds a service view to the actual authenticated caller for all

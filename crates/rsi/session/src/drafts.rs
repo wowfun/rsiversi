@@ -124,6 +124,7 @@ impl Entry {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         lease.owners == 0
             && !handle
+                .services
                 .references
                 .as_ref()
                 .is_some_and(|refs| refs.has_pending(handle.session_id()))

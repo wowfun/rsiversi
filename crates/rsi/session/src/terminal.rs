@@ -226,6 +226,7 @@ impl LocalSessionHandle {
             return Err(PtyError::OutcomeUnknown.into());
         };
         let scope = self
+            .services
             .terminals
             .as_ref()
             .ok_or_else(|| unavailable("terminal provider is absent"))?
@@ -245,11 +246,13 @@ impl LocalSessionHandle {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
         let terminals = self
+            .services
             .terminals
             .as_ref()
             .ok_or_else(|| unavailable("terminal provider is absent"))?;
         let header = self.header_snapshot().await?;
         let selected = self
+            .services
             .turns
             .working_directory(&header, None)
             .await
@@ -276,6 +279,7 @@ impl LocalSessionHandle {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
         let terminals = self
+            .services
             .terminals
             .as_ref()
             .ok_or_else(|| unavailable("terminal provider is absent"))?;
@@ -290,10 +294,11 @@ impl LocalSessionHandle {
     pub(super) async fn terminal_request(&self, request: Request) -> Result<Reply> {
         let admission = self.admit_mutation()?;
         request.validate()?;
-        if self.projection_stopped.is_cancelled() {
+        if self.services.projection_stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
         let terminals = self
+            .services
             .terminals
             .as_ref()
             .ok_or_else(|| unavailable("terminal provider is absent"))?;
@@ -496,6 +501,7 @@ impl LocalSessionHandle {
             }
         }
         let persisted = self
+            .services
             .store
             .header(&self.session_id)
             .await

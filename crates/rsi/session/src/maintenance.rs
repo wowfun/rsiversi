@@ -29,16 +29,16 @@ pub(super) struct PendingAdmission {
 }
 impl LocalSessionService {
     fn release_retired_sessions(&self, sessions: &[rsi_agent_session_protocol::SessionId]) {
-        if let Some(cleanup) = self.plugin_context.as_ref().and_then(|ctx| {
+        if let Some(cleanup) = self.services.plugin_context.as_ref().and_then(|ctx| {
             ctx.lookup_local::<rsi_session_protocol::SessionRetirementCleanupContract>()
         }) {
             cleanup.release_sessions(sessions);
         }
         for id in sessions {
-            self.metrics.remove(id);
-            self.evidence.remove(id);
+            self.services.metrics.remove(id);
+            self.services.evidence.remove(id);
             self.activity.remove(id);
-            if let Some(references) = &self.references {
+            if let Some(references) = &self.services.references {
                 references.release_session(id);
             }
         }
@@ -141,7 +141,8 @@ impl LocalSessionService {
         self.maintenance_store()
     }
     fn maintenance_store(&self) -> Result<&dyn StoreMaintenance> {
-        self.store
+        self.services
+            .store
             .maintenance()
             .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
     }
@@ -179,6 +180,7 @@ impl LocalSessionService {
             .map(|target| target.session_id.clone())
             .collect();
         let rows = self
+            .services
             .store
             .session_access(&ids)
             .await
@@ -202,13 +204,14 @@ impl LocalSessionService {
         redact_sources(
             preview,
             |ids| {
-                let store = self.store.clone();
+                let store = self.services.store.clone();
                 async move { store.session_access(&ids).await }
             },
             |row| {
                 let token = match row.protection.as_ref() {
                     None => tokio_util::sync::CancellationToken::new(),
                     Some(scope) => self
+                        .services
                         .protection
                         .as_ref()
                         .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?
@@ -245,6 +248,7 @@ impl LocalSessionService {
             .collect();
         for id in &ids {
             if self
+                .services
                 .terminals
                 .as_ref()
                 .map(|terminals| terminals.busy(id))
@@ -277,7 +281,7 @@ impl LocalSessionService {
     > {
         // The successful path reserves the whole selection in one Kernel census.
         // Only a refused batch needs per-Session probes for precise diagnostics.
-        match self.turns.prepare_retirement(ids) {
+        match self.services.turns.prepare_retirement(ids) {
             Ok(reservation) => return Ok(Ok(vec![reservation])),
             Err(
                 rsi_agent_turn_protocol::TurnError::Capacity
@@ -288,7 +292,11 @@ impl LocalSessionService {
         let mut reservations = Vec::with_capacity(ids.len());
         let mut blockers = Vec::new();
         for id in ids {
-            match self.turns.prepare_retirement(std::slice::from_ref(id)) {
+            match self
+                .services
+                .turns
+                .prepare_retirement(std::slice::from_ref(id))
+            {
                 Ok(reservation) => reservations.push(reservation),
                 Err(rsi_agent_turn_protocol::TurnError::Capacity) => {
                     blockers.push(PurgeBlocker::Busy {
@@ -375,7 +383,7 @@ impl LocalSessionService {
         let operation_id = request.operation_id.clone();
         // Actual work owns all guards even when the response waiter disappears.
         let (send, receive) = tokio::sync::oneshot::channel();
-        self.execution.spawn_detached(async move {
+        self.services.execution.spawn_detached(async move {
             let result = service.run_purge(request).await;
             service.active_purge.lock().expect("active purge").take();
             drop(permit);
@@ -441,6 +449,7 @@ impl LocalSessionService {
         for (id, gate) in ids.iter().zip(&gates) {
             if gate.has_hard_owners()
                 || self
+                    .services
                     .terminals
                     .as_ref()
                     .map(|terminals| terminals.busy(id))

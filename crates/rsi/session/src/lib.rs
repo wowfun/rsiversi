@@ -65,24 +65,10 @@ type SpillLookup = dyn Fn() -> Option<Arc<dyn rsi_spill::SpillStore>> + Send + S
 
 type FileLookup = Arc<dyn Fn() -> Option<Arc<dyn rsi_media_protocol::FileRead>> + Send + Sync>;
 
-/// Process-local adapter over the Agent Kernel and mechanical Store.
 #[derive(Clone)]
-pub struct LocalSessionService {
-    lifecycles: Arc<lifecycle::Lifecycles>,
-    maintenance: Arc<tokio::sync::Semaphore>,
-    active_purge: Arc<rsi_counters::Mutex<Option<maintenance::ActivePurge>>>,
-    pending_purge: Arc<tokio::sync::Mutex<Option<maintenance::PendingAdmission>>>,
-    purge_cleanup: Option<Arc<PurgeCleanupLookup>>,
-    spill: Option<Arc<SpillLookup>>,
-    origin: rsi_api_protocol::CallOrigin,
-    recent_cursors: Arc<rsi_counters::Mutex<access::RecentCursors>>,
+struct SessionServices {
     protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
-    frozen: Option<(
-        SessionHeader,
-        rsi_agent_composition_protocol::AgentCompositionPin,
-    )>,
     resolver: Option<Arc<dyn rsi_execution::ExecutionResolver>>,
-    activity: Arc<activity::Managed>,
     terminals: Option<Arc<terminal::Terminals>>,
     resources: Option<Arc<dyn rsi_agent_turn_protocol::SessionResources>>,
     references: Option<Arc<rsi_agent_references::References>>,
@@ -107,9 +93,7 @@ pub struct LocalSessionService {
     draft_commands: Arc<commands::DraftCommands>,
     store: Arc<dyn SessionStore>,
     context_budget: rsi_agent_context::ContextBudget,
-    composition: Arc<dyn AgentComposition>,
     workspace: Arc<dyn WorkspaceRegistry>,
-    settings: Arc<dyn AgentSettingsSource>,
     language: Arc<dyn LanguageCall>,
     image: Arc<dyn ImageCall>,
     media: Arc<dyn Media>,
@@ -117,6 +101,27 @@ pub struct LocalSessionService {
     approvals: Arc<dyn SessionApprovalControl>,
     questions: Option<Arc<dyn rsi_user_questions_protocol::UserQuestions>>,
     interaction_retention: InteractionRetention,
+}
+
+/// Process-local adapter over the Agent Kernel and mechanical Store.
+#[derive(Clone)]
+pub struct LocalSessionService {
+    services: Arc<SessionServices>,
+    lifecycles: Arc<lifecycle::Lifecycles>,
+    maintenance: Arc<tokio::sync::Semaphore>,
+    active_purge: Arc<rsi_counters::Mutex<Option<maintenance::ActivePurge>>>,
+    pending_purge: Arc<tokio::sync::Mutex<Option<maintenance::PendingAdmission>>>,
+    purge_cleanup: Option<Arc<PurgeCleanupLookup>>,
+    spill: Option<Arc<SpillLookup>>,
+    origin: rsi_api_protocol::CallOrigin,
+    recent_cursors: Arc<rsi_counters::Mutex<access::RecentCursors>>,
+    frozen: Option<(
+        SessionHeader,
+        rsi_agent_composition_protocol::AgentCompositionPin,
+    )>,
+    activity: Arc<activity::Managed>,
+    composition: Arc<dyn AgentComposition>,
+    settings: Arc<dyn AgentSettingsSource>,
     drafts: Arc<drafts::Drafts>,
 }
 
@@ -157,7 +162,7 @@ impl LocalSessionService {
         mut self,
         policy: Arc<dyn rsi_session_protocol::SessionProtection>,
     ) -> Self {
-        self.protection = Some(policy);
+        Arc::make_mut(&mut self.services).protection = Some(policy);
         self
     }
     /// Creates a private frozen draft. The exact pin and Header remain bound to its owner.
@@ -173,6 +178,7 @@ impl LocalSessionService {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
         let workspace_id = self
+            .services
             .workspace
             .find(&rsi_workspace_protocol::WorkspaceKey::from_coordinates(
                 header.coordinates(),
@@ -210,7 +216,7 @@ impl LocalSessionService {
     /// Supplies target selection and revocable caller admission for this service generation.
     #[must_use]
     pub fn with_execution(mut self, resolver: Arc<dyn rsi_execution::ExecutionResolver>) -> Self {
-        self.resolver = Some(resolver);
+        Arc::make_mut(&mut self.services).resolver = Some(resolver);
         self
     }
     /// Supplies one generation-owned terminal registry, independent of Agent residency.
@@ -220,13 +226,14 @@ impl LocalSessionService {
         provider: Arc<dyn rsi_pty_protocol::PtyProvider>,
         sandbox: Arc<dyn rsi_sandbox::Sandbox>,
     ) -> Self {
-        self.terminals = Some(Arc::new(terminal::Terminals::new(provider, sandbox)));
+        Arc::make_mut(&mut self.services).terminals =
+            Some(Arc::new(terminal::Terminals::new(provider, sandbox)));
         self
     }
     /// Supplies the bounded immutable conversation reference owner.
     #[must_use]
     pub fn with_references(mut self, references: Arc<rsi_agent_references::References>) -> Self {
-        self.references = Some(references);
+        Arc::make_mut(&mut self.services).references = Some(references);
         self
     }
     /// Supplies the independent finite resource reader from the owning Kernel.
@@ -235,7 +242,7 @@ impl LocalSessionService {
         mut self,
         resources: Arc<dyn rsi_agent_turn_protocol::SessionResources>,
     ) -> Self {
-        self.resources = Some(resources);
+        Arc::make_mut(&mut self.services).resources = Some(resources);
         self
     }
     /// Creates one local adapter from already-owned Host dependencies.
@@ -256,6 +263,42 @@ impl LocalSessionService {
         approvals: Arc<dyn SessionApprovalControl>,
     ) -> Self {
         Self {
+            services: Arc::new(SessionServices {
+                protection: None,
+                resolver: None,
+                terminals: None,
+                resources: None,
+                references: None,
+                resource_retention: rsi_session_protocol::ResourceRetention::default(),
+                plugin_context: None,
+                browser_slot: None,
+                goals: None,
+                jobs: None,
+                jobs_retention: rsi_session_protocol::JobsRetention::default(),
+                preview_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+                export_workers: Arc::new(tokio::sync::Semaphore::new(2)),
+                continuations: None,
+                projection_service: projections,
+                projection_retention: rsi_session_protocol::ProjectionRetention::default(),
+                projection_stopped: tokio_util::sync::CancellationToken::new(),
+                metrics: Arc::new(metrics::MetricsCache::default()),
+                conversation_tails: Arc::default(),
+                evidence: Arc::new(evidence::EvidenceReader::default()),
+                execution: execution.clone(),
+                turns,
+                commands,
+                draft_commands: commands::DraftCommands::new(),
+                store,
+                context_budget,
+                workspace,
+                language,
+                image,
+                media,
+                files: None,
+                approvals,
+                questions: None,
+                interaction_retention: InteractionRetention::default(),
+            }),
             origin: rsi_api_protocol::CallOrigin::Local,
             recent_cursors: Arc::default(),
             lifecycles: Arc::default(),
@@ -264,44 +307,10 @@ impl LocalSessionService {
             pending_purge: Arc::default(),
             purge_cleanup: None,
             spill: None,
-            protection: None,
             frozen: None,
-            resolver: None,
             activity: Arc::new(activity::Managed::default()),
-            terminals: None,
-            resources: None,
-            references: None,
-            resource_retention: rsi_session_protocol::ResourceRetention::default(),
-            plugin_context: None,
-            browser_slot: None,
-            goals: None,
-            jobs: None,
-            jobs_retention: rsi_session_protocol::JobsRetention::default(),
-            preview_workers: Arc::new(tokio::sync::Semaphore::new(2)),
-            export_workers: Arc::new(tokio::sync::Semaphore::new(2)),
-            continuations: None,
-            projection_service: projections,
-            projection_retention: rsi_session_protocol::ProjectionRetention::default(),
-            projection_stopped: tokio_util::sync::CancellationToken::new(),
-            metrics: Arc::new(metrics::MetricsCache::default()),
-            conversation_tails: Arc::default(),
-            evidence: Arc::new(evidence::EvidenceReader::default()),
-            execution: execution.clone(),
-            turns,
-            commands,
-            draft_commands: commands::DraftCommands::new(),
-            store,
-            context_budget,
             composition,
-            workspace,
             settings,
-            language,
-            image,
-            media,
-            files: None,
-            approvals,
-            questions: None,
-            interaction_retention: InteractionRetention::default(),
             drafts: drafts::Drafts::new(execution),
         }
     }
@@ -312,7 +321,7 @@ impl LocalSessionService {
         mut self,
         files: impl Fn() -> Option<Arc<dyn rsi_media_protocol::FileRead>> + Send + Sync + 'static,
     ) -> Self {
-        self.files = Some(Arc::new(files));
+        Arc::make_mut(&mut self.services).files = Some(Arc::new(files));
         self
     }
 
@@ -322,7 +331,7 @@ impl LocalSessionService {
         mut self,
         questions: Option<Arc<dyn rsi_user_questions_protocol::UserQuestions>>,
     ) -> Self {
-        self.questions = questions;
+        Arc::make_mut(&mut self.services).questions = questions;
         self
     }
 
@@ -333,15 +342,15 @@ impl LocalSessionService {
         goals: Arc<dyn rsi_goal::GoalController>,
         continuations: Arc<dyn rsi_agent_turn_protocol::SessionContinuations>,
     ) -> Self {
-        self.goals = Some(goals);
-        self.continuations = Some(continuations);
+        Arc::make_mut(&mut self.services).goals = Some(goals);
+        Arc::make_mut(&mut self.services).continuations = Some(continuations);
         self
     }
 
     /// Supplies the Kernel's current-claim read-only Jobs relay.
     #[must_use]
     pub fn with_jobs(mut self, jobs: Arc<dyn rsi_agent_turn_protocol::TurnJobs>) -> Self {
-        self.jobs = Some(jobs);
+        Arc::make_mut(&mut self.services).jobs = Some(jobs);
         self
     }
 
@@ -354,33 +363,13 @@ impl LocalSessionService {
         let header = state.header()?;
         self.activity.opened(header.session_id());
         Ok(Arc::new(LocalSessionHandle {
+            services: Arc::clone(&self.services),
             lifecycle,
             origin: self.origin.clone(),
-            protection: self.protection.clone(),
             scope: header.protection().cloned(),
             private_owner: self.frozen.is_some(),
-            resolver: self.resolver.clone(),
             coordinates: header.coordinates().clone(),
-            terminals: self.terminals.clone(),
-            references: self.references.clone(),
-            resources: self.resources.clone(),
-            resource_retention: self.resource_retention.clone(),
-            plugin_context: self.plugin_context.clone(),
-            browser_slot: self.browser_slot,
-            goals: self.goals.clone(),
-            continuations: self.continuations.clone(),
-            jobs: self.jobs.clone(),
-            jobs_retention: self.jobs_retention.clone(),
             background_scope_id: std::sync::OnceLock::new(),
-            preview_workers: self.preview_workers.clone(),
-            export_workers: self.export_workers.clone(),
-            projection_service: self.projection_service.clone(),
-            projection_retention: self.projection_retention.clone(),
-            projection_stopped: self.projection_stopped.clone(),
-            metrics: self.metrics.clone(),
-            conversation_tails: self.conversation_tails.clone(),
-            evidence: self.evidence.clone(),
-            execution: self.execution.clone(),
             projection_changes: Arc::new(tokio::sync::watch::channel(()).0),
             session_id: header.session_id().clone(),
             published: Arc::new(std::sync::atomic::AtomicBool::new(matches!(
@@ -389,19 +378,6 @@ impl LocalSessionService {
             ))),
             lease,
             state: Arc::new(Mutex::new(state)),
-            turns: Arc::clone(&self.turns),
-            commands: self.commands.clone(),
-            draft_commands: self.draft_commands.clone(),
-            store: Arc::clone(&self.store),
-            context_budget: self.context_budget.clone(),
-            workspace: Arc::clone(&self.workspace),
-            language: Arc::clone(&self.language),
-            image: Arc::clone(&self.image),
-            media: Arc::clone(&self.media),
-            files: self.files.clone(),
-            approvals: Arc::clone(&self.approvals),
-            questions: self.questions.clone(),
-            interaction_retention: self.interaction_retention.clone(),
         }))
     }
 }
@@ -436,6 +412,7 @@ impl LocalSessionService {
             }
         }
         let summary = self
+            .services
             .store
             .session_summary(session_id)
             .await
@@ -479,18 +456,18 @@ impl LocalSessionService {
 
     /// Stops draft admission and waits for service-owned preparation and sweeping.
     pub async fn stop(&self) -> Result<()> {
-        self.projection_stopped.cancel();
+        self.services.projection_stopped.cancel();
         // Close read admission before awaiting terminal retirement.
-        self.evidence.close();
-        let terminals = if let Some(terminals) = &self.terminals {
+        self.services.evidence.close();
+        let terminals = if let Some(terminals) = &self.services.terminals {
             terminals.stop().await
         } else {
             Ok(())
         };
         let (commands, (), evidence) = tokio::join!(
-            self.draft_commands.stop(),
+            self.services.draft_commands.stop(),
             self.drafts.stop(),
-            self.evidence.stop()
+            self.services.evidence.stop()
         );
         terminals.and(commands).and(evidence)
     }
@@ -516,6 +493,7 @@ impl LocalSessionService {
             }
             drafts::DraftRequest::Private(input) => {
                 let workspace = self
+                    .services
                     .workspace
                     .get(&input.workspace_id)
                     .await
@@ -549,7 +527,7 @@ impl LocalSessionService {
             None => self.settings.current()?,
         };
         let session_id = request.session_id;
-        match self.store.session_summary(&session_id).await {
+        match self.services.store.session_summary(&session_id).await {
             Ok(_) => {
                 return Err(SessionError::Invalid(format!(
                     "Session identity `{session_id}` already exists in the durable Store"
@@ -622,7 +600,8 @@ impl LocalSessionService {
             .with_workspace_environment(workspace);
         self.initialize_team(&mut draft)?;
         if register {
-            self.store
+            self.services
+                .store
                 .save_blank(draft.header().as_ref().clone(), None)
                 .await
                 .map_err(map_store_error)?;
@@ -662,7 +641,7 @@ impl LocalSessionService {
                 "fork workspace must match its source".into(),
             ));
         }
-        match self.store.session_summary(&session_id).await {
+        match self.services.store.session_summary(&session_id).await {
             Ok(_) => {
                 return Err(SessionError::Invalid(
                     "fork target Session already exists".into(),
@@ -673,10 +652,15 @@ impl LocalSessionService {
         }
         let preset = match preset {
             Some(preset) => preset,
-            None => published_preset(self.store.as_ref(), &source).await?.1,
+            None => {
+                published_preset(self.services.store.as_ref(), &source)
+                    .await?
+                    .1
+            }
         };
         let caller_revoked = self.origin.revoked_token().cloned().unwrap_or_default();
         let prepared = self
+            .services
             .turns
             .prepare_fork(rsi_agent_turn_protocol::PrepareFork {
                 source,
@@ -703,7 +687,7 @@ impl rsi_session_protocol::SessionDraftControl for LocalSessionService {
     fn release_draft(&self, session: &SessionId) -> rsi_session_protocol::DraftRelease {
         let result = self.drafts.release(session);
         if result == rsi_session_protocol::DraftRelease::Released
-            && let Some(references) = &self.references
+            && let Some(references) = &self.services.references
         {
             references.release_session(session);
         }
@@ -779,6 +763,7 @@ impl SessionService for LocalSessionService {
     ) -> Result<rsi_session_protocol::SessionSummary> {
         self.check_origin()?;
         let summary = self
+            .services
             .store
             .session_summary(session_id)
             .await
@@ -809,17 +794,18 @@ impl SessionService for LocalSessionService {
     ) -> Result<Vec<rsi_session_protocol::terminal::ShellChoice>> {
         self.check_origin()?;
         access::credential_device(&self.origin)?;
-        if self.terminals.is_none() {
+        if self.services.terminals.is_none() {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable));
         }
         let workspace = self
+            .services
             .workspace
             .get(workspace)
             .await
             .map_err(|e| map_workspace_error(&e))?;
         let location = workspace.coordinates.location();
         let _admission = self.admit(location)?;
-        if self.projection_stopped.is_cancelled() {
+        if self.services.projection_stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
         let (sandbox, _) = self.settings.current_policy()?;
@@ -836,8 +822,8 @@ impl SessionService for LocalSessionService {
         self.check_origin()?;
         Ok(access::credential_is_host_owner(
             &self.origin,
-            self.browser_slot,
-            self.plugin_context.as_ref(),
+            self.services.browser_slot,
+            self.services.plugin_context.as_ref(),
         )?
         .then_some(rsi_session_protocol::ChatImportLimits {
             max_sessions: 1000,
@@ -963,11 +949,12 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
     ) -> Result<Option<rsi_session_protocol::DirectoryChanges>> {
         use futures_util::StreamExt;
         let mut durable = self
+            .services
             .projection_service
             .watch_activity()
             .map_err(map_turn_error)?
             .unwrap_or_else(|| {
-                futures_util::stream::unfold(self.execution.clone(), |clock| async move {
+                futures_util::stream::unfold(self.services.execution.clone(), |clock| async move {
                     clock.sleep(std::time::Duration::from_secs(1)).await;
                     Some(((), clock))
                 })
@@ -980,7 +967,7 @@ impl rsi_session_protocol::SessionIngress for LocalSessionService {
             ..self.clone()
         };
         let revoked = device.revoked.clone();
-        let stopped = self.projection_stopped.clone();
+        let stopped = self.services.projection_stopped.clone();
         let mut visibility = caller.visibility_changes();
         Ok(Some(Box::pin(async_stream::try_stream! {
             loop {
@@ -1102,7 +1089,8 @@ impl rsi_session_protocol::SessionTurnIngress for LocalSessionService {
         }
         let record =
             if let Ok(id) = rsi_workspace_protocol::WorkspaceId::parse(&submission.workspace) {
-                self.workspace
+                self.services
+                    .workspace
                     .get(&id)
                     .await
                     .map_err(|error| map_workspace_error(&error))?
@@ -1112,7 +1100,8 @@ impl rsi_session_protocol::SessionTurnIngress for LocalSessionService {
                     .map_err(|_| SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?;
                 let key = rsi_workspace_protocol::WorkspaceKey::from_canonical_path(&canonical)
                     .map_err(|error| SessionError::Invalid(error.to_string()))?;
-                self.workspace
+                self.services
+                    .workspace
                     .find(&key)
                     .await
                     .map_err(|error| map_workspace_error(&error))?
@@ -1212,51 +1201,18 @@ impl HandleState {
 
 #[derive(Clone)]
 struct LocalSessionHandle {
-    files: Option<FileLookup>,
+    services: Arc<SessionServices>,
     lifecycle: rsi_session_protocol::SessionEpoch,
     origin: rsi_api_protocol::CallOrigin,
-    protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
     scope: Option<rsi_agent_session_protocol::SessionProtectionScope>,
     private_owner: bool,
-    resolver: Option<Arc<dyn rsi_execution::ExecutionResolver>>,
     coordinates: rsi_workspace_protocol::ExecutionCoordinates,
-    terminals: Option<Arc<terminal::Terminals>>,
-    references: Option<Arc<rsi_agent_references::References>>,
-    resources: Option<Arc<dyn rsi_agent_turn_protocol::SessionResources>>,
-    resource_retention: rsi_session_protocol::ResourceRetention,
-    jobs: Option<Arc<dyn rsi_agent_turn_protocol::TurnJobs>>,
-    jobs_retention: rsi_session_protocol::JobsRetention,
     background_scope_id: std::sync::OnceLock<rsi_jobs::JobScopeId>,
-    preview_workers: Arc<tokio::sync::Semaphore>,
-    export_workers: Arc<tokio::sync::Semaphore>,
-    plugin_context: Option<rsi_meta::Context>,
-    browser_slot: Option<&'static str>,
-    goals: Option<Arc<dyn rsi_goal::GoalController>>,
-    continuations: Option<Arc<dyn rsi_agent_turn_protocol::SessionContinuations>>,
-    projection_service: Arc<dyn rsi_agent_turn_protocol::SessionProjections>,
-    projection_retention: rsi_session_protocol::ProjectionRetention,
-    projection_stopped: tokio_util::sync::CancellationToken,
-    metrics: Arc<metrics::MetricsCache>,
-    conversation_tails: Arc<rsi_counters::Mutex<conversation_tail::TailCache>>,
-    evidence: Arc<evidence::EvidenceReader>,
-    execution: rsi_meta::Execution,
     projection_changes: Arc<tokio::sync::watch::Sender<()>>,
     session_id: SessionId,
     state: Arc<Mutex<HandleState>>,
     lease: Option<drafts::DraftLease>,
     published: Arc<std::sync::atomic::AtomicBool>,
-    turns: Arc<dyn TurnService>,
-    commands: Arc<dyn rsi_agent_turn_protocol::SessionCommands>,
-    draft_commands: Arc<commands::DraftCommands>,
-    store: Arc<dyn SessionStore>,
-    context_budget: rsi_agent_context::ContextBudget,
-    workspace: Arc<dyn WorkspaceRegistry>,
-    language: Arc<dyn LanguageCall>,
-    image: Arc<dyn ImageCall>,
-    media: Arc<dyn Media>,
-    approvals: Arc<dyn SessionApprovalControl>,
-    questions: Option<Arc<dyn rsi_user_questions_protocol::UserQuestions>>,
-    interaction_retention: InteractionRetention,
 }
 
 impl fmt::Debug for LocalSessionHandle {
@@ -1300,7 +1256,8 @@ fn background_sample(
 
 impl LocalSessionHandle {
     fn compactor(&self) -> Result<Arc<dyn rsi_agent_turn_protocol::ManualCompactor>> {
-        self.plugin_context
+        self.services
+            .plugin_context
             .as_ref()
             .and_then(
                 rsi_meta::Context::lookup_local::<rsi_agent_turn_protocol::ManualCompactorContract>,
@@ -1312,6 +1269,7 @@ impl LocalSessionHandle {
     ) -> Result<(Arc<dyn rsi_jobs::Jobs>, rsi_jobs::JobScopeAuthority)> {
         let _admission = self.admit()?;
         let jobs = self
+            .services
             .plugin_context
             .as_ref()
             .and_then(rsi_meta::Context::lookup_local::<rsi_jobs::JobsContract>)
@@ -1338,6 +1296,7 @@ impl LocalSessionHandle {
 
     async fn resume_for_input(&self) -> Result<SubmitSession> {
         let prepared = self
+            .services
             .turns
             .prepare_resume(self.session_id())
             .await
@@ -1376,7 +1335,7 @@ impl LocalSessionHandle {
         let activity = self.begin_read()?;
         tokio::select! { biased;
             () = activity.0.retiring().cancelled() => Err(SessionError::ShuttingDown),
-            () = self.projection_stopped.cancelled() => Err(SessionError::ShuttingDown),
+            () = self.services.projection_stopped.cancelled() => Err(SessionError::ShuttingDown),
             result = read => result,
         }
     }
@@ -1388,12 +1347,14 @@ impl LocalSessionHandle {
         self.read_until_retired(async {
             let _admission = self.admit()?;
             let service = self
+                .services
                 .jobs
                 .as_ref()
                 .ok_or_else(|| SessionError::NotFound("live job output".into()))?;
             let header = self.header_snapshot().await?;
             rsi_counters::observe!(Budgets);
             let _permit = self
+                .services
                 .preview_workers
                 .try_acquire()
                 .map_err(|_| SessionError::Api(rsi_api_protocol::ApiError::Capacity))?;
@@ -1402,7 +1363,7 @@ impl LocalSessionHandle {
                     self.session_id(),
                     header.fingerprint(),
                     request,
-                    &self.projection_stopped,
+                    &self.services.projection_stopped,
                 )
                 .map_err(|error| match error {
                     TurnError::StaleClaim => SessionError::NotFound("live job output".into()),
@@ -1432,7 +1393,7 @@ impl LocalSessionHandle {
             self.projection_changes.send_replace(());
             drop(state);
             drop(old);
-            if let Some(references) = &self.references {
+            if let Some(references) = &self.services.references {
                 references.release_session(self.session_id());
             }
         }
@@ -1446,7 +1407,7 @@ impl LocalSessionHandle {
         let matching = if accepted {
             true
         } else {
-            let Ok(header) = self.store.header(self.session_id()).await else {
+            let Ok(header) = self.services.store.header(self.session_id()).await else {
                 return Ok(());
             };
             state
@@ -1461,6 +1422,7 @@ impl LocalSessionHandle {
             return Ok(None);
         };
         let seq = self
+            .services
             .commands
             .publish_baseline(draft.freeze())
             .await
@@ -1505,6 +1467,7 @@ impl LocalSessionHandle {
         workspace: &rsi_workspace_protocol::WorkspaceId,
     ) -> Result<()> {
         if let Some(navigation) = self
+            .services
             .plugin_context
             .as_ref()
             .and_then(rsi_meta::Context::lookup_local::<rsi_navigation::NavigationContract>)
@@ -1535,7 +1498,7 @@ impl LocalSessionHandle {
             HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
             HandleState::Fresh(draft) => draft,
         };
-        let durable = match self.store.header(self.session_id()).await {
+        let durable = match self.services.store.header(self.session_id()).await {
             Ok(header) => header,
             Err(StoreError::NotFound(_)) => return Ok(state),
             Err(error) => return Err(map_store_error(error)),
@@ -1580,7 +1543,8 @@ impl LocalSessionHandle {
     ) -> Result<rsi_workspace_protocol::ExecutionCoordinates> {
         let selected =
             if header.coordinates().location() == &rsi_execution::ExecutionLocation::Local {
-                self.turns
+                self.services
+                    .turns
                     .working_directory(header, None)
                     .await
                     .map_err(map_turn_error)?
@@ -1606,7 +1570,8 @@ impl LocalSessionHandle {
                 "durable Session workspace no longer resolves to its canonical path".into(),
             ));
         }
-        self.workspace
+        self.services
+            .workspace
             .get_or_create(&cwd)
             .await
             .map_err(|error| SessionError::Backend(error.to_string()))?;
@@ -1663,7 +1628,8 @@ impl LocalSessionHandle {
             match block {
                 AgentMessageContent::Text { .. } => {}
                 AgentMessageContent::File { file } => {
-                    self.files
+                    self.services
+                        .files
                         .as_ref()
                         .and_then(|lookup| lookup())
                         .ok_or_else(|| {
@@ -1674,7 +1640,8 @@ impl LocalSessionHandle {
                         .map_err(|error| map_media_error(&error))?;
                 }
                 AgentMessageContent::Image { media, .. } => {
-                    self.media
+                    self.services
+                        .media
                         .read(media)
                         .await
                         .map_err(|error| map_media_error(&error))?;
@@ -1685,7 +1652,7 @@ impl LocalSessionHandle {
                             .verify(
                                 header.clone(),
                                 (**reference).clone(),
-                                self.projection_stopped.clone(),
+                                self.services.projection_stopped.clone(),
                             )
                             .await
                             .map_err(map_reference_error)?,
@@ -1782,6 +1749,7 @@ impl SessionHandle for LocalSessionHandle {
             .into());
         };
         let terminals = self
+            .services
             .terminals
             .as_ref()
             .ok_or_else(|| PtyError::Unavailable("terminal provider is absent".into()))?
@@ -1832,7 +1800,11 @@ impl SessionHandle for LocalSessionHandle {
             let _admission = self.admit()?;
             let header = self.reconciled_header().await?;
             self.reference_owner()?
-                .read_recorded((*header).clone(), request, self.projection_stopped.clone())
+                .read_recorded(
+                    (*header).clone(),
+                    request,
+                    self.services.projection_stopped.clone(),
+                )
                 .await
                 .map_err(map_reference_error)
         })
@@ -1845,20 +1817,25 @@ impl SessionHandle for LocalSessionHandle {
         let admission = self.admit_mutation()?;
         let activity = self.begin_activity()?;
         let header = self.reconciled_header().await?;
-        let source_header = self.store.header(&source).await.map_err(map_store_error)?;
+        let source_header = self
+            .services
+            .store
+            .header(&source)
+            .await
+            .map_err(map_store_error)?;
         let source_admission = access::admit_execution(
-            self.resolver.as_ref(),
+            self.services.resolver.as_ref(),
             &self.origin,
             source_header.coordinates().location(),
         )?;
         if source_header.protection().is_some() || header.protection().is_some() {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
         }
-        let resolver = self.resolver.clone();
+        let resolver = self.services.resolver.clone();
         let origin = self.origin.clone();
         let source_coordinates = source_header.coordinates().clone();
         let target_coordinates = header.coordinates().clone();
-        let stopped = self.projection_stopped.clone();
+        let stopped = self.services.projection_stopped.clone();
         let context = rsi_agent_references::CaptureContext::new(
             rsi_agent_session_protocol::ReferenceSource::Native {
                 binding: rsi_agent_session_protocol::ReferenceBinding {
@@ -1887,7 +1864,7 @@ impl SessionHandle for LocalSessionHandle {
         )
         .map_err(map_reference_error)?;
         self.reference_owner()?
-            .capture(context, self.projection_stopped.clone())
+            .capture(context, self.services.projection_stopped.clone())
             .await
             .map_err(map_reference_error)
     }
@@ -1906,7 +1883,7 @@ impl SessionHandle for LocalSessionHandle {
                     reference,
                     offset,
                     maximum,
-                    self.projection_stopped.clone(),
+                    self.services.projection_stopped.clone(),
                 )
                 .await
                 .map_err(map_reference_error)
@@ -1932,7 +1909,7 @@ impl SessionHandle for LocalSessionHandle {
                 };
                 yield rows;
                 tokio::select! {
-                    () = owner.projection_stopped.cancelled() => break,
+                    () = owner.services.projection_stopped.cancelled() => break,
                     () = changed => {},
                 }
             }
@@ -1967,10 +1944,10 @@ impl SessionHandle for LocalSessionHandle {
                         let _admission = owner.admit()?;
                         owner.header_snapshot().await?
                     };
-                    let jobs = owner.jobs.as_ref().ok_or_else(||SessionError::NotFound("live job output".into()))?;
+                    let jobs = owner.services.jobs.as_ref().ok_or_else(||SessionError::NotFound("live job output".into()))?;
                     let watch = jobs.watch_output(owner.session_id(),header.fingerprint(),&turn_id,&effect_id);
                     let (generation, watch) = tokio::select! {
-                        () = owner.projection_stopped.cancelled() => return,
+                        () = owner.services.projection_stopped.cancelled() => return,
                         result = watch => result,
                     }.map_err(map_turn_error)?;
                     (Binding::Foreground(rsi_agent_turn_protocol::JobPreviewRequest {
@@ -2006,7 +1983,7 @@ impl SessionHandle for LocalSessionHandle {
                 }
                 if terminal || (roster.is_none() && changes.is_none()) {break}
                 tokio::select! {
-                    () = owner.projection_stopped.cancelled() => break,
+                    () = owner.services.projection_stopped.cancelled() => break,
                     () = async {
                         if let Some(changed) = roster { changed.await; } else { std::future::pending().await }
                     } => {},
@@ -2019,7 +1996,7 @@ impl SessionHandle for LocalSessionHandle {
                 }
                 // Coalesce bursts without waking an idle stream.
                 tokio::select! {
-                    () = owner.projection_stopped.cancelled() => break,
+                    () = owner.services.projection_stopped.cancelled() => break,
                     () = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
                 }
             }
@@ -2060,8 +2037,8 @@ impl SessionHandle for LocalSessionHandle {
         tokio::select! {
             biased;
             () = retiring.cancelled() => Err(SessionError::ShuttingDown),
-            () = self.projection_stopped.cancelled() => Err(SessionError::ShuttingDown),
-            result = self.evidence.read(self.store.clone(), self.session_id.clone(), &request, retiring.clone(), (_admission, _activity)) => result,
+            () = self.services.projection_stopped.cancelled() => Err(SessionError::ShuttingDown),
+            result = self.services.evidence.read(self.services.store.clone(), self.session_id.clone(), &request, retiring.clone(), (_admission, _activity)) => result,
         }
     }
     async fn read_jobs(
@@ -2072,12 +2049,13 @@ impl SessionHandle for LocalSessionHandle {
             let _admission = self.admit()?;
             request.validate().map_err(map_turn_error)?;
             let service = self
+                .services
                 .jobs
                 .as_ref()
                 .ok_or_else(|| SessionError::NotFound("current-Turn Jobs".into()))?;
-            let reservation = self.jobs_retention.reserve_capture()?;
+            let reservation = self.services.jobs_retention.reserve_capture()?;
             let header = self.header_snapshot().await?;
-            let cancellation = self.projection_stopped.child_token();
+            let cancellation = self.services.projection_stopped.child_token();
             let _cancel_on_drop = cancellation.clone().drop_guard();
             let page = tokio::time::timeout(
                 std::time::Duration::from_secs(30),
@@ -2117,7 +2095,8 @@ impl SessionHandle for LocalSessionHandle {
         self.require_host_owner()?;
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        self.goals
+        self.services
+            .goals
             .as_ref()
             .ok_or_else(|| SessionError::NotFound("Goal controller".into()))?
             .disarm(self.session_id())
@@ -2127,7 +2106,8 @@ impl SessionHandle for LocalSessionHandle {
     async fn goal_status(&self) -> Result<rsi_goal::GoalLiveState> {
         let _admission = self.admit()?;
         self.lifecycle.check()?;
-        self.goals
+        self.services
+            .goals
             .as_ref()
             .ok_or_else(|| SessionError::NotFound("Goal controller".into()))?
             .status(self.session_id())
@@ -2137,6 +2117,7 @@ impl SessionHandle for LocalSessionHandle {
         use futures_util::StreamExt;
         let (read, _admission) = self.begin_stream()?;
         let stream = self
+            .services
             .goals
             .as_ref()
             .ok_or_else(|| SessionError::NotFound("Goal controller".into()))?
@@ -2163,7 +2144,8 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<rsi_session_protocol::SessionDraftView> {
         self.require_host_owner()?;
         let _admission = self.admit_mutation()?;
-        self.draft_commands
+        self.services
+            .draft_commands
             .select_preset(self.clone(), request)
             .await
     }
@@ -2186,7 +2168,7 @@ impl SessionHandle for LocalSessionHandle {
             HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
         };
         drop(state);
-        let (cut, preset_id) = published_preset(self.store.as_ref(), &header).await?;
+        let (cut, preset_id) = published_preset(self.services.store.as_ref(), &header).await?;
         Ok(SessionPresetView {
             preset_id,
             revision: (header.allows_unstarted_preset() && cut.fact_seq == 0).then_some(
@@ -2203,7 +2185,8 @@ impl SessionHandle for LocalSessionHandle {
         self.require_host_owner()?;
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        self.commands
+        self.services
+            .commands
             .select_unstarted_preset(self.session_id(), request.preset_id, request.control_seq)
             .await
             .map_err(|error| match error {
@@ -2243,6 +2226,7 @@ impl SessionHandle for LocalSessionHandle {
             state.header()?;
             drop(state);
             let control_seq = self
+                .services
                 .store
                 .read_watermarks(self.session_id())
                 .await
@@ -2267,7 +2251,8 @@ impl SessionHandle for LocalSessionHandle {
             if !self.reconcile_fresh_read().await? {
                 return Ok(None);
             }
-            self.store
+            self.services
+                .store
                 .read_message_feedback(self.session_id(), message)
                 .await
                 .map(|snapshot| snapshot.current)
@@ -2288,7 +2273,8 @@ impl SessionHandle for LocalSessionHandle {
                 Err(SessionError::NotFound("assistant message".into()))
             };
         }
-        self.turns
+        self.services
+            .turns
             .change_message_feedback(self.session_id(), change)
             .await
             .map_err(map_turn_error)
@@ -2302,7 +2288,8 @@ impl SessionHandle for LocalSessionHandle {
                     .plugin_records()
                     .map_err(|error| SessionError::Invalid(error.to_string()));
             }
-            self.turns
+            self.services
+                .turns
                 .plugin_records(self.session_id())
                 .await
                 .map_err(map_turn_error)
@@ -2319,7 +2306,8 @@ impl SessionHandle for LocalSessionHandle {
                 HandleState::Fresh(draft) => Some(draft.baseline().clone()),
                 _ => None,
             };
-            self.turns
+            self.services
+                .turns
                 .read_plugin_record_segment(self.session_id(), request, draft)
                 .await
                 .map_err(map_turn_error)
@@ -2339,7 +2327,8 @@ impl SessionHandle for LocalSessionHandle {
             let mut state = self.reconciled_state().await?;
             self.publish_fresh(&mut state).await?;
         }
-        self.turns
+        self.services
+            .turns
             .append_plugin_records(self.session_id(), request)
             .await
             .map_err(map_turn_error)
@@ -2354,6 +2343,7 @@ impl SessionHandle for LocalSessionHandle {
                 return Ok(None);
             }
             let fact = self
+                .services
                 .store
                 .manual_compaction_fact(self.session_id(), &command)
                 .await
@@ -2377,6 +2367,7 @@ impl SessionHandle for LocalSessionHandle {
             return Ok(CompactionOutcome::NoChange);
         }
         match self
+            .services
             .turns
             .reserve_manual_compaction(self.session_id(), &command)
             .await
@@ -2399,7 +2390,12 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<Option<Box<dyn rsi_agent_turn_protocol::SessionMaintenance>>> {
         self.require_host_owner()?;
         let _operation = self.admit_mutation()?;
-        match self.turns.begin_maintenance(self.session_id()).await {
+        match self
+            .services
+            .turns
+            .begin_maintenance(self.session_id())
+            .await
+        {
             Ok(lease) => Ok(Some(lease)),
             Err(TurnError::SessionBusy) => Ok(None),
             Err(error) => Err(map_turn_error(error)),
@@ -2476,6 +2472,7 @@ impl SessionHandle for LocalSessionHandle {
             SessionError::Invalid("acceptance control cursor must be positive".into())
         })?;
         let page = self
+            .services
             .store
             .read_controls(
                 self.session_id(),
@@ -2553,6 +2550,7 @@ impl SessionHandle for LocalSessionHandle {
             let (message, execution, _publications) =
                 self.prepare_message(request, &header).await?;
             let result = self
+                .services
                 .turns
                 .submit_message(SubmitAgentMessage {
                     session: Self::bind_submission(session, execution)?,
@@ -2562,7 +2560,7 @@ impl SessionHandle for LocalSessionHandle {
                 .await
                 .map_err(map_turn_error);
             if result.is_ok()
-                && let Some(owner) = &self.references
+                && let Some(owner) = &self.services.references
             {
                 for snapshot in &pending {
                     owner.release_pending(self.session_id(), snapshot);
@@ -2582,6 +2580,7 @@ impl SessionHandle for LocalSessionHandle {
             HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
         };
         let result = self
+            .services
             .turns
             .submit_message(SubmitAgentMessage {
                 session: Self::bind_submission(session, execution)?,
@@ -2596,7 +2595,7 @@ impl SessionHandle for LocalSessionHandle {
             Ok(())
         };
         if result.is_ok()
-            && let Some(owner) = &self.references
+            && let Some(owner) = &self.services.references
         {
             for snapshot in &pending {
                 owner.release_pending(self.session_id(), snapshot);
@@ -2613,7 +2612,8 @@ impl SessionHandle for LocalSessionHandle {
     async fn message_status(&self, message_id: &MessageId) -> Result<MessageReceipt> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        self.turns
+        self.services
+            .turns
             .message_status(self.session_id(), message_id)
             .await
             .map_err(map_turn_error)
@@ -2626,7 +2626,8 @@ impl SessionHandle for LocalSessionHandle {
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
         self.reconcile_fresh_read().await?;
-        self.turns
+        self.services
+            .turns
             .resume_queue(self.session_id(), request)
             .await
             .map_err(map_turn_error)
@@ -2647,6 +2648,7 @@ impl SessionHandle for LocalSessionHandle {
             QueueMutation::Withdraw => (None, Vec::new()),
             // Resolve retries before reconnecting or reading media.
             _ if self
+                .services
                 .turns
                 .queue_mutation_status(self.session_id(), &request.operation_id)
                 .await
@@ -2678,12 +2680,13 @@ impl SessionHandle for LocalSessionHandle {
             _ => Vec::new(),
         };
         let result = self
+            .services
             .turns
             .mutate_queue(self.session_id(), request, execution)
             .await
             .map_err(map_turn_error);
         if result.is_ok()
-            && let Some(owner) = &self.references
+            && let Some(owner) = &self.services.references
         {
             for snapshot in &pending {
                 owner.release_pending(self.session_id(), snapshot);
@@ -2697,7 +2700,8 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<Option<rsi_agent_session_protocol::QueueMutationReceipt>> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        self.turns
+        self.services
+            .turns
             .queue_mutation_status(self.session_id(), operation)
             .await
             .map_err(map_turn_error)
@@ -2705,7 +2709,8 @@ impl SessionHandle for LocalSessionHandle {
     async fn generate_image(&self, request: SubmitDirectImage) -> Result<TurnReceipt> {
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        self.image
+        self.services
+            .image
             .describe(&request.model)
             .map_err(|error| map_ai_error(&error))?;
         let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
@@ -2713,6 +2718,7 @@ impl SessionHandle for LocalSessionHandle {
             drop(state);
             let session = self.resume_for_input().await?;
             return self
+                .services
                 .turns
                 .submit_image(SubmitImage {
                     session: Self::bind_submission(session, self.execution_lease()?)?,
@@ -2729,6 +2735,7 @@ impl SessionHandle for LocalSessionHandle {
         };
         let session = SubmitSession::Fresh(draft.freeze());
         let result = self
+            .services
             .turns
             .submit_image(SubmitImage {
                 session: Self::bind_submission(session, self.execution_lease()?)?,
@@ -2750,13 +2757,15 @@ impl SessionHandle for LocalSessionHandle {
             let _admission = self.admit()?;
             if !self.reconcile_fresh_read().await?
                 && self
+                    .services
                     .turns
                     .maintenance_cancellation(self.session_id())
                     .is_none()
             {
                 return Ok(());
             }
-            self.turns
+            self.services
+                .turns
                 .wait_idle(self.session_id())
                 .await
                 .map_err(map_turn_error)
@@ -2781,7 +2790,10 @@ impl SessionHandle for LocalSessionHandle {
                         .map_err(|error| SessionError::Invalid(error.to_string()))?;
                 }
                 let stopped = if matches!(target, CancelTarget::Session { .. })
-                    && let Some(signal) = self.turns.maintenance_cancellation(self.session_id())
+                    && let Some(signal) = self
+                        .services
+                        .turns
+                        .maintenance_cancellation(self.session_id())
                     && self.credential_is_host_owner()?
                 {
                     let active = !signal.is_cancelled();
@@ -2805,7 +2817,8 @@ impl SessionHandle for LocalSessionHandle {
             }
         }
         self.require_host_owner()?;
-        self.turns
+        self.services
+            .turns
             .cancel_target(self.session_id(), target, reason)
             .await
             .map_err(map_turn_error)
@@ -2829,16 +2842,17 @@ impl SessionHandle for LocalSessionHandle {
         };
         rsi_counters::observe!(Budgets);
         let permit = self
+            .services
             .export_workers
             .clone()
             .try_acquire_owned()
             .map_err(|_| SessionError::Capacity)?;
         let mut source = rsi_session_export::export(
-            self.store.clone(),
+            self.services.store.clone(),
             session,
             options,
-            self.projection_stopped.clone(),
-            self.context_budget.clone(),
+            self.services.projection_stopped.clone(),
+            self.services.context_budget.clone(),
         )
         .await?;
         Ok(self.guard_stream(read, async_stream::try_stream! {
@@ -2854,7 +2868,7 @@ impl SessionHandle for LocalSessionHandle {
         self.read_until_retired(async {
             let _admission = self.admit()?;
             let header = self.header_snapshot().await?;
-            inherited::read(self.store.as_ref(), &header, cursor).await
+            inherited::read(self.services.store.as_ref(), &header, cursor).await
         })
         .await
     }
@@ -2866,7 +2880,7 @@ impl SessionHandle for LocalSessionHandle {
         self.read_until_retired(async {
             let _admission = self.admit()?;
             let _activity = self.begin_read()?;
-            recorded_tool::read(self.store.as_ref(), self.session_id(), request).await
+            recorded_tool::read(self.services.store.as_ref(), self.session_id(), request).await
         })
         .await
     }
@@ -2893,6 +2907,7 @@ impl SessionHandle for LocalSessionHandle {
                 });
             }
             let mut page = self
+                .services
                 .store
                 .read_facts_before(
                     self.session_id(),
@@ -2926,7 +2941,8 @@ impl SessionHandle for LocalSessionHandle {
             if !self.reconcile_fresh_read().await? {
                 return Err(SessionError::Invalid("Turn number exceeds history".into()));
             }
-            self.store
+            self.services
+                .store
                 .read_turn_excerpt(self.session_id(), number)
                 .await
                 .map(|excerpt| rsi_session_protocol::TurnOutlineEntry::project(number, &excerpt))
@@ -2981,11 +2997,13 @@ impl SessionHandle for LocalSessionHandle {
             };
             if exclusive_before_seq.is_none() {
                 let watermarks = self
+                    .services
                     .store
                     .read_watermarks(self.session_id())
                     .await
                     .map_err(map_store_error)?;
                 if let Some(cached) = self
+                    .services
                     .conversation_tails
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -3001,6 +3019,7 @@ impl SessionHandle for LocalSessionHandle {
                 }
             }
             let window = self
+                .services
                 .store
                 .read_conversation_facts_before(
                     self.session_id(),
@@ -3014,7 +3033,8 @@ impl SessionHandle for LocalSessionHandle {
                 window, is_root, reader,
             ));
             if exclusive_before_seq.is_none() {
-                self.conversation_tails
+                self.services
+                    .conversation_tails
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(
@@ -3033,6 +3053,7 @@ impl SessionHandle for LocalSessionHandle {
         use futures_util::StreamExt as _;
         let (read, _admission) = self.begin_stream()?;
         let source = self
+            .services
             .turns
             .observe_models(self.session_id())
             .await
@@ -3057,7 +3078,7 @@ impl SessionHandle for LocalSessionHandle {
                 .lease
                 .clone()
                 .ok_or_else(|| SessionError::NotFound("draft lease".into()))?;
-            let turns = self.turns.clone();
+            let turns = self.services.turns.clone();
             let session = self.session_id().clone();
             return Ok(self.guard_stream(read, async_stream::try_stream!{
                 loop {
@@ -3069,6 +3090,7 @@ impl SessionHandle for LocalSessionHandle {
             }));
         }
         let source = self
+            .services
             .turns
             .observe_session(self.session_id(), cursor)
             .await
@@ -3167,8 +3189,8 @@ impl SessionHandle for LocalSessionHandle {
             };
             let mut progress = tokio::select! {
                 biased;
-                () = self.projection_stopped.cancelled() => return Err(SessionError::ShuttingDown),
-                result = self.metrics.read(self.store.as_ref(), &header, watermark) => result?,
+                () = self.services.projection_stopped.cancelled() => return Err(SessionError::ShuttingDown),
+                result = self.services.metrics.read(self.services.store.as_ref(), &header, watermark) => result?,
             };
             if let Some(context) = &progress.summary.last_context
                 && !matches!(&current_model.availability, ModelAvailability::Available {description} if context.description() == description) {
@@ -3203,8 +3225,8 @@ impl SessionHandle for LocalSessionHandle {
                 });
             }
             tokio::select! {biased;
-                ()=self.projection_stopped.cancelled()=>Err(SessionError::ShuttingDown),
-                result=self.metrics.tree(self.store.as_ref(),&self.session_id,refresh)=>result,
+                ()=self.services.projection_stopped.cancelled()=>Err(SessionError::ShuttingDown),
+                result=self.services.metrics.tree(self.services.store.as_ref(),&self.session_id,refresh)=>result,
             }
         })
         .await
@@ -3222,6 +3244,7 @@ impl SessionHandle for LocalSessionHandle {
                 return Ok(vec![None; tasks.keys().len()]);
             }
             let Some((_, view)) = self
+                .services
                 .turns
                 .domain_state(self.session_id(), rsi_agent_team::DOMAIN)
                 .await
@@ -3243,7 +3266,8 @@ impl SessionHandle for LocalSessionHandle {
     async fn agent_subtree(&self) -> Result<rsi_agent_store_protocol::StoreAgentSubtreeSnapshot> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        self.store
+        self.services
+            .store
             .read_agent_subtree_snapshot(self.session_id())
             .await
             .map_err(map_store_error)
@@ -3252,7 +3276,8 @@ impl SessionHandle for LocalSessionHandle {
     async fn inspect(&self) -> Result<rsi_agent_store_protocol::StoreSessionInspection> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        self.store
+        self.services
+            .store
             .inspect_session(self.session_id())
             .await
             .map_err(map_store_error)
@@ -3266,6 +3291,7 @@ impl SessionHandle for LocalSessionHandle {
         let _activity = self.begin_activity()?;
         match request {
             rsi_session_protocol::HoldInteraction::Question { id } => self
+                .services
                 .questions
                 .as_ref()
                 .ok_or_else(|| {
@@ -3276,7 +3302,7 @@ impl SessionHandle for LocalSessionHandle {
                 .map_err(map_question_error),
             rsi_session_protocol::HoldInteraction::Approval { owner, id } => {
                 self.require_approval_owner(&owner).await?;
-                self.approvals.hold(&owner, &id).await
+                self.services.approvals.hold(&owner, &id).await
             }
         }
     }
@@ -3284,7 +3310,7 @@ impl SessionHandle for LocalSessionHandle {
     async fn pending_questions(&self) -> Result<Vec<rsi_session_protocol::PendingQuestion>> {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
-        let Some(questions) = &self.questions else {
+        let Some(questions) = &self.services.questions else {
             return Ok(Vec::new());
         };
         questions
@@ -3300,7 +3326,7 @@ impl SessionHandle for LocalSessionHandle {
     ) -> Result<bool> {
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        let questions = self.questions.as_ref().ok_or_else(|| {
+        let questions = self.services.questions.as_ref().ok_or_else(|| {
             SessionError::Invalid("human questions are unavailable in this Host".into())
         })?;
         questions
@@ -3313,12 +3339,14 @@ impl SessionHandle for LocalSessionHandle {
         let _admission = self.admit()?;
         let _activity = self.begin_read()?;
         let sessions = self
+            .services
             .turns
             .tree_sessions(self.session_id())
             .await
             .map_err(map_turn_error)?;
         let selected = rsi_session_protocol::ApprovalSessions::new(sessions)?;
         Ok(self
+            .services
             .approvals
             .pending_for_sessions(&selected, None)
             .await?
@@ -3334,14 +3362,19 @@ impl SessionHandle for LocalSessionHandle {
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
         self.require_approval_owner(owner).await?;
-        self.approvals.answer(owner, approval_id, decision).await
+        self.services
+            .approvals
+            .answer(owner, approval_id, decision)
+            .await
     }
 
     async fn answer_response(&self, answer: rsi_session_protocol::ResponseAnswer) -> Result<bool> {
         self.require_host_owner()?;
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        self.approvals.answer_response(self.session_id(), answer)
+        self.services
+            .approvals
+            .answer_response(self.session_id(), answer)
     }
 
     async fn permission_catalog(&self) -> Result<rsi_session_protocol::PermissionCatalog> {
@@ -3349,7 +3382,7 @@ impl SessionHandle for LocalSessionHandle {
         self.require_host_owner()?;
         let _admission = self.admit()?;
         let header = self.header_snapshot().await?;
-        let context = self.plugin_context.as_ref();
+        let context = self.services.plugin_context.as_ref();
         let enabled = context
             .and_then(rsi_meta::Context::lookup_local::<rsi_settings_protocol::SettingsContract>)
             .and_then(|settings| settings.scope("rsi.auto-review").ok())
@@ -3397,9 +3430,10 @@ impl SessionHandle for LocalSessionHandle {
             return Ok(Outcome::Unavailable);
         }
         let (release, waiting) = tokio::sync::oneshot::channel();
-        let Some(request) = self
-            .approvals
-            .answer_for_rule(self.session_id(), &answer, waiting)?
+        let Some(request) =
+            self.services
+                .approvals
+                .answer_for_rule(self.session_id(), &answer, waiting)?
         else {
             return Ok(Outcome::Unavailable);
         };
@@ -3429,10 +3463,10 @@ impl SessionHandle for LocalSessionHandle {
                 .fork_origin()
                 .map_or(self.session_id(), |origin| &origin.root_session_id)
                 .clone(),
-            self.turns.clone(),
-            self.approvals.clone(),
-            self.questions.clone(),
-            self.interaction_retention.clone(),
+            self.services.turns.clone(),
+            self.services.approvals.clone(),
+            self.services.questions.clone(),
+            self.services.interaction_retention.clone(),
             self.credential_is_host_owner()?,
         )
         .await?;

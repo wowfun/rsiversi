@@ -242,7 +242,8 @@ impl LocalSessionHandle {
                 });
             }
             // Finish the admitted Store comparison and the live selection together under this lock.
-            self.store
+            self.services
+                .store
                 .save_blank(
                     prepared.header().clone(),
                     Some(draft.header().agent_preset_id().clone()),
@@ -264,9 +265,11 @@ impl LocalSessionHandle {
                     .map_err(|error| protocol_error(&error));
             }
             drop(state);
-            self.commands
+            self.services
+                .commands
                 .list(
-                    self.turns
+                    self.services
+                        .turns
                         .prepare_configuration(self.session_id())
                         .await
                         .map_err(map_turn_error)?,
@@ -303,7 +306,10 @@ impl LocalSessionHandle {
                     mut receiver,
                 },
                 guard,
-            ) = self.draft_commands.admit(self.session_id(), invocation)?;
+            ) = self
+                .services
+                .draft_commands
+                .admit(self.session_id(), invocation)?;
             if let Some(guard) = guard {
                 let prepared = match draft.prepare_command(invocation).map_err(draft_error)? {
                     DraftCommandPreparation::Completed(receipt) => return Ok(receipt),
@@ -339,11 +345,13 @@ impl LocalSessionHandle {
     ) -> CommandResult {
         let request_id = invocation.request_id.clone();
         let session = self
+            .services
             .turns
             .prepare_configuration(self.session_id())
             .await
             .map_err(map_turn_error)?;
         let receipt = self
+            .services
             .commands
             .execute(session, invocation)
             .await
@@ -362,7 +370,8 @@ impl LocalSessionHandle {
                 return Ok(draft.command_receipt(request_id));
             }
             drop(state);
-            self.commands
+            self.services
+                .commands
                 .query(self.session_id(), request_id)
                 .await
                 .map_err(|error| command_error(error, request_id))?
@@ -412,6 +421,7 @@ impl LocalSessionHandle {
             )?;
             mutation.begin_publication();
             let accepted = self
+                .services
                 .turns
                 .submit_message(rsi_agent_turn_protocol::SubmitMessage {
                     session,

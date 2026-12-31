@@ -25,7 +25,7 @@ impl LocalSessionHandle {
             revision,
             durable,
         } = self.model_at(self.reconciled_state().await?).await?;
-        let availability = match self.language.describe(&selection.model) {
+        let availability = match self.services.language.describe(&selection.model) {
             Ok(description) => match description
                 .profile()
                 .reasoning_efforts()
@@ -82,6 +82,7 @@ impl LocalSessionHandle {
         };
         drop(state);
         let page = self
+            .services
             .store
             .read_domain_states(
                 self.session_id(),
@@ -100,7 +101,8 @@ impl LocalSessionHandle {
         })
     }
     pub(super) fn validate_model_selection(&self, selection: &ModelSelection) -> Result<()> {
-        self.language
+        self.services
+            .language
             .describe(&selection.model)
             .map_err(|error| map_ai_error(&error))?
             .profile()

@@ -33,7 +33,7 @@ pub(super) fn check_sandbox(actual: SandboxMode, ceiling: SandboxMode) -> Result
 
 impl Authority {
     fn active(&self) -> Result<()> {
-        if self.stopped.is_cancelled() || self.owner.projection_stopped.is_cancelled() {
+        if self.stopped.is_cancelled() || self.owner.services.projection_stopped.is_cancelled() {
             return Err(unavailable("terminal executor is no longer active"));
         }
         self.owner.lifecycle.check()?;
@@ -105,10 +105,11 @@ impl LocalSessionHandle {
         } = request;
         let guards = (self.admit_mutation()?, self.begin_activity()?);
         let terminals = self
+            .services
             .terminals
             .clone()
             .ok_or_else(|| unavailable("terminal provider is absent"))?;
-        if stopped.is_cancelled() || self.projection_stopped.is_cancelled() {
+        if stopped.is_cancelled() || self.services.projection_stopped.is_cancelled() {
             return Err(unavailable("terminal executor is no longer active"));
         }
         let title = Some(title);
@@ -162,6 +163,7 @@ impl LocalSessionHandle {
         &self,
     ) -> Result<rsi_session_protocol::terminal::AgentTerminalStream> {
         let terminals = self
+            .services
             .terminals
             .clone()
             .ok_or_else(|| super::SessionError::NotFound("Agent terminals".into()))?;
@@ -177,7 +179,7 @@ impl LocalSessionHandle {
                     yield shells;
                 }
                 tokio::select! {
-                    () = owner.projection_stopped.cancelled() => break,
+                    () = owner.services.projection_stopped.cancelled() => break,
                     () = opened => {},
                 }
             }

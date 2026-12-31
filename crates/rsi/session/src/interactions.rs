@@ -51,6 +51,7 @@ pub(super) fn rule_invocation(
 impl super::LocalSessionHandle {
     pub(super) async fn require_approval_owner(&self, owner: &SessionId) -> Result<()> {
         let sessions = self
+            .services
             .turns
             .tree_sessions(self.session_id())
             .await

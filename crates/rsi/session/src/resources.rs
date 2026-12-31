@@ -18,10 +18,13 @@ impl LocalSessionHandle {
             let request = request
                 .validated()
                 .map_err(|error| SessionError::Invalid(error.to_string()))?;
-            let reservation = self.resource_retention.reserve()?;
-            let stop = self.projection_stopped.child_token();
+            let reservation = self.services.resource_retention.reserve()?;
+            let stop = self.services.projection_stopped.child_token();
             let _guard = stop.clone().drop_guard();
-            let deadline = self.execution.deadline_after(Duration::from_secs(30));
+            let deadline = self
+                .services
+                .execution
+                .deadline_after(Duration::from_secs(30));
             stop.run_until_cancelled(deadline.timeout(async {
                 let captured = {
                     let state = self.reconciled_state().await?;
@@ -33,7 +36,13 @@ impl LocalSessionHandle {
                 };
                 let response = if let Some((header, pin)) = captured {
                     SessionResourceAdapter::new(pin, None)
-                        .read(header, execution, request, &self.execution, stop.clone())
+                        .read(
+                            header,
+                            execution,
+                            request,
+                            &self.services.execution,
+                            stop.clone(),
+                        )
                         .await
                         .map_err(|error| match error {
                             rsi_agent_composition_protocol::ContributionError::Capacity => {
@@ -45,7 +54,8 @@ impl LocalSessionHandle {
                             error => SessionError::Invalid(error.to_string()),
                         })?
                 } else {
-                    self.resources
+                    self.services
+                        .resources
                         .as_ref()
                         .ok_or_else(|| SessionError::NotFound("Session resource owner".into()))?
                         .read_resource(self.session_id(), execution, request, stop.clone())

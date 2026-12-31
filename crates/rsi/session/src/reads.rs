@@ -68,13 +68,13 @@ impl LocalSessionService {
             };
             (header, selection)
         };
-        if self.projection_stopped.is_cancelled() {
+        if self.services.projection_stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
         let protected = handle.protection_lease_for(&scoped.origin)?;
         let lease = SessionReadLease::new(
             header,
-            self.projection_stopped.clone(),
+            self.services.projection_stopped.clone(),
             protected,
             (activity, admission),
             lifecycle,
@@ -86,6 +86,7 @@ impl LocalSessionService {
 impl super::LocalSessionHandle {
     pub(super) async fn persisted_permission(&self) -> Result<Option<SessionPermission>> {
         let page = self
+            .services
             .store
             .read_domain_states(&self.session_id, None, Some(SessionPermission::DOMAIN))
             .await

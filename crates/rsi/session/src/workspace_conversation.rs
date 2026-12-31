@@ -40,6 +40,7 @@ impl LocalSessionService {
             ));
         }
         let workspace = self
+            .services
             .workspace
             .get(&chat.workspace_id)
             .await
@@ -89,7 +90,8 @@ impl LocalSessionService {
         )
         .map_err(|e| SessionError::Backend(e.to_string()))?;
         self.check_origin()?;
-        self.store
+        self.services
+            .store
             .commit_agent(AtomicAgentCommit {
                 sessions: vec![AtomicSessionAppend {
                     session_id: session_id.clone(),
@@ -123,6 +125,7 @@ impl LocalSessionService {
         request: OpenWorkspaceConversation,
     ) -> Result<Arc<dyn SessionHandle>> {
         let workspace = self
+            .services
             .workspace
             .get(&request.workspace_id)
             .await
@@ -135,6 +138,7 @@ impl LocalSessionService {
             let mut after = None;
             loop {
                 let page = self
+                    .services
                     .store
                     .list_session_activity(
                         &rsi_execution::ExecutionLocations::all(),

@@ -16,7 +16,7 @@ impl WorkspaceEnvironment for LocalSessionService {
         header: &SessionHeader,
         execution: &ExecutionLease,
     ) -> Result<Vec<PathBuf>> {
-        let record = match self.workspace.get(workspace).await {
+        let record = match self.services.workspace.get(workspace).await {
             Ok(record) => record,
             Err(WorkspaceError::Unknown(_)) => return Ok(Vec::new()),
             Err(_) => return Err(TurnError::ExecutionUnavailable),

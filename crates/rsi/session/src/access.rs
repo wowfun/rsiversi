@@ -6,11 +6,11 @@ use super::{
 impl LocalSessionService {
     pub(super) fn visibility_changes(&self) -> futures_util::stream::BoxStream<'static, ()> {
         use futures_util::StreamExt as _;
-        let locations = self.resolver.as_ref().map_or_else(
+        let locations = self.services.resolver.as_ref().map_or_else(
             || futures_util::stream::pending().boxed(),
             |resolver| resolver.visibility_changes(&self.origin),
         );
-        let Some(policy) = self.protection.clone() else {
+        let Some(policy) = self.services.protection.clone() else {
             return locations;
         };
         let mut protection = policy.catalog_generation();
@@ -43,6 +43,7 @@ impl LocalSessionService {
         match scope {
             None => Ok(None),
             Some(scope) => self
+                .services
                 .protection
                 .as_ref()
                 .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?
@@ -61,7 +62,7 @@ impl LocalSessionService {
         &self,
         location: &rsi_workspace_protocol::ExecutionLocation,
     ) -> Result<Option<rsi_execution::ExecutionOperation>> {
-        admit_execution(self.resolver.as_ref(), &self.origin, location)
+        admit_execution(self.services.resolver.as_ref(), &self.origin, location)
     }
     pub(super) fn bind_handle(
         &self,
@@ -120,8 +121,8 @@ impl LocalSessionHandle {
     pub(super) fn credential_is_host_owner(&self) -> Result<bool> {
         credential_is_host_owner(
             &self.origin,
-            self.browser_slot,
-            self.plugin_context.as_ref(),
+            self.services.browser_slot,
+            self.services.plugin_context.as_ref(),
         )
     }
 
@@ -140,6 +141,7 @@ impl LocalSessionHandle {
         match &self.scope {
             None => Ok(None),
             Some(scope) => self
+                .services
                 .protection
                 .as_ref()
                 .ok_or(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized))?
@@ -155,7 +157,7 @@ impl LocalSessionHandle {
     }
 
     pub(super) fn execution_lease(&self) -> Result<Option<rsi_execution::ExecutionLease>> {
-        if let Some(resolver) = &self.resolver {
+        if let Some(resolver) = &self.services.resolver {
             resolver
                 .lease(self.origin.clone(), self.coordinates.location())
                 .map(Some)
@@ -182,7 +184,7 @@ impl LocalSessionHandle {
             self.protection_lease_for(&self.origin)?;
         }
         admit_execution(
-            self.resolver.as_ref(),
+            self.services.resolver.as_ref(),
             &self.origin,
             self.coordinates.location(),
         )
@@ -221,7 +223,7 @@ pub(super) enum RecentStart<'a> {
 impl LocalSessionService {
     pub(super) fn visibility(&self) -> Result<rsi_execution::ExecutionVisibility> {
         self.check_origin()?;
-        match &self.resolver {
+        match &self.services.resolver {
             Some(resolver) => resolver.visibility(&self.origin).map_err(SessionError::Api),
             None => Ok(rsi_execution::ExecutionVisibility::new(
                 rsi_execution::ExecutionLocations::only(std::collections::BTreeSet::from([
@@ -301,6 +303,7 @@ impl LocalSessionService {
         let mut leases = Vec::new();
         loop {
             let page = self
+                .services
                 .store
                 .list_recent_sessions(
                     visibility.locations(),
@@ -370,11 +373,11 @@ impl LocalSessionHandle {
     ) -> Result<(StreamRead, Option<rsi_execution::ExecutionOperation>)> {
         let protected = self.protection_lease_for(&self.origin)?;
         let admission = admit_execution(
-            self.resolver.as_ref(),
+            self.services.resolver.as_ref(),
             &self.origin,
             self.coordinates.location(),
         )?;
-        if self.projection_stopped.is_cancelled() {
+        if self.services.projection_stopped.is_cancelled() {
             return Err(SessionError::ShuttingDown);
         }
         let activity = self.lifecycle.read()?;
@@ -397,7 +400,7 @@ impl LocalSessionHandle {
         use futures_util::{StreamExt as _, future::OptionFuture};
         use tokio_util::sync::CancellationToken;
         // Retain only access, never the draft handle or composition pin.
-        let resolver = self.resolver.clone();
+        let resolver = self.services.resolver.clone();
         let origin = self.origin.clone();
         let location = self.coordinates.location().clone();
         let StreamRead {
@@ -405,13 +408,13 @@ impl LocalSessionHandle {
             protected,
         } = read;
         let retiring = activity.retiring().clone();
-        let stopped = self.projection_stopped.clone();
+        let stopped = self.services.projection_stopped.clone();
         let (demand, mut requests) =
             tokio::sync::mpsc::channel::<tokio::sync::oneshot::Sender<Option<Result<T>>>>(1);
         let worker_stopped = stopped.clone();
         let worker_protected = protected.clone();
         let worker_revoked = origin.revoked_token().cloned();
-        self.execution.spawn_detached(async move {
+        self.services.execution.spawn_detached(async move {
             let read = activity;
             let cancelled = async {
                 tokio::select! {

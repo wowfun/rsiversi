@@ -3,7 +3,8 @@ use rsi_agent_references::{ReferenceError, References};
 
 impl LocalSessionHandle {
     pub(super) fn reference_owner(&self) -> Result<&References> {
-        self.references
+        self.services
+            .references
             .as_deref()
             .ok_or_else(|| SessionError::NotFound("Session reference owner".into()))
     }

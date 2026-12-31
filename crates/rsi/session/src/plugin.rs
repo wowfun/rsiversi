@@ -111,8 +111,9 @@ impl PluginFactory for SessionFactory {
         let service =
             service.with_spill(move || context.lookup_local::<rsi_spill::SpillStoreContract>());
         let mut service = service;
-        service.plugin_context = Some(plan.context().clone());
-        service.browser_slot = Some(self.browser_slot);
+        let services = Arc::make_mut(&mut service.services);
+        services.plugin_context = Some(plan.context().clone());
+        services.browser_slot = Some(self.browser_slot);
         let service = Arc::new(service);
         plan.provide_local::<rsi_session_protocol::FrozenSessionOwnerContract>(service.clone())?;
         let cleanup = service.clone();

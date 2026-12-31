@@ -28,10 +28,13 @@ impl LocalSessionHandle {
         observed: Option<ObservationCursor>,
     ) -> Result<ProjectionSnapshot> {
         let _draft = self.begin_draft_activity()?;
-        let reservation = self.projection_retention.reserve_capture()?;
-        let cancellation = self.projection_stopped.child_token();
+        let reservation = self.services.projection_retention.reserve_capture()?;
+        let cancellation = self.services.projection_stopped.child_token();
         let _guard = cancellation.clone().drop_guard();
-        let deadline = self.execution.deadline_after(Duration::from_secs(30));
+        let deadline = self
+            .services
+            .execution
+            .deadline_after(Duration::from_secs(30));
         let capture = async {
             let captured = {
                 let state = self.reconciled_state().await?;
@@ -53,11 +56,12 @@ impl LocalSessionHandle {
             };
             let snapshot = if let Some((adapter, context)) = captured {
                 adapter
-                    .snapshot(&context, &self.execution, cancellation.clone())
+                    .snapshot(&context, &self.services.execution, cancellation.clone())
                     .await
                     .map_err(|error| SessionError::Invalid(error.to_string()))?
             } else {
-                self.projection_service
+                self.services
+                    .projection_service
                     .projection_snapshot(self.session_id(), observed)
                     .await
                     .map_err(map_turn_error)?
@@ -77,6 +81,7 @@ impl LocalSessionHandle {
         let (read, _admission) = self.begin_stream()?;
         let mut draft_changes = self.projection_changes.subscribe();
         let mut durable_changes = self
+            .services
             .projection_service
             .watch_projection_changes(self.session_id())
             .map_err(map_turn_error)?;
@@ -107,7 +112,7 @@ impl LocalSessionHandle {
                     (&mut observed, cursor)
                 {
                     if minimum.fact_seq <= fact_seq && minimum.control_seq <= control_seq {
-                        let current = handle.turns.generation_status(handle.session_id()).await
+                        let current = handle.services.turns.generation_status(handle.session_id()).await
                             .map_err(map_turn_error)?
                             .map(|status| (status.rebuilding, status.rejection))
                             .unwrap_or_default();

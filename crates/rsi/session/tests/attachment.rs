@@ -1994,12 +1994,22 @@ async fn attach_and_history_need_only_the_durable_store() {
         "finite read spawned a task"
     );
     drop(read);
+    let store_owners = Arc::strong_count(&store);
     let handle = application.attach(&session_id).await.unwrap();
     let snapshot = handle.header().await.unwrap();
     assert_eq!(*snapshot, header);
     assert!(Arc::ptr_eq(&snapshot, &handle.header().await.unwrap()));
     let reads = store.activity_read_counts().2;
-    let peer = application.attach(&session_id).await.unwrap();
+    let client = rsi_session_protocol::SessionIngress::scoped(
+        &application,
+        rsi_api_protocol::CallOrigin::Local,
+    );
+    let peer = client.attach(&session_id).await.unwrap();
+    assert_eq!(
+        Arc::strong_count(&store),
+        store_owners,
+        "callers share the generation's Store reference"
+    );
     assert_eq!(
         store.activity_read_counts().2,
         reads,

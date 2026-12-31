@@ -38,7 +38,8 @@ impl LocalSessionHandle {
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
         let request_id = request.request_id.clone();
-        self.goals
+        self.services
+            .goals
             .as_ref()
             .ok_or_else(|| SessionError::NotFound("Goal controller".into()))?
             .control_with_activation(Arc::new(self.clone()), request, activate_edit)
@@ -50,7 +51,10 @@ impl LocalSessionHandle {
     }
 
     fn continuation_service(&self) -> GoalResult<&Arc<dyn SessionContinuations>> {
-        self.continuations.as_ref().ok_or(GoalError::Unavailable)
+        self.services
+            .continuations
+            .as_ref()
+            .ok_or(GoalError::Unavailable)
     }
 
     async fn goal_snapshot(&self) -> GoalResult<GoalSnapshot> {
@@ -75,7 +79,7 @@ impl LocalSessionHandle {
                     )
                 } else {
                     drop(state);
-                    let page = self
+                    let page = self.services
                         .store
                         .read_domain_states(self.session_id(), None, Some(GOAL_DOMAIN))
                         .await
@@ -117,7 +121,8 @@ impl LocalSessionHandle {
             SubmitSession::Fresh(draft.freeze())
         } else {
             SubmitSession::Resume(
-                self.turns
+                self.services
+                    .turns
                     .prepare_resume(self.session_id())
                     .await
                     .map_err(turn_error)?,
@@ -141,6 +146,7 @@ impl LocalSessionHandle {
 
     async fn goal_round_outcome(&self, message: &MessageId) -> GoalResult<Option<RoundSettlement>> {
         let receipt = self
+            .services
             .turns
             .message_status(self.session_id(), message)
             .await
@@ -154,6 +160,7 @@ impl LocalSessionHandle {
             MessageState::Discarded { .. } => Ok(Some(RoundSettlement::Discarded)),
             MessageState::Claimed { turn_id, .. } => {
                 let outcome = self
+                    .services
                     .turns
                     .outcome(self.session_id(), &turn_id)
                     .await
@@ -253,6 +260,7 @@ impl GoalSession for LocalSessionHandle {
         input: Option<ContinuationInput>,
     ) -> GoalResult<DomainMutationReceipt> {
         let prepared = self
+            .services
             .turns
             .prepare_resume(self.session_id())
             .await
@@ -283,7 +291,12 @@ impl GoalSession for LocalSessionHandle {
     }
 
     async fn message_status(&self, message: &MessageId) -> GoalResult<Option<MessageReceipt>> {
-        match self.turns.message_status(self.session_id(), message).await {
+        match self
+            .services
+            .turns
+            .message_status(self.session_id(), message)
+            .await
+        {
             Ok(receipt) => Ok(Some(receipt)),
             Err(TurnError::MessageNotFound { .. } | TurnError::SessionNotFound(_)) => Ok(None),
             Err(error) => Err(turn_error(error)),
@@ -296,6 +309,7 @@ impl GoalSession for LocalSessionHandle {
         cancellation: CancellationToken,
     ) -> GoalResult<RoundSettlement> {
         let mut changes = self
+            .services
             .projection_service
             .watch_projection_changes(self.session_id())
             .map_err(turn_error)?;
@@ -333,7 +347,8 @@ impl GoalSession for LocalSessionHandle {
     }
 
     async fn cancel(&self, message: &MessageId) -> GoalResult<()> {
-        self.turns
+        self.services
+            .turns
             .cancel_target(
                 self.session_id(),
                 CancelTarget::Message(message.clone()),
