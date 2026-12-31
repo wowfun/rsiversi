@@ -84,6 +84,7 @@ impl NativeCatalog {
         source: &Path,
         expected: Option<&str>,
     ) -> Result<ResolvedFactory, LoaderError> {
+        let _admission = self.try_reserve_load()?;
         self.inner
             .modules
             .lock()

@@ -14,6 +14,13 @@ callback, live-instance, finalizer, destruction, staging-byte, and durable-byte
 admission. The source path is caller-selected authority, not an allowlist.
 Artifacts are trusted process code.
 
+A synchronous load borrows its admission from its own catalog for the
+entire call. All handles on the catalog share one limit. Check the cache
+directory identity once at admission, before reading the selected path.
+Staging and publication recheck their own filesystem boundaries. The
+loader releases admission on every return, including source and entry
+failures. A timed-out worker keeps its own callback resources.
+
 `load_exact(path, expected_sha256)` additionally fences loading to one explicit
 lowercase SHA-256 selected by the caller. It validates the digest before admission
 or source I/O, then checks each source identity selected by the bounded load/rekey

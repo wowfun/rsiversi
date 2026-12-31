@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 const MAX_CALLBACK_TIMEOUT: Duration = Duration::from_hours(24);
 const MAX_CACHE_ARTIFACTS: usize = 65_536;
@@ -144,8 +144,8 @@ pub(super) struct CatalogInner {
     ledger: Arc<CatalogLedger>,
     pub(super) host_resources: Arc<HostResourceLedger>,
     executor: NativeExecutor,
-    load_admission: Arc<Semaphore>,
-    load_stats: Arc<LoadStats>,
+    load_admission: Semaphore,
+    load_stats: LoadStats,
     cache_commit: Mutex<()>,
     cache_poisoned: AtomicBool,
     cache_directory_claim: CacheDirectoryClaim,
@@ -176,20 +176,14 @@ struct LoadStats {
     rejected: AtomicU64,
 }
 
-#[derive(Clone)]
-pub(super) struct LoadAdmission {
-    inner: Arc<LoadAdmissionInner>,
+struct LoadAdmission<'a> {
+    _permit: SemaphorePermit<'a>,
+    active: &'a AtomicUsize,
 }
 
-struct LoadAdmissionInner {
-    authority: Arc<Semaphore>,
-    _permit: OwnedSemaphorePermit,
-    stats: Arc<LoadStats>,
-}
-
-impl Drop for LoadAdmissionInner {
+impl Drop for LoadAdmission<'_> {
     fn drop(&mut self) {
-        self.stats.active.fetch_sub(1, Ordering::Relaxed);
+        self.active.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
@@ -260,7 +254,7 @@ impl NativeCatalog {
         }
         let ledger = Arc::new(CatalogLedger::new(options.limits.clone(), cache_entries));
         let host_resources = HostResourceLedger::new(&options.limits);
-        let load_admission = Arc::new(Semaphore::new(options.limits.maximum_concurrent_callbacks));
+        let load_admission = Semaphore::new(options.limits.maximum_concurrent_callbacks);
         let executor = NativeExecutor::new(
             options.limits.maximum_concurrent_callbacks,
             options.limits.maximum_concurrent_destructions,
@@ -276,7 +270,7 @@ impl NativeCatalog {
                 host_resources,
                 executor,
                 load_admission,
-                load_stats: Arc::new(LoadStats::default()),
+                load_stats: LoadStats::default(),
                 cache_commit: Mutex::new(()),
                 cache_poisoned: AtomicBool::new(false),
                 cache_directory_claim,
@@ -392,8 +386,7 @@ impl NativeCatalog {
 
     /// Admits, verifies, stages, maps, and describes one trusted artifact.
     pub fn load(&self, source: impl AsRef<Path>) -> Result<ResolvedFactory, LoaderError> {
-        let admission = self.try_reserve_load()?;
-        self.load_admitted(source, &admission)
+        self.load_inner(source.as_ref(), None)
     }
 
     /// Loads only the caller-selected top-level SHA-256, checked before native code runs.
@@ -412,64 +405,31 @@ impl NativeCatalog {
                 "expected native digest must be lowercase SHA-256 hex".into(),
             ));
         }
-        let _admission = self.try_reserve_load()?;
-        self.ensure_cache_healthy()?;
         self.load_inner(source.as_ref(), Some(expected_sha256))
     }
 
-    pub(super) fn try_reserve_load(&self) -> Result<LoadAdmission, LoaderError> {
+    fn try_reserve_load(&self) -> Result<LoadAdmission<'_>, LoaderError> {
+        let stats = &self.inner.load_stats;
+        let reject = |error| {
+            stats.rejected.fetch_add(1, Ordering::Relaxed);
+            error
+        };
         if self.has_retained_failed_finalization() {
-            self.inner
-                .load_stats
-                .rejected
-                .fetch_add(1, Ordering::Relaxed);
-            return Err(LoaderError::FinalizationPoisoned);
+            return Err(reject(LoaderError::FinalizationPoisoned));
         }
-        if let Err(error) = self.ensure_cache_healthy() {
-            self.inner
-                .load_stats
-                .rejected
-                .fetch_add(1, Ordering::Relaxed);
-            return Err(error);
-        }
-        let permit = Arc::clone(&self.inner.load_admission)
-            .try_acquire_owned()
-            .map_err(|_| {
-                self.inner
-                    .load_stats
-                    .rejected
-                    .fetch_add(1, Ordering::Relaxed);
-                if self.has_retained_failed_finalization() {
-                    LoaderError::FinalizationPoisoned
-                } else {
-                    LoaderError::Busy { operation: "load" }
-                }
-            })?;
-        let active = self.inner.load_stats.active.fetch_add(1, Ordering::Relaxed) + 1;
-        self.inner
-            .load_stats
-            .peak
-            .fetch_max(active, Ordering::Relaxed);
+        self.ensure_cache_healthy().map_err(reject)?;
+        let permit = self.inner.load_admission.try_acquire().map_err(|error| {
+            reject(match error {
+                tokio::sync::TryAcquireError::Closed => LoaderError::FinalizationPoisoned,
+                tokio::sync::TryAcquireError::NoPermits => LoaderError::Busy { operation: "load" },
+            })
+        })?;
+        let active = stats.active.fetch_add(1, Ordering::Relaxed) + 1;
+        stats.peak.fetch_max(active, Ordering::Relaxed);
         Ok(LoadAdmission {
-            inner: Arc::new(LoadAdmissionInner {
-                authority: Arc::clone(&self.inner.load_admission),
-                _permit: permit,
-                stats: Arc::clone(&self.inner.load_stats),
-            }),
+            _permit: permit,
+            active: &stats.active,
         })
-    }
-
-    pub(super) fn load_admitted(
-        &self,
-        source: impl AsRef<Path>,
-        admission: &LoadAdmission,
-    ) -> Result<ResolvedFactory, LoaderError> {
-        debug_assert!(Arc::ptr_eq(
-            &admission.inner.authority,
-            &self.inner.load_admission
-        ));
-        self.ensure_cache_healthy()?;
-        self.load_inner(source.as_ref(), None)
     }
 
     fn source_digest(source: &Path) -> Result<String, LoaderError> {
@@ -698,6 +658,40 @@ impl StagedArtifact {
 
     fn reopen(&self) -> Result<File, LoaderError> {
         self.temporary.reopen()
+    }
+}
+
+#[cfg(test)]
+mod admission_tests {
+    use super::*;
+
+    #[test]
+    fn synchronous_loads_share_admission_and_release_it_on_source_failure() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut options = CatalogOptions::new(cache.path());
+        options.limits.maximum_concurrent_callbacks = 1;
+        let catalog = NativeCatalog::new(options).unwrap();
+        let other = catalog.clone();
+        let path = cache.path().join("missing");
+        let digest = "0".repeat(64);
+        let held = catalog.try_reserve_load().unwrap();
+        for result in [other.load(&path), other.load_exact(&path, &digest)] {
+            assert!(matches!(
+                result,
+                Err(LoaderError::Busy { operation: "load" })
+            ));
+        }
+        let stats = catalog.snapshot();
+        assert_eq!(stats.active_loads, 1);
+        assert_eq!(stats.rejected_loads, 2);
+        drop(held);
+        for result in [catalog.load(&path), other.load_exact(&path, &digest)] {
+            assert!(matches!(result, Err(LoaderError::Io(_))));
+        }
+        let stats = other.snapshot();
+        assert_eq!(stats.active_loads, 0);
+        assert_eq!(stats.peak_loads, 1);
+        assert_eq!(stats.rejected_loads, 2);
     }
 }
 
