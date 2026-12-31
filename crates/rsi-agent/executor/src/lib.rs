@@ -427,11 +427,10 @@ mod program;
 mod tool_settlement;
 
 use execution_support::{
-    CombinedCancellation, DriveFailure, admit_claim_execution, ai_failure,
-    apply_finalization_failure, bounded, combine_cancellation, context_failure, failed,
-    failure_outcome, fatal, image_ai_failure, image_operation_failure, next_effect_id,
-    next_effect_id_with_sample, publish_nonterminal_with_capacity_retry, publish_terminal,
-    run_executor_pool, tool_failure,
+    DriveFailure, admit_claim_execution, ai_failure, apply_finalization_failure, bounded,
+    context_failure, failed, failure_outcome, fatal, image_ai_failure, image_operation_failure,
+    next_effect_id, next_effect_id_with_sample, publish_nonterminal_with_capacity_retry,
+    publish_terminal, run_executor_pool, tool_failure,
 };
 
 #[derive(Debug)]
@@ -466,14 +465,6 @@ struct ModelStreamContext<'a> {
     lowered_cap: bool,
     cancellation: &'a CancellationToken,
     stop: &'a CancellationToken,
-}
-
-struct ImageStreamContext<'a> {
-    claim: &'a TurnClaim,
-    effect_id: &'a EffectId,
-    expected_outputs: usize,
-    stop: &'a CancellationToken,
-    combined: CombinedCancellation,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

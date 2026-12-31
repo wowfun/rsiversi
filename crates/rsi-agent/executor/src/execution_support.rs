@@ -234,48 +234,21 @@ pub(super) fn next_effect_id_with_sample() -> Result<(EffectId, u32)> {
     Ok((id, sample))
 }
 
-pub(super) struct CombinedCancellation {
-    token: CancellationToken,
-    listener: JoinHandle<()>,
-}
-
-impl CombinedCancellation {
-    pub(super) fn token(&self) -> CancellationToken {
-        self.token.clone()
-    }
-
-    pub(super) fn cancel(&self) {
-        self.token.cancel();
-    }
-}
-
-impl Drop for CombinedCancellation {
-    fn drop(&mut self) {
-        self.token.cancel();
-        self.listener.abort();
-    }
-}
-
-pub(super) fn combine_cancellation(
-    turn: &CancellationToken,
+pub(super) async fn with_cancellation<F: Future>(
+    parent: &CancellationToken,
     stop: &CancellationToken,
-) -> CombinedCancellation {
-    let combined = CancellationToken::new();
-    let output = combined.clone();
-    let done = combined.clone();
-    let turn = turn.clone();
-    let stop = stop.clone();
-    let listener = tokio::spawn(async move {
-        tokio::select! {
-            () = turn.cancelled() => output.cancel(),
-            () = stop.cancelled() => output.cancel(),
-            () = done.cancelled() => {}
-        }
-    });
-    CombinedCancellation {
-        token: combined,
-        listener,
+    operation: impl FnOnce(CancellationToken) -> F,
+) -> F::Output {
+    let child = parent.child_token();
+    let cancel = child.clone().drop_guard();
+    let mut running = std::pin::pin!(operation(child));
+    tokio::select! {
+        biased;
+        () = stop.cancelled() => {},
+        value = &mut running => return value,
     }
+    drop(cancel);
+    running.await
 }
 
 pub(super) fn context_failure(

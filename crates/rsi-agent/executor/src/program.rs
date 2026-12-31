@@ -18,15 +18,6 @@ pub(super) fn coordinator_sandbox(current: SandboxMode, arguments: &Value) -> Sa
     }
 }
 
-// The claim binds its exact identity, execution lease and location. This
-// borrow and its dispatcher end with the one started coordinator effect.
-struct CoordinatorScope<'a> {
-    claim: &'a TurnClaim,
-    parent: &'a EffectId,
-    standing: ResolvedTurnPolicy,
-    ceiling: SandboxMode,
-}
-
 fn scoped_tool(name: &str) -> bool {
     matches!(name, "bash" | "pwsh" | "write" | "edit" | "apply_patch")
 }
@@ -106,11 +97,11 @@ struct RequestInput {
     scheduling: ToolScheduling,
     name: String,
     arguments: Value,
-    cancellation: CancellationToken,
 }
 type Reply = oneshot::Sender<rsi_tools_protocol::Result<ToolResult>>;
 pub(super) struct Request {
     input: RequestInput,
+    cancellation: CancellationToken,
     reply: Reply,
     permit: OwnedSemaphorePermit,
 }
@@ -180,8 +171,8 @@ impl ProgramToolDispatcher for Dispatch {
                     scheduling: definition.scheduling(),
                     name,
                     arguments,
-                    cancellation,
                 },
+                cancellation,
                 reply,
                 permit,
             })
@@ -190,70 +181,68 @@ impl ProgramToolDispatcher for Dispatch {
         result.await.unwrap_or(Err(ToolError::OutcomeUnknown))
     }
 }
-impl Driver {
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "The coordinator and nested calls share exact claim, policy, pin and cancellation owners."
-    )]
+
+impl ToolBatch<'_> {
     pub(super) async fn start_tool(
         &self,
         effect_id: &EffectId,
         prepared: Box<dyn PreparedToolCall>,
         identity: &ToolResultIdentity,
-        composition: &AgentCompositionPin,
-        claim: &TurnClaim,
-        job_scope: Option<&JobScopeAuthority>,
         scheduling: ToolScheduling,
-        turn_policy: ResolvedTurnPolicy,
-        cancellation: &CancellationToken,
-        stop: &CancellationToken,
         coordinator: Option<(&mut ModelContextState, SandboxMode)>,
     ) -> std::result::Result<(ToolResult, Vec<SettledToolCall>), DriveFailure> {
-        let Some((fold, sandbox)) = coordinator else {
-            return self
-                .start_tool_raw(
-                    effect_id,
-                    prepared,
-                    identity,
-                    composition,
-                    claim,
-                    job_scope,
-                    scheduling,
-                    turn_policy.sandbox,
-                    cancellation,
-                    stop,
-                    None,
-                )
-                .await
-                .map(|result| (result, vec![]));
-        };
+        if let Some(scope) = coordinator {
+            return execution_support::with_cancellation(self.cancellation, self.stop, |token| {
+                self.run_coordinator(effect_id, prepared, identity, scheduling, scope, token)
+            })
+            .await;
+        }
+        self.driver
+            .start_tool_raw(
+                effect_id,
+                prepared,
+                identity,
+                self.composition,
+                self.claim,
+                self.jobs,
+                scheduling,
+                self.policy.sandbox,
+                self.cancellation,
+                self.stop,
+                None,
+            )
+            .await
+            .map(|result| (result, vec![]))
+    }
+
+    #[allow(clippy::too_many_lines)] // Poll the coordinator and its nested effects on one task.
+    async fn run_coordinator(
+        &self,
+        effect_id: &EffectId,
+        prepared: Box<dyn PreparedToolCall>,
+        identity: &ToolResultIdentity,
+        scheduling: ToolScheduling,
+        (fold, sandbox): (&mut ModelContextState, SandboxMode),
+        token: CancellationToken,
+    ) -> std::result::Result<(ToolResult, Vec<SettledToolCall>), DriveFailure> {
         // The permit on every Request bounds both queued and executing calls.
         let (sender, mut receiver) = mpsc::unbounded_channel();
-        let combined = combine_cancellation(cancellation, stop);
-        let token = combined.token();
-        let run = self.start_tool_raw(
+        let run = self.driver.start_tool_raw(
             effect_id,
             prepared,
             identity,
-            composition,
-            claim,
-            job_scope,
+            self.composition,
+            self.claim,
+            self.jobs,
             scheduling,
             sandbox,
             &token,
-            stop,
+            self.stop,
             Some(sender),
         );
         tokio::pin!(run);
         // One task polls all nested calls. FIFO admission gives each request
         // its ordinal before releasing the cursor for actual Tool execution.
-        let scope = CoordinatorScope {
-            claim,
-            parent: effect_id,
-            standing: turn_policy,
-            ceiling: sandbox,
-        };
         let fold = Cursor::new(fold);
         let mut active = FuturesUnordered::new();
         let mut ordinal = 0_u32;
@@ -307,7 +296,7 @@ impl Driver {
                         let reply: Reply = reply;
                         match outcome {
                             Ok((result, fact)) => {
-                                if composition.contributions().entries().iter().any(|entry| {
+                                if self.composition.contributions().entries().iter().any(|entry| {
                                     matches!(entry.kind(), rsi_agent_composition_protocol::ContributionKind::PostTool(scope, _) if scope.matches(&fact))
                                 }) {
                                     settled.push(fact);
@@ -332,7 +321,7 @@ impl Driver {
                                 }
                                 deferred = None;
                                 closed = true;
-                                combined.cancel();
+                                token.cancel();
                             }
                         }
                         continue;
@@ -346,7 +335,7 @@ impl Driver {
                     },
                 }
             };
-            if request.input.cancellation.is_cancelled() {
+            if request.cancellation.is_cancelled() {
                 let _ = request.reply.send(Err(ToolError::Cancelled));
                 continue;
             }
@@ -360,72 +349,75 @@ impl Driver {
             ordinal = ordinal
                 .checked_add(1)
                 .ok_or_else(|| fatal("program ordinal exhausted"))?;
-            let nested = self.run_program_call(
-                &scope,
-                ordinal,
-                composition,
-                job_scope,
-                &fold,
-                request.input,
-                &token,
-                stop,
-            );
+            let parent = &token;
+            let cursor = &fold;
             active.push(async move {
                 let _permit = request.permit;
-                (request.reply, nested.await)
+                let nested =
+                    execution_support::with_cancellation(parent, &request.cancellation, |child| {
+                        self.run_program_call(
+                            effect_id,
+                            ordinal,
+                            sandbox,
+                            cursor,
+                            request.input,
+                            child,
+                        )
+                    })
+                    .await;
+                (request.reply, nested)
             });
         }
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Nested admission keeps the original claim pin, policy, evidence fold and cancellation explicit."
-    )]
     async fn run_program_call(
         &self,
-        scope: &CoordinatorScope<'_>,
+        parent: &EffectId,
         ordinal: u32,
-        composition: &AgentCompositionPin,
-        job_scope: Option<&JobScopeAuthority>,
+        ceiling: SandboxMode,
         fold: &Cursor<&mut ModelContextState>,
         request: RequestInput,
-        cancellation: &CancellationToken,
-        stop: &CancellationToken,
+        token: CancellationToken,
     ) -> std::result::Result<(ToolResult, SettledToolCall), DriveFailure> {
-        let claim = scope.claim;
-        let mut turn_policy = scope.standing;
+        let claim = &*self.claim;
+        let composition = self.composition;
+        let mut turn_policy = self.policy;
         if scoped_tool(&request.name) {
-            turn_policy.sandbox = scope.ceiling;
+            turn_policy.sandbox = ceiling;
         }
-        let combined = combine_cancellation(cancellation, &request.cancellation);
-        let token = combined.token();
         rsi_counters::observe!(Locking);
         let mut cursor = fold.lock().await;
         let origin = ToolOrigin::Program {
-            parent_effect_id: scope.parent.clone(),
+            parent_effect_id: parent.clone(),
             ordinal,
         };
+        let call = ToolCall {
+            id: next_effect_id().map_err(fatal)?.to_string(),
+            name: request.name,
+            arguments: request.arguments,
+        };
+        let preparation = token.child_token();
+        let cancel = preparation.clone().drop_guard();
         let pending = self
+            .driver
             .prepare_tool_call(
                 origin,
                 claim,
                 composition,
-                ToolInput::Nested(ToolCall {
-                    id: next_effect_id().map_err(fatal)?.to_string(),
-                    name: request.name,
-                    arguments: request.arguments,
-                }),
+                ToolInput::Nested(call),
                 request.scheduling,
                 false,
                 turn_policy,
-                &token,
-                stop,
+                preparation,
+                self.stop,
             )
             .await?;
+        drop(cancel);
         let pending = match pending {
             ToolPreparation::Ready(pending) => pending,
             ToolPreparation::ShortCircuit(short) => {
                 let fact = self
+                    .driver
                     .execute_short_circuit_tool(claim, composition, &mut cursor, short)
                     .await?;
                 let SessionFactBody::ToolResult { result, .. } = fact.settlement().body() else {
@@ -435,6 +427,7 @@ impl Driver {
             }
             ToolPreparation::Rejected(body) => {
                 let fact = self
+                    .driver
                     .publish_tool_rejection(claim, &mut cursor, *body)
                     .await?;
                 let SessionFactBody::ToolRejected { rejection, .. } = fact.settlement().body()
@@ -452,28 +445,31 @@ impl Driver {
             }
         };
         let prepared = self
+            .driver
             .publish_tool_start(claim, composition, &mut cursor, pending)
             .await?;
         drop(cursor);
         let (effect_id, identity) = intent_key(prepared.intent.body());
         let result = self
+            .driver
             .start_tool_raw(
                 effect_id,
                 prepared.prepared,
                 identity,
                 composition,
                 claim,
-                job_scope,
+                self.jobs,
                 request.scheduling,
                 turn_policy.sandbox,
                 &token,
-                stop,
+                self.stop,
                 None,
             )
             .await?;
         rsi_counters::observe!(Locking);
         let mut cursor = fold.lock().await;
         let fact = self
+            .driver
             .publish_tool_result(claim, composition, &mut cursor, prepared.intent, result)
             .await?;
         let SessionFactBody::ToolResult { result, .. } = fact.settlement().body() else {

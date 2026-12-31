@@ -258,18 +258,11 @@ impl ToolBatch<'_> {
             .await?;
         let (effect_id, identity) = intent_key(prepared.intent.body());
         let (result, nested_results) = match self
-            .driver
             .start_tool(
                 effect_id,
                 prepared.prepared,
                 identity,
-                composition,
-                claim,
-                self.jobs,
                 scheduling,
-                self.policy,
-                self.cancellation,
-                self.stop,
                 match prepared.intent.body() {
                     SessionFactBody::ToolIntent {
                         program_role: rsi_tools_protocol::ToolProgramRole::Coordinator,
@@ -337,19 +330,21 @@ impl ToolBatch<'_> {
         scheduling: ToolScheduling,
         classify: bool,
     ) -> impl Future<Output = DriveResult<ToolPreparation>> {
-        self.driver.prepare_tool_call(
-            rsi_agent_session_protocol::ToolOrigin::Model {
-                effect_id: self.source.clone(),
-            },
-            self.claim,
-            self.composition,
-            ToolInput::Model(call),
-            scheduling,
-            classify,
-            self.policy,
-            self.cancellation,
-            self.stop,
-        )
+        execution_support::with_cancellation(self.cancellation, self.stop, move |token| {
+            self.driver.prepare_tool_call(
+                rsi_agent_session_protocol::ToolOrigin::Model {
+                    effect_id: self.source.clone(),
+                },
+                self.claim,
+                self.composition,
+                ToolInput::Model(call),
+                scheduling,
+                classify,
+                self.policy,
+                token,
+                self.stop,
+            )
+        })
     }
 
     async fn prepare_next(

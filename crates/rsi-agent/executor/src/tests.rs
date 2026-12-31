@@ -2397,3 +2397,51 @@ async fn checkpoint_replays_queued_history_hidden_from_the_execution_cursor() {
         canonical.checkpoint().unwrap().as_ref()
     );
 }
+
+#[tokio::test]
+async fn scoped_cancellation_drains_only_the_current_preparation() {
+    let parent = CancellationToken::new();
+    let sibling = parent.child_token();
+    let stop = CancellationToken::new();
+    let operation = execution_support::with_cancellation(&parent, &stop, async |child| {
+        child.cancelled().await;
+        tokio::task::yield_now().await;
+        42
+    });
+    let mut running = std::pin::pin!(operation);
+    assert!(futures_util::poll!(running.as_mut()).is_pending());
+    stop.cancel();
+    assert_eq!(running.await, 42);
+    let already_stopped =
+        execution_support::with_cancellation(&parent, &stop, async |child| child.is_cancelled())
+            .await;
+    assert!(
+        already_stopped,
+        "an already withdrawn caller must start cancelled"
+    );
+    assert!(!parent.is_cancelled());
+    assert!(!sibling.is_cancelled());
+    let stop = CancellationToken::new();
+    let mut escaped = None;
+    {
+        let operation = execution_support::with_cancellation(&parent, &stop, async |child| {
+            escaped = Some(child.clone());
+            std::future::pending::<()>().await;
+        });
+        let mut running = std::pin::pin!(operation);
+        assert!(futures_util::poll!(running.as_mut()).is_pending());
+    }
+    assert!(escaped.unwrap().is_cancelled());
+    assert!(!sibling.is_cancelled());
+    let mut running = std::pin::pin!(execution_support::with_cancellation(
+        &parent,
+        &stop,
+        async |child| {
+            child.cancelled().await;
+        }
+    ));
+    assert!(futures_util::poll!(running.as_mut()).is_pending());
+    parent.cancel();
+    running.await;
+    assert!(!stop.is_cancelled());
+}

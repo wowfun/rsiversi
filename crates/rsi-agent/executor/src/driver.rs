@@ -465,6 +465,7 @@ impl Driver {
         mut max_tokens: bool,
         stop: &CancellationToken,
     ) -> std::result::Result<(), DriveFailure> {
+        let cancellation = self.turns.cancellation(claim).map_err(fatal)?;
         let mut slot = AttemptSlot::First;
         let mut selection =
             rsi_agent_session_protocol::ModelSelection::baseline(claim.header().settings());
@@ -481,7 +482,6 @@ impl Driver {
             if stop.is_cancelled() {
                 return Err(DriveFailure::Stopped);
             }
-            let cancellation = self.turns.cancellation(claim).map_err(fatal)?;
             if cancellation.is_cancelled() {
                 return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
             }
@@ -802,58 +802,41 @@ impl Driver {
         )
         .await?;
 
-        let combined = combine_cancellation(&cancellation, stop);
-        let stream = match prepared.start(combined.token()).await {
-            Ok(stream) => stream,
-            Err(error) => {
-                combined.cancel();
+        execution_support::with_cancellation(&cancellation, stop, |token| async move {
+            let stream = prepared.start(token).await.map_err(|error| {
                 if stop.is_cancelled() {
-                    return Err(DriveFailure::Stopped);
+                    DriveFailure::Stopped
+                } else {
+                    image_ai_failure(&error, Vec::new())
                 }
-                return Err(image_ai_failure(&error, Vec::new()));
-            }
-        };
-        self.consume_image_stream(
-            fold,
-            ImageStreamContext {
-                claim,
-                effect_id: &effect_id,
-                expected_outputs,
-                stop,
-                combined,
-            },
-            stream,
-        )
+            })?;
+            self.consume_image_stream(claim, fold, &effect_id, expected_outputs, stop, stream)
+                .await
+        })
         .await
     }
 
-    pub(super) async fn consume_image_stream(
+    async fn consume_image_stream(
         &self,
+        claim: &TurnClaim,
         fold: &mut ModelContextState,
-        attempt: ImageStreamContext<'_>,
+        effect_id: &EffectId,
+        expected_outputs: usize,
+        stop: &CancellationToken,
         mut stream: rsi_ai_protocol::ImageStream,
     ) -> std::result::Result<(), DriveFailure> {
-        let ImageStreamContext {
-            claim,
-            effect_id,
-            expected_outputs,
-            stop,
-            combined,
-        } = attempt;
         let mut assembler = ImageAssembler::new();
         let mut media = Vec::with_capacity(expected_outputs);
         loop {
             let event = match stream.next().await {
                 Some(Ok(event)) => event,
                 Some(Err(error)) => {
-                    combined.cancel();
                     if stop.is_cancelled() {
                         return Err(DriveFailure::Stopped);
                     }
                     return Err(image_ai_failure(&error, media));
                 }
                 None => {
-                    combined.cancel();
                     return Err(image_operation_failure(
                         media,
                         "provider.missing_terminal",
@@ -905,7 +888,6 @@ impl Driver {
                 media.push(reference);
             }
             if matches!(event, ImageEvent::Finished) {
-                combined.cancel();
                 let completed_outputs = assembler.completed_count();
                 let _output = assembler.finish().map_err(|error| {
                     image_operation_failure(media.clone(), error.code(), error.to_string())
@@ -1214,7 +1196,7 @@ impl Driver {
         scheduling: ToolScheduling,
         classify: bool,
         turn_policy: ResolvedTurnPolicy,
-        cancellation: &CancellationToken,
+        cancellation: CancellationToken,
         stop: &CancellationToken,
     ) -> std::result::Result<ToolPreparation, DriveFailure> {
         if stop.is_cancelled() {
@@ -1291,7 +1273,7 @@ impl Driver {
                     require_approval: turn_policy.require_approval || needs_elevation,
                 },
                 &origin,
-                cancellation,
+                &cancellation,
                 stop,
             )
             .await?;
@@ -1322,7 +1304,6 @@ impl Driver {
                 claim.working_coordinates().location(),
                 rsi_agent_session_protocol::ExecutionLocation::Local
             );
-        let combined = combine_cancellation(cancellation, stop);
         let execution_review = if native_short_circuit.is_none() {
             let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
                 .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
@@ -1336,7 +1317,7 @@ impl Driver {
             let cwd = std::path::PathBuf::from(claim.working_coordinates().path());
             prepared
                 .prepare_execution(ToolStart {
-                    cancellation: combined.token(),
+                    cancellation: cancellation.clone(),
                     policy: ToolExecutionPolicy {
                         mode: native_mode,
                         cwd: cwd.clone(),
@@ -1351,11 +1332,13 @@ impl Driver {
         } else {
             None
         };
-        let token = combined.token();
         let mut plan = prepared.native_plan();
         let mut gate = if let Some(source) = middleware {
             let output = plan.as_ref().and_then(|plan| plan.output);
-            Some(policy_stage(Arc::clone(source).prepare(&invocation, output, &token)).await?)
+            Some(
+                policy_stage(Arc::clone(source).prepare(&invocation, output, &cancellation))
+                    .await?,
+            )
         } else {
             None
         };
@@ -1424,7 +1407,7 @@ impl Driver {
                         )),
                     )
                     .map_err(|error| failed("approval.failed", error.to_string()))?;
-                    self.request_tool_approval(claim, request, gate.as_mut(), &token, stop)
+                    self.request_tool_approval(claim, request, gate.as_mut(), &cancellation, stop)
                         .await?
                 }
             };
@@ -1441,7 +1424,7 @@ impl Driver {
             .is_some_and(|outcome| outcome.decision == ApprovalDecision::Deny);
         let decision = match gate {
             Some(ToolGate::Ask { pending, .. }) => {
-                let decision = policy_stage(pending.answer(!denied, &token)).await;
+                let decision = policy_stage(pending.answer(!denied, &cancellation)).await;
                 // A user's refusal remains conclusive if the application loses its answer.
                 if denied {
                     decision.ok()
@@ -2079,12 +2062,7 @@ impl Driver {
                         reason: bounded(&failure.summary),
                     },
                     RetainedToolFailureKind::Cancelled => {
-                        if self
-                            .turns
-                            .cancellation(claim)
-                            .map_err(fatal)?
-                            .is_cancelled()
-                        {
+                        if cancellation.is_cancelled() {
                             TurnOutcome::Cancelled
                         } else {
                             TurnOutcome::Interrupted {

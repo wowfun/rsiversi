@@ -376,6 +376,12 @@ decision. Result publication stays per call because budget rejection and
 retained-result commit are independently owned by each identity.
 Every exact-prefix durability wait has a validated executor-local deadline, so
 a persistently unhealthy Store cannot occupy that executor indefinitely.
+A language claim observes one Turn cancellation token through retries,
+Steering and generation refresh. Each Tool preparation owns a child of the
+caller's cancellation token. The
+owning task forwards Host stop and polls the preparation through settlement.
+Leaving that scope also cancels any outstanding preparation work without
+cancelling the Turn, a sibling or a subsequent Tool body.
 Only calls whose resolved policy requires approval construct an approval review;
 the reviewed identity and arguments belong to the same prepared Tool request
 that execution subsequently consumes.
@@ -611,7 +617,9 @@ When a foreground coordinator completes with an internal call already started,
 the executor settles that call under its original timeout and cancellation before
 publishing the coordinator result. Coordinator completion alone does not cancel
 the nested effect or the Turn. Queued calls that have not started receive a closed
-dispatcher; actual Turn cancellation and Host stop remain authoritative.
+dispatcher. Each nested call has a child of the coordinator's cancellation
+token and observes its request's cancellation independently. The coordinator
+and the enclosing Turn continue to observe Host stop while draining children.
 
 An uncertain Tool effect produces `Interrupted` with Tool effect kind and no
 Tool result Fact. Retained recovery preserves this classification and never
@@ -626,6 +634,9 @@ before provider preparation and retains that finite operation through settlement
 Image preparation observes Host stop and durable Turn cancellation, with stop
 then cancellation taking precedence over a simultaneously ready preparation.
 Cancellation before preparation completes publishes no Image intent or start.
+An image attempt uses one child token from provider start through stream
+completion. The executor forwards Host shutdown while the attempt settles
+and cancels the child on scope exit.
 Revocation prevents the next attempt without preventing publication of an already
 accepted result. Unavailable delegation interrupts the Turn; the executor never
 substitutes a current provider or retries a request under different authority.
