@@ -79,7 +79,10 @@ Local Web scenarios that set `cleanHome` start without a Host profile,
 `rsi.toml` or a settings document. The owner configures the provider in Models.
 `auto-review-verify.mjs <binary> <assets> <report>` exercises the owner
 switches, the visibility of enabled Session search after reopening Plugins,
-Agent Mode, review evidence and disabling Auto in a live Session.
+Agent Mode, the explanation on the current Turn's shield, Escape and focus
+return, and disabling Auto in a live Session. The workbench test checks
+mouse and touch targets in both languages, including hover while a menu
+is open, and keeps the Tool disclosure unchanged across activation.
 The isolated provider approves or denies a response or returns an unusable
 answer twice to reach the one-shot approval. With `--live`, use the
 DeepSeek environment below and a clean home. Require actual usage, a

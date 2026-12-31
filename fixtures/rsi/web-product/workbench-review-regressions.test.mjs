@@ -4063,7 +4063,7 @@ Object.assign(window.__E2E__, {
     await checkLiveReasoning(page, locale, false);
     await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
-    await checkReviewHeaders(context, serverOrigin, locale);
+    await checkReviewHeaders(browser, serverOrigin, locale, {userAgent:webWinUa});
     await checkTrajectoryInspection(context, serverOrigin, locale);
     await checkTrajectoryLoading(context, serverOrigin, locale);
     await checkTrajectoryRequests(context, serverOrigin, locale);
@@ -4209,6 +4209,8 @@ Object.assign(window.__E2E__, {
       await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
       await checkChildFollowUp(touch,serverOrigin,locale,true);
+      await checkReviewHeaders(browser, serverOrigin, locale, {hasTouch:true});
+      await checkSessionPreset(touch, serverOrigin, locale);
       await checkSideProcess(browser, serverOrigin, locale, {hasTouch:true});
       await checkSideRootQuestion(touch,serverOrigin,locale,true);
       await checkChatAside(touch,serverOrigin,locale);
@@ -27759,8 +27761,8 @@ async function checkProgramHeaderUpdates(page, program, locale) {
   assert(await annotation.evaluate(el => el === document.activeElement));
 }
 
-async function checkReviewHeaders(context, origin, locale) {
-  const page = await context.newPage();
+async function checkReviewHeaders(browser, origin, locale, options) {
+  const page = await browser.newPage({locale,...options});
   try {
     await page.clock.install();
     page.setDefaultTimeout(6000);
