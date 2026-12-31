@@ -30070,8 +30070,10 @@ async function checkDirectoryPaths(context, origin, locale) {
         const drive = requested.startsWith("C:");
         const home = drive ? "C:/Users/Lee" : "/srv/A\\b";
         const path = drive ? requested.replaceAll("\\", "/") : requested;
-        const entries = path === home ? ["alias", "demo"].map(name =>
-          ({name, path:home + "/demo", hidden:false, symlink:name === "alias"})) : [];
+        const names = path === home ? ["alias", "demo"]
+          : path === home + "/demo" ? [".env", "app", "bin", "build"] : [".only"];
+        const entries = names.map(name => ({name, path:path + "/" + (name === "alias" ? "demo" : name),
+          hidden:name.startsWith("."), symlink:name === "alias"}));
         return {requested, path, home, breadcrumbs:path.split("/").slice(1).filter(Boolean),
           entries, truncated:false, unrepresentable:false};
       };
@@ -30100,13 +30102,37 @@ async function checkDirectoryPaths(context, origin, locale) {
     await picker.getByRole("button", {name:"alias", exact:true}).click();
     await picker.locator(".rsi-directory-list").nth(1).waitFor();
     assert.deepEqual(await current.allTextContents(), ["alias"]);
-    await submit("/srv/A\\b/demo");
+    await zone.click();
+    const rows = picker.locator(".rsi-directory-list").nth(1).locator(".rsi-dir-row");
+    const selected = await current.elementHandle();
+    const bin = await rows.nth(1).elementHandle();
+    const prefix = await input.inputValue();
+    await input.fill(prefix + "b");
+    assert.deepEqual(await rows.allTextContents(), ["bin", "build"]);
+    assert(await selected.evaluate(row => row.isConnected), "typing detached the parent row");
+    assert(await bin.evaluate(row => row.isConnected), "typing detached a matching child");
+    await input.fill(prefix + ".");
+    assert.deepEqual(await rows.allTextContents(), [".env"]);
+    await input.fill(prefix + "b");
+    await rows.first().press("ArrowUp");
+    assert(await rows.last().evaluate(row => row === document.activeElement));
+    await rows.last().press("ArrowDown");
+    assert(await bin.evaluate(row => row === document.activeElement));
+    await input.fill("/srv/A\\b/demo");
+    await input.press("Enter");
+    await zone.waitFor();
     assert.deepEqual(await current.allTextContents(), ["demo"]);
     assert.deepEqual(await scans(), [null, "/srv/A\\b", "/srv/A\\b/demo", "/srv/A\\b/demo"]);
     assert.deepEqual(await crumbs(), [[home, "/srv/A\\b"], ["demo", "/srv/A\\b/demo"]]);
     if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"paths-"+locale+".png")});
     await submit("/srv/a\\b");
     assert.deepEqual(await crumbs(), [["/", "/"], ["srv", "/srv"], ["a\\b", "/srv/a\\b"]]);
+    await zone.click();
+    await picker.locator(".rsi-dir-empty").waitFor();
+    await input.fill((await input.inputValue()) + ".");
+    assert.deepEqual(await picker.locator(".rsi-dir-row").allTextContents(), [".only"]);
+    assert.equal(await picker.locator(".rsi-dir-empty").count(), 0, "revealed folders retire the empty status");
+    await input.press("Escape");
     await submit("C:\\users\\lee");
     assert.deepEqual((await scans()).slice(-2), ["/srv", "C:\\users\\lee"]);
     assert.deepEqual(await crumbs(), [[home, "C:/Users/Lee"]]);

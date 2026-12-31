@@ -2281,10 +2281,13 @@ selected local or SSH home. Overflow anchors the trail at the current folder eve
 the window narrows. Ancestors remain scrollable in root-to-leaf keyboard order.
 Long folder names wrap on narrow screens so touch users can tell siblings
 apart. Clicking the edit zone switches the bar into an inline path
-editor seeded with the current path; typing prefix-filters the active column
-(dot-led prefixes also surface matching hidden folders), typing across separators
-debounces live two-pane navigation, Enter commits navigation back to breadcrumbs,
-and Escape or leaving the card cancels editing without closing the dialog.
+editor seeded with the current path. Typing filters the active column in place.
+Rows that still match and the other column stay mounted. A dot-led prefix
+also surfaces matching hidden folders. When the column has no visible folders
+its status clears as soon as one appears. Arrow keys wrap through visible rows.
+Typing across separators debounces live two-pane navigation. Enter commits
+navigation back to breadcrumbs. Escape or leaving the card cancels editing
+without closing the dialog.
 Selecting a folder in the left Miller column highlights it with an open-folder
 icon and shows its children in the right column; selecting a folder in the right
 column advances the columns by one level. Only the chosen name is current,

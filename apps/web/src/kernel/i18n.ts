@@ -469,7 +469,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "workspace.sshDirectory": "Choose an SSH directory",
     "workspace.scheduleDirectory": "Choose a workspace for this task",
     "workspace.showHidden": "Show hidden files",
-    "workspace.noFolders": "No matching folders",
+    "workspace.noFolders": "No visible folders",
     "workspace.folderName": "Folder name",
     "workspace.untitledFolder": "Untitled folder",
     "workspace.create": "Create",

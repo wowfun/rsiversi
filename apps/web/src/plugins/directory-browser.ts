@@ -61,23 +61,6 @@ function readDraft(
   return { directory, tail: answers ? draft.slice(directory.length) : null };
 }
 
-function visibleEntries(
-  entries: readonly ListingEntry[],
-  selectedName: string | null,
-  showHidden: boolean,
-  filterPrefix: string | null,
-): ListingEntry[] {
-  const needle = filterPrefix === null ? "" : filterPrefix.toLowerCase();
-  const displayable = (entry: ListingEntry) => showHidden || !entry.hidden || needle.startsWith(".");
-  const matches = (entry: ListingEntry) => displayable(entry) && entry.name.toLowerCase().startsWith(needle);
-  const narrowing = needle !== "" && entries.some(matches);
-  return entries.filter(entry => {
-    if (entry.name === selectedName) return true;
-    if (narrowing) return matches(entry);
-    return showHidden || !entry.hidden;
-  });
-}
-
 interface DirectoryPicker {
   dialog: HTMLDialogElement;
   title: string;
@@ -187,7 +170,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   let requestSeq = 0;
   let scanController: AbortController | null = null;
   let scanned: ScannedDirectory | null = null;
-  let previewSuspended = false;
+  let filterActive: ((prefix: string | null) => void) | undefined;
   let composing = false;
   let releaseNative: (() => void) | undefined;
   let millerRow: HTMLDivElement | undefined;
@@ -403,18 +386,16 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     if (manualPath === null && !parentListing) navigate();
   }
 
-  function scheduleDraftPreview() {
-    if (draftTimer !== undefined) clearTimeout(draftTimer);
-    if (pathDraft === null) return;
-    const snapshot = pathDraft;
+  function previewDraft(draft: string) {
+    clearTimeout(draftTimer);
+    const level = childListing ?? parentListing;
+    if (!level) return;
+    const { directory, tail } = readDraft(level, draft, scanned);
+    filterActive?.(tail);
+    if (directory === null || tail !== null) return;
     draftTimer = setTimeout(() => {
       draftTimer = undefined;
-      if (previewSuspended || pathDraft !== snapshot || !live()) return;
-      const activeLevel = childListing ?? parentListing;
-      if (!activeLevel) return;
-      const { directory, tail } = readDraft(activeLevel, snapshot, scanned);
-      if (directory === null || tail !== null) return;
-      land(directory, { closeEditor: false, announce: false });
+      if (pathDraft === draft) land(directory, { closeEditor: false, announce: false });
     }, DRAFT_PREVIEW_DEBOUNCE_MS);
   }
 
@@ -428,17 +409,9 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     col.className = "rsi-directory-list";
     col.setAttribute("role", "list");
     col.setAttribute("aria-label", listing.path);
-    const visible = visibleEntries(listing.entries, selectedName, showHidden, filterPrefix);
-    const inert = picker.busy || nestedDialogOpen;
-    if (visible.length === 0) {
-      const empty = doc.createElement("p");
-      empty.className = "rsi-dir-empty";
-      empty.setAttribute("role", "status");
-      empty.textContent = t("workspace.noFolders");
-      col.append(empty);
-      return col;
-    }
-    for (const entry of visible) {
+    const rows: HTMLSpanElement[] = [];
+    let empty: HTMLParagraphElement | undefined;
+    function buildRow(entry: ListingEntry) {
       const seat = doc.createElement("span");
       seat.className = "rsi-dir-row-seat";
       seat.setAttribute("role", "listitem");
@@ -447,7 +420,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       const isSelected = entry.name === selectedName;
       row.className = isSelected ? "rsi-dir-row is-selected" : "rsi-dir-row";
       row.value = entry.path;
-      row.disabled = inert;
+      row.disabled = picker.busy || nestedDialogOpen;
       row.title = entry.symlink ? `${entry.name} → ${entry.path}` : entry.name;
       if (isSelected) row.setAttribute("aria-current", "true");
       const folderIcon = icon(doc, isSelected ? "folder-open" : "folder");
@@ -464,16 +437,50 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       row.onkeydown = event => {
         if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
         event.preventDefault();
-        const rows = [...col.querySelectorAll<HTMLButtonElement>(".rsi-dir-row:not(:disabled)")];
-        const index = rows.indexOf(row);
-        if (index < 0 || !rows.length) return;
-        const next = rows[(index + (event.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length];
-        next?.focus();
+        const next = event.key === "ArrowDown"
+          ? seat.nextElementSibling ?? col.firstElementChild
+          : seat.previousElementSibling ?? col.lastElementChild;
+        next?.querySelector("button")?.focus();
       };
       row.onclick = () => onPick(entry);
       seat.append(row);
-      col.append(seat);
+      return seat;
     }
+
+    // A listing is immutable and ordered. Materialize each visible row once,
+    // and keep surviving rows in place as the draft narrows or widens.
+    function filter(prefix: string | null) {
+      const needle = prefix?.toLowerCase() ?? "";
+      const matches = (entry: ListingEntry) => entry.name.toLowerCase().startsWith(needle);
+      const narrow = needle !== "" && listing.entries.some(matches);
+      let previous: HTMLSpanElement | undefined;
+      for (let index = 0; index < listing.entries.length; index++) {
+        const entry = listing.entries[index]!;
+        const visible = narrow ? matches(entry) : showHidden || !entry.hidden;
+        if (!visible && entry.name !== selectedName) {
+          rows[index]?.remove();
+          continue;
+        }
+        const row = rows[index] ??= buildRow(entry);
+        if (!row.parentNode) {
+          if (previous) previous.after(row);
+          else col.prepend(row);
+        }
+        previous = row;
+      }
+      if (previous && empty) {
+        empty.remove();
+        empty = undefined;
+      } else if (!previous && !empty) {
+        empty = doc.createElement("p");
+        empty.className = "rsi-dir-empty";
+        empty.setAttribute("role", "status");
+        empty.textContent = t("workspace.noFolders");
+        col.append(empty);
+      }
+    }
+    filter(filterPrefix);
+    filterActive = filter;
     return col;
   }
 
@@ -495,13 +502,13 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   editZoneBtn.onclick = () => {
     supersede();
     finishLoading();
-    previewSuspended = false;
     if (!parentListing) {
       pathDraft = manualPath ?? "";
     } else {
       pathDraft = levelDirectory(selectedEntry?.path ?? parentListing.path);
     }
-    render();
+    renderCrumbBar();
+    renderChrome();
     pathInput?.focus();
     pathInput?.setSelectionRange(pathInput.value.length, pathInput.value.length);
   };
@@ -570,19 +577,14 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
         input.oninput = () => {
           supersede();
           finishLoading();
-          previewSuspended = false;
           pathDraft = input.value;
-          if (manualPath === null) {
-            renderPanesAndStatus();
-            scheduleDraftPreview();
-          }
-          renderFooter();
+          if (manualPath === null) previewDraft(pathDraft);
+          renderChrome();
         };
         input.onkeydown = event => {
           if (event.key === "Enter" && !composing) {
             event.preventDefault();
             if (pathDraft !== null && pathDraft.trim() !== "") {
-              previewSuspended = true;
               if (draftTimer !== undefined) { clearTimeout(draftTimer); draftTimer = undefined; }
               navigate(pathDraft);
             }
@@ -602,6 +604,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     const typedPrefix = crumbSource && pathDraft !== null
       ? readDraft(crumbSource, pathDraft, scanned).tail
       : null;
+    filterActive = undefined;
     const nodes: HTMLElement[] = [];
     if (parentListing) {
       nodes.push(buildColumn(
@@ -992,6 +995,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     scanned = null;
     pathDraft = null;
     errorMessage = null;
+    filterActive = undefined;
     millerRow = undefined;
     loadingFloat = undefined;
     links.replaceChildren();

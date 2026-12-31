@@ -464,7 +464,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "workspace.sshDirectory": "选择 SSH 目录",
     "workspace.scheduleDirectory": "为此任务选择工作区",
     "workspace.showHidden": "显示隐藏文件",
-    "workspace.noFolders": "没有匹配的文件夹",
+    "workspace.noFolders": "没有可见的文件夹",
     "workspace.folderName": "文件夹名称",
     "workspace.untitledFolder": "未命名文件夹",
     "workspace.create": "创建",
