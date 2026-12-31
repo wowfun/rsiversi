@@ -105,9 +105,11 @@ admitted human input for asynchronous titling. A missing title is harmless.
 
 After steering has settled, an Auto response prepares every proposed Tool
 before any sibling can start. The [response gate](../auto-review/README.md)
-binds the verdict to that preparation. A batch denial rejects every proposal
-in source order. Approval requirements, policy denials and execution ceilings
-still apply. Cancellation or withdrawal before a start revokes that decision.
+binds the verdict to that preparation. The scheduler consumes the prepared
+calls and their scheduling decisions directly in response order. A batch
+denial rejects every proposal in source order. Approval requirements, policy
+denials and execution ceilings still apply. Cancellation or withdrawal before
+a start revokes that decision.
 A reviewed coordinator retains the native checks for its nested operations.
 
 A policy denial or declined approval settles only that Tool call. Executor
@@ -358,8 +360,11 @@ outcome, the next batch reads back the stored choice before starting tools.
 Ordinary batches read the resolved in-memory snapshot synchronously. Only a
 namespace awaiting recovery needs an asynchronous provider read. The default
 belongs to the active executor registration.
-It replenishes free slots while results awaiting ordered publication fit the
-batch's count and byte budgets. If preparation waits for a policy or human
+A lone call uses direct execution with its declared scheduling authority,
+including a parallel-safe call at the end of a response. Only a run with
+possible overlap opens a preparation queue. The scheduler replenishes free
+slots while results awaiting ordered publication fit the batch's count and
+byte budgets. If preparation waits for a policy or human
 decision, preceding ready calls form their own durable wave. Later calls wait
 for that decision. Result publication stays
 per call because budget rejection and retained-result commit are independently

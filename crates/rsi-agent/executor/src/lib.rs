@@ -48,7 +48,7 @@ use rsi_tools_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
@@ -342,9 +342,24 @@ struct PreparedToolEffect {
     prepared: Box<dyn PreparedToolCall>,
 }
 
+struct ToolBatch<'a> {
+    driver: &'a Driver,
+    source: &'a EffectId,
+    claim: &'a mut TurnClaim,
+    composition: &'a AgentCompositionPin,
+    jobs: Option<&'a JobScopeAuthority>,
+    policy: ResolvedTurnPolicy,
+    cancellation: &'a CancellationToken,
+    stop: &'a CancellationToken,
+}
+
+enum ResponseCalls<'a> {
+    Model(std::vec::IntoIter<(RequestedToolCall<'a>, ToolScheduling)>),
+    Reviewed(std::vec::IntoIter<(ToolPreparation, ToolScheduling)>),
+}
+
 enum ToolInput<'a> {
     Model(RequestedToolCall<'a>),
-    Prepared(Box<ToolPreparation>),
     Nested(ToolCall),
 }
 

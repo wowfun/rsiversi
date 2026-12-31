@@ -38,19 +38,22 @@ impl Approval for Allow {
 }
 
 fn counting_echo(stack: &BaseStack) -> (Arc<CountCalls>, rsi_tools_protocol::ToolLease) {
-    counting_tool(stack, false)
+    counting_tool(stack, false, ToolScheduling::Exclusive)
 }
 
 fn counting_tool(
     stack: &BaseStack,
     read_only: bool,
+    scheduling: ToolScheduling,
 ) -> (Arc<CountCalls>, rsi_tools_protocol::ToolLease) {
     let bodies = Arc::new(CountCalls(AtomicUsize::new(0), read_only));
     let lease = stack
         .tool_registrar
         .register(ToolRegistration {
             output: None,
-            definition: ToolDefinition::new("echo", "echo", json!({"type":"object"})).unwrap(),
+            definition: ToolDefinition::new("echo", "echo", json!({"type":"object"}))
+                .unwrap()
+                .with_scheduling(scheduling),
             run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
                 std::time::Duration::from_secs(2),
             ),
@@ -668,7 +671,7 @@ async fn auto_review_fallback_is_one_bounded_choice_for_every_call_or_fails_clos
         let mut stack = BaseStack::activate().await;
         let (_settings, choices) = enable(&mut stack, answer).await;
         let baseline = automatic(&stack, policy);
-        let (bodies, lease) = counting_echo(&stack);
+        let (bodies, lease) = counting_tool(&stack, false, ToolScheduling::ParallelSafe);
         let value = "a".repeat(if oversize { 33_000 } else { 4 });
         let args = json!({"x":value}).to_string();
         let scripted = language_fixture(
@@ -755,6 +758,31 @@ async fn recover_after_choice(store: &MemoryStore, turn: &SubmittedTurn) {
         .read_facts(id, 0, 64, MAXIMUM_STORE_FACT_PAGE_BYTES)
         .await
         .unwrap();
+    let markers: Vec<_> = source
+        .facts
+        .iter()
+        .filter_map(|fact| match fact.body() {
+            SessionFactBody::ToolIntent {
+                identity,
+                parallel_safe,
+                ..
+            } => {
+                assert!(*parallel_safe);
+                Some(("intent", identity.call_id()))
+            }
+            SessionFactBody::ToolStarted { identity, .. } => Some(("start", identity.call_id())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        markers,
+        [
+            ("intent", "a"),
+            ("intent", "b"),
+            ("start", "a"),
+            ("start", "b")
+        ]
+    );
     let mut count = 0;
     for (index, record) in controls.records.iter().enumerate() {
         let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
@@ -929,7 +957,7 @@ async fn auto_review_exemption_avoids_language_io_but_preserves_native_approvals
         let mut stack = BaseStack::activate_with_answerer(manual.clone()).await;
         let (_settings, choices) = enable(&mut stack, Some(true)).await;
         let baseline = automatic(&stack, policy);
-        let (calls, lease) = counting_tool(&stack, true);
+        let (calls, lease) = counting_tool(&stack, true, ToolScheduling::ParallelSafe);
         let scripted = language_fixture(
             &stack,
             vec![
@@ -959,6 +987,20 @@ async fn auto_review_exemption_avoids_language_io_but_preserves_native_approvals
         assert_eq!(calls.0.load(Ordering::SeqCst), usize::from(allowed));
         assert_eq!(manual.0.load(Ordering::SeqCst), usize::from(allowed));
         assert!(choices.prompts.lock().unwrap().is_empty());
+        let facts = stack
+            .store
+            .read_facts(&turn.session_id, 0, 64, FACT_PAGE_BYTES)
+            .await
+            .unwrap();
+        let admissions: Vec<_> = facts
+            .facts
+            .iter()
+            .filter_map(|fact| match fact.body() {
+                SessionFactBody::ToolIntent { parallel_safe, .. } => Some(*parallel_safe),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(admissions, if allowed { vec![true] } else { vec![] });
         if allowed {
             let state = head(&stack, &turn).await;
             assert_eq!(state.records, 1);

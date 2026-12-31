@@ -579,7 +579,7 @@ impl Driver {
             }
             let calls = attempt.tool_calls().map_err(fatal)?;
             let tools = composition.tools();
-            let mut scheduled = VecDeque::with_capacity(calls.len());
+            let mut scheduled = Vec::with_capacity(calls.len());
             let total_calls = calls.len();
             let catalog = &prepared.catalog;
             for (index, call) in calls.enumerate() {
@@ -613,83 +613,27 @@ impl Driver {
                         ),
                     ));
                 }
-                scheduled.push_back((ToolInput::Model(call), scheduling));
+                scheduled.push((call, scheduling));
             }
-            let review = self.turns.response_policy(claim).map_err(review::failure)?;
-            let mut exhausted = false;
-            if let Some(policy) = review {
-                self.turns
-                    .refresh_working_directory(claim)
-                    .await
-                    .map_err(fatal)?;
-                exhausted = self
-                    .gate_response(
-                        claim,
-                        composition,
-                        &source_model_effect_id,
-                        &selection,
-                        &mut scheduled,
-                        prepared.options.tools(),
-                        turn_policy,
-                        &policy,
-                        &mut transcript,
-                        &cancellation,
-                        stop,
-                    )
-                    .await?;
-            }
-            let parallel_limit = self.parallelism.limit().await?;
-            let mut settled = Vec::with_capacity(total_calls);
-            while let Some((mut call, registered)) = scheduled.pop_front() {
-                if !matches!(call, ToolInput::Prepared(_)) {
-                    self.turns
-                        .refresh_working_directory(claim)
-                        .await
-                        .map_err(fatal)?;
-                }
-                let scheduling = if total_calls == 1 {
-                    registered
-                } else {
-                    call.scheduling(composition, registered, &cancellation)
-                        .await
-                };
-                match scheduling {
-                    ToolScheduling::Exclusive | ToolScheduling::ExclusiveFinal => {
-                        settled.push(
-                            self.run_tool(
-                                &source_model_effect_id,
-                                claim,
-                                composition,
-                                job_scope,
-                                fold,
-                                call,
-                                scheduling,
-                                turn_policy,
-                                &cancellation,
-                                stop,
-                            )
-                            .await?,
-                        );
-                    }
-                    ToolScheduling::ParallelSafe => {
-                        self.run_parallel_tools(
-                            &source_model_effect_id,
-                            claim,
-                            composition,
-                            job_scope,
-                            fold,
-                            call,
-                            &mut scheduled,
-                            parallel_limit,
-                            turn_policy,
-                            &cancellation,
-                            stop,
-                            &mut settled,
-                        )
-                        .await?;
-                    }
-                }
-            }
+            let mut batch = ToolBatch {
+                driver: self,
+                source: &source_model_effect_id,
+                claim,
+                composition,
+                jobs: job_scope,
+                policy: turn_policy,
+                cancellation: &cancellation,
+                stop,
+            };
+            let (calls, exhausted) = batch
+                .gate_response(
+                    scheduled,
+                    &selection,
+                    prepared.options.tools(),
+                    &mut transcript,
+                )
+                .await?;
+            let settled = batch.dispatch(calls, fold).await?;
             self.after_tools(
                 claim,
                 composition,
@@ -1208,105 +1152,6 @@ impl Driver {
         }
     }
 
-    #[allow(clippy::too_many_arguments)] // Keep durable claim/fold, live Jobs authority, policy, and both cancellation owners explicit.
-    pub(super) async fn run_tool(
-        &self,
-        source_model_effect_id: &EffectId,
-        claim: &TurnClaim,
-        composition: &AgentCompositionPin,
-        job_scope: Option<&JobScopeAuthority>,
-        fold: &mut ModelContextState,
-        call: ToolInput<'_>,
-        scheduling: ToolScheduling,
-        turn_policy: ResolvedTurnPolicy,
-        cancellation: &CancellationToken,
-        stop: &CancellationToken,
-    ) -> std::result::Result<SettledToolCall, DriveFailure> {
-        let pending = self
-            .prepare_tool_call(
-                &rsi_agent_session_protocol::ToolOrigin::Model {
-                    effect_id: source_model_effect_id.clone(),
-                },
-                claim,
-                composition,
-                call,
-                scheduling,
-                false,
-                turn_policy,
-                cancellation,
-                stop,
-            )
-            .await?;
-        let pending = match pending {
-            ToolPreparation::Ready(pending) => pending,
-            ToolPreparation::ShortCircuit(short) => {
-                return self
-                    .execute_short_circuit_tool(claim, composition, fold, short)
-                    .await;
-            }
-            ToolPreparation::Rejected(body) => {
-                return self.publish_tool_rejection(claim, fold, *body).await;
-            }
-        };
-        let prepared = self
-            .publish_tool_start(claim, composition, fold, pending)
-            .await?;
-        let identity = prepared.identity.clone();
-        let (result, nested_results) = match self
-            .start_tool(
-                &prepared.effect_id,
-                prepared.prepared,
-                &identity,
-                composition,
-                claim,
-                job_scope,
-                scheduling,
-                turn_policy,
-                cancellation,
-                stop,
-                match prepared.intent.body() {
-                    SessionFactBody::ToolIntent {
-                        program_role: rsi_tools_protocol::ToolProgramRole::Coordinator,
-                        arguments,
-                        ..
-                    } => Some((
-                        &mut *fold,
-                        super::program::coordinator_sandbox(turn_policy.sandbox, arguments),
-                    )),
-                    _ => None,
-                },
-            )
-            .await
-        {
-            Ok(result) => result,
-            Err(failure) => {
-                if matches!(
-                    composition.tools().query(&identity),
-                    Ok(RetainedToolResult::Absent)
-                ) {
-                    self.clear_tracked_tool(claim, &identity);
-                }
-                return Err(failure);
-            }
-        };
-        let fact = self
-            .publish_tool_result(claim, composition, fold, prepared.intent, result)
-            .await?;
-        if !nested_results.is_empty() {
-            self.after_tools(
-                claim,
-                composition,
-                fold,
-                None,
-                &nested_results,
-                cancellation,
-                stop,
-            )
-            .await?;
-        }
-        Ok(fact)
-    }
-
     #[allow(clippy::too_many_arguments)] // Preparation binds one model call to its exact policy and cancellation authorities.
     #[allow(clippy::too_many_lines)] // Admission preserves producing request proof and exact Tool policy through preparation.
     pub(super) async fn prepare_tool_call(
@@ -1329,7 +1174,6 @@ impl Driver {
         }
         let effect_id;
         let invocation = match call {
-            ToolInput::Prepared(prepared) => return Ok(*prepared),
             ToolInput::Nested(call) => {
                 effect_id = next_effect_id().map_err(fatal)?;
                 ToolInvocation::new(effect_id.as_str(), call)

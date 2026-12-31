@@ -1,4 +1,4 @@
-//! Bound the whole response to one decision before either scheduler can start.
+//! Bind all prepared calls in the response to one decision before dispatch.
 use super::*;
 use rsi_agent_auto_review::{Judgment, Reviewer, Transcript};
 use rsi_agent_session_protocol::{
@@ -9,7 +9,6 @@ use rsi_agent_turn_protocol::{
     ModelSupportContract, ResponseFallbackContract, ResponseFallbackPrompt, ResponsePolicy,
 };
 
-type Scheduled<'a> = VecDeque<(ToolInput<'a>, ToolScheduling)>;
 type DriveResult<T> = std::result::Result<T, DriveFailure>;
 
 pub(super) fn failure(error: TurnError) -> DriveFailure {
@@ -27,20 +26,6 @@ fn withdrawn() -> DriveFailure {
         UNAVAILABLE,
         "Automatic review is unavailable. Choose a permission mode before continuing.",
     )
-}
-
-impl ToolInput<'_> {
-    pub(super) async fn scheduling(
-        &mut self,
-        composition: &AgentCompositionPin,
-        registered: ToolScheduling,
-        stop: &CancellationToken,
-    ) -> ToolScheduling {
-        match self {
-            Self::Model(call) => composition.call_scheduling(call, registered, stop).await,
-            _ => registered,
-        }
-    }
 }
 
 impl ToolPreparation {
@@ -95,123 +80,128 @@ impl ToolPreparation {
     }
 }
 
-impl Driver {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) async fn gate_response(
-        &self,
-        claim: &TurnClaim,
-        composition: &AgentCompositionPin,
-        source: &EffectId,
+impl ToolBatch<'_> {
+    pub(super) async fn gate_response<'a>(
+        &mut self,
+        calls: Vec<(RequestedToolCall<'a>, ToolScheduling)>,
         primary: &ModelSelection,
-        scheduled: &mut Scheduled<'_>,
         tools: &[rsi_ai_protocol::ToolDefinition],
-        turn_policy: ResolvedTurnPolicy,
-        policy: &ResponsePolicy,
         transcript: &mut Transcript,
-        cancellation: &CancellationToken,
-        stop: &CancellationToken,
-    ) -> DriveResult<bool> {
-        let origin = ToolOrigin::Model {
-            effect_id: source.clone(),
+    ) -> DriveResult<(ResponseCalls<'a>, bool)> {
+        let Some(policy) = self
+            .driver
+            .turns
+            .response_policy(self.claim)
+            .map_err(failure)?
+        else {
+            return Ok((ResponseCalls::Model(calls.into_iter()), false));
         };
-        let mut batch = Vec::with_capacity(scheduled.len());
+        self.driver
+            .turns
+            .refresh_working_directory(self.claim)
+            .await
+            .map_err(fatal)?;
+        let origin = ToolOrigin::Model {
+            effect_id: self.source.clone(),
+        };
+        let mut batch = Vec::with_capacity(calls.len());
         let mut exempt = policy.safe_calls;
-        let total = scheduled.len();
-        while let Some((mut call, registered)) = scheduled.pop_front() {
-            let scheduling = if total == 1 {
+        let single = calls.len() == 1;
+        for (call, registered) in calls {
+            let scheduling = if single {
                 registered
             } else {
-                call.scheduling(composition, registered, cancellation).await
+                self.composition
+                    .call_scheduling(&call, registered, self.cancellation)
+                    .await
             };
             let pending = tokio::select! {
                 biased;
                 () = policy.withdrawn.cancelled() => return Err(withdrawn()),
-                result = self.prepare_tool_call(&origin,claim,composition,call,scheduling,exempt,turn_policy,cancellation,stop) => result?,
+                result = self.driver.prepare_tool_call(
+                    &origin, self.claim, self.composition, ToolInput::Model(call),
+                    scheduling, exempt, self.policy, self.cancellation, self.stop
+                ) => result?,
             };
             exempt &= matches!(&pending, ToolPreparation::Ready(call) if call.exempt);
             batch.push((pending, scheduling));
         }
-        let result = if batch
+        if batch
             .iter()
             .all(|(call, _)| matches!(call, ToolPreparation::Rejected(_)))
         {
-            // Business policy already closed every proposed call.
-            Ok(None)
-        } else {
-            self.resolve_batch(
-                claim,
-                source,
-                primary,
-                &mut batch,
-                tools,
-                policy,
-                transcript,
-                exempt,
-                cancellation,
-                stop,
-            )
+            return Ok((ResponseCalls::Reviewed(batch.into_iter()), false));
+        }
+        let denial = match self
+            .resolve_batch(primary, &mut batch, tools, &policy, transcript, exempt)
             .await
-        };
-        let (judgment, exhausted) = match result {
-            Ok(value) => (value, false),
-            Err(TurnError::Invalid(code)) if code == EXHAUSTED => (None, true),
+        {
+            Ok(None) => return Ok((ResponseCalls::Reviewed(batch.into_iter()), false)),
+            Ok(denial) => denial,
+            Err(TurnError::Invalid(code)) if code == EXHAUSTED => None,
             Err(error) => return Err(failure(error)),
         };
-        for (index, (pending, scheduling)) in batch.into_iter().enumerate() {
-            let pending = if exhausted {
-                pending.reject(
-                    claim,
-                    Failure::StorageExhausted,
-                    "Automatic review storage is full.".into(),
-                )
-            } else if let Some((code, reason)) = judgment.as_ref().and_then(|j| j.rejection(index))
-            {
-                pending.reject(claim, code, reason)
-            } else {
-                pending
-            };
-            scheduled.push_back((ToolInput::Prepared(Box::new(pending)), scheduling));
-        }
-        Ok(exhausted)
+        let reviewed: Vec<_> = batch
+            .into_iter()
+            .enumerate()
+            .map(|(index, (pending, scheduling))| {
+                let rejection = match &denial {
+                    Some(decision) => decision.rejection(index),
+                    None => Some((
+                        Failure::StorageExhausted,
+                        "Automatic review storage is full.".into(),
+                    )),
+                };
+                let call = match rejection {
+                    Some((code, reason)) => pending.reject(self.claim, code, reason),
+                    None => pending,
+                };
+                (call, scheduling)
+            })
+            .collect();
+        Ok((
+            ResponseCalls::Reviewed(reviewed.into_iter()),
+            denial.is_none(),
+        ))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    // Native preparations are Send only. Keep exclusive ownership while reviewing.
     async fn resolve_batch(
         &self,
-        claim: &TurnClaim,
-        source: &EffectId,
         primary: &ModelSelection,
         batch: &mut [(ToolPreparation, ToolScheduling)],
         tools: &[rsi_ai_protocol::ToolDefinition],
         policy: &ResponsePolicy,
         transcript: &mut Transcript,
         exempt: bool,
-        cancellation: &CancellationToken,
-        stop: &CancellationToken,
     ) -> rsi_agent_turn_protocol::Result<Option<Judgment>> {
+        let source = self.source;
+        let claim = &*self.claim;
         let mut judgment = if exempt {
             Judgment::exempt(source)
         } else {
             let route = self
+                .driver
                 .scope
                 .lookup_local::<ModelSupportContract>()
                 .and_then(|support| support.reviewer(claim.header(), primary.model.clone()));
             let checkpoint = self
+                .driver
                 .turns
                 .begin_review(claim, source, route.as_ref().map(|r| r.selection.clone()))
                 .await?;
             let result = if let Some(route) = &route {
                 let reviewer = Reviewer {
-                    language: self.language.as_ref(),
+                    language: self.driver.language.as_ref(),
                     claim,
                     route,
                 };
                 tokio::select! {
                     biased;
                     () = policy.withdrawn.cancelled() => return Err(TurnError::Invalid(UNAVAILABLE.into())),
-                    () = cancellation.cancelled() => return Err(TurnError::Cancelled),
-                    () = stop.cancelled() => return Err(TurnError::ShuttingDown),
-                    answer = reviewer.review(self.turns.as_ref(),transcript,&checkpoint,tools) => answer,
+                    () = self.cancellation.cancelled() => return Err(TurnError::Cancelled),
+                    () = self.stop.cancelled() => return Err(TurnError::ShuttingDown),
+                    answer = reviewer.review(self.driver.turns.as_ref(),transcript,&checkpoint,tools) => answer,
                 }
             } else {
                 None
@@ -223,8 +213,7 @@ impl Driver {
                 let answer = if policy.prompt == ApprovalPromptPolicy::Ask
                     && !policy.withdrawn.is_cancelled()
                 {
-                    self.fallback(claim, source, batch, policy, cancellation, stop)
-                        .await?
+                    self.fallback(batch, policy).await?
                 } else {
                     None
                 };
@@ -232,27 +221,28 @@ impl Driver {
             }
         };
         let resolution = judgment.resolve()?;
-        self.turns.finish_review(claim, source, resolution).await?;
-        Ok(Some(judgment))
+        let denied = resolution.decision.failure().is_some();
+        self.driver
+            .turns
+            .finish_review(claim, source, resolution)
+            .await?;
+        Ok(denied.then_some(judgment))
     }
 
     async fn fallback(
         &self,
-        claim: &TurnClaim,
-        source: &EffectId,
         batch: &mut [(ToolPreparation, ToolScheduling)],
         policy: &ResponsePolicy,
-        cancellation: &CancellationToken,
-        stop: &CancellationToken,
     ) -> rsi_agent_turn_protocol::Result<Option<bool>> {
-        let Some(service) = self.scope.lookup_local::<ResponseFallbackContract>() else {
+        let claim = &*self.claim;
+        let Some(service) = self.driver.scope.lookup_local::<ResponseFallbackContract>() else {
             return Ok(None);
         };
         let Some(prompt) = ResponseFallbackPrompt::admit(
             claim.claim_id(),
             claim.session_id().clone(),
             claim.turn_id().clone(),
-            source.clone(),
+            self.source.clone(),
             batch.iter().map(|(call, _)| call.fallback_call()),
         ) else {
             return Ok(None);
@@ -260,15 +250,15 @@ impl Driver {
         let parking = EXECUTOR_LANE_PARKING
             .try_with(Clone::clone)
             .map_err(|_| TurnError::StaleClaim)?;
-        let waiting = self.turns.park_human_wait(claim, parking).await?;
+        let waiting = self.driver.turns.park_human_wait(claim, parking).await?;
         let answer = tokio::select! {
             biased;
             () = policy.withdrawn.cancelled() => Err(TurnError::Invalid(UNAVAILABLE.into())),
-            () = cancellation.cancelled() => Err(TurnError::Cancelled),
-            () = stop.cancelled() => Err(TurnError::ShuttingDown),
+            () = self.cancellation.cancelled() => Err(TurnError::Cancelled),
+            () = self.stop.cancelled() => Err(TurnError::ShuttingDown),
             answer = service.request(prompt) => Ok(answer),
         };
-        waiting.resume(cancellation.clone()).await?;
+        waiting.resume(self.cancellation.clone()).await?;
         answer
     }
 }
