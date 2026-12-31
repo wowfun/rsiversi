@@ -1,6 +1,7 @@
 //! Ordered callbacks run outside framework locks and submit one validated stage.
 
 use super::*;
+use crate::compaction::{StepTools, ToolOrder};
 use crate::execution_support::turn_failure;
 use rsi_agent_composition_protocol::{
     ContributionBatch, ContributionContext, ContributionKind, ContributionOutput,
@@ -245,7 +246,7 @@ impl Driver {
         (
             AgentCompositionPin,
             rsi_agent_session_protocol::ModelSelection,
-            Option<Arc<[String]>>,
+            StepTools,
         ),
         DriveFailure,
     > {
@@ -296,16 +297,12 @@ impl Driver {
         } else {
             composition.clone()
         };
-        let (tools, empty, order) = self
+        let (tools, empty) = self
             .run_captured_contributions(claim, &composition, fold, run, snapshot, &selection)
             .await?;
         if needs_input && empty {
             return Err(DriveFailure::Turn(TurnOutcome::Completed));
         }
-        let composition = match order {
-            Some(order) => composition.with_tool_order(order),
-            None => composition,
-        };
         Ok((composition, selection, tools))
     }
 
@@ -428,7 +425,7 @@ impl Driver {
         run: StageRun<'_>,
         snapshot: StepSnapshot,
         selection: &ModelSelection,
-    ) -> std::result::Result<(Option<Arc<[String]>>, bool, Option<Vec<String>>), DriveFailure> {
+    ) -> std::result::Result<(StepTools, bool), DriveFailure> {
         let stage = run.stage;
         let entries = composition.contributions().entries();
         let prepares_tools = entries
@@ -588,7 +585,7 @@ impl Driver {
         let mut prompt = rsi_agent_session_protocol::StepPrompt::AppendToHeader {
             sections: instructions,
         };
-        let mut order = None;
+        let mut order = ToolOrder::Registered;
         if let Some((assembler, scope)) = native_prompt
             && previous
                 .as_ref()
@@ -606,11 +603,7 @@ impl Driver {
                     tools: &offered, known_tool_role: &|name| composition.known_tool_role(name),
                 }, run.token.clone()).await?;
                 let prompt = attributed_prompt(prepared.sections, external_sections)?;
-                let mut ordered_names: Vec<_> = prepared.tool_order.iter().map(String::as_str).collect();
-                ordered_names.sort_unstable();
-                if !ordered_names.into_iter().eq(offered.iter().map(String::as_str)) {
-                    return Err(rsi_agent_composition_protocol::ContributionError::Invalid("prompt Tool order differs from admitted names".into()));
-                }
+                let order = ToolOrder::from_prompt(&offered, prepared.tool_order)?;
                 let text = if prepared.runtime_context.is_empty() && previous_runtime.is_some() {
                     "Current runtime context: none. Earlier runtime-context snapshots no longer apply.".to_owned()
                 } else { prepared.runtime_context };
@@ -620,12 +613,12 @@ impl Driver {
                         ..Default::default()
                     })?;
                 }
-                Ok((prompt, prepared.tool_order))
+                Ok((prompt, order))
             }).await;
             match result {
                 Ok((assembled, tool_order)) => {
                     prompt = assembled;
-                    order = Some(tool_order);
+                    order = tool_order;
                 }
                 Err(error) => {
                     super::tool_settlement::notify_publications(&mut publications, None).await?;
@@ -745,7 +738,13 @@ impl Driver {
         if reject_input {
             return Err(DriveFailure::Turn(TurnOutcome::Blocked));
         }
-        Ok((selected, empty, order))
+        Ok((
+            StepTools {
+                names: selected,
+                order,
+            },
+            empty,
+        ))
     }
 
     async fn commit_step_contributions(

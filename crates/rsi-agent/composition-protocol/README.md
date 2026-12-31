@@ -92,10 +92,12 @@ ordered native guidance, admitted Tool names and a lookup of their program
 roles. For presentation order the lookup includes hidden names from a delegated
 claim's unrestricted source. A section that describes a Tool also checks the
 admitted names for this Step. Schema payloads stay with their owner. Providers run outside framework locks with request cancellation. The result
-contains resolved sections, ordinary runtime-context inputs and a presentation order
-over admitted names. It has no domain writer, Tool executor or new Tool authority.
-Unknown or duplicate presentation names fail before publication; execution selection
-uses the independently intersected [Step selection](../session-protocol/README.md#step-tool-selection).
+contains resolved sections, ordinary runtime-context inputs and a Tool ordering
+rule. Omission requests canonical name order. An explicit order is a permutation
+of the zero-based positions in `PromptInput.tools`. Each admitted Tool
+appears exactly once. Invalid permutations fail before publication.
+The assembler has no domain writer, Tool executor or new Tool authority.
+Execution uses the independently intersected [Step selection](../session-protocol/README.md#step-tool-selection).
 SDK routing and dispatch test membership in that same sorted set. Provider retries retain
 the same preparation and definitions, including their model-facing order.
 

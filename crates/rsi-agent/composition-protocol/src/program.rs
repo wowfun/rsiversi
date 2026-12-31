@@ -24,14 +24,19 @@ impl EffectiveStepCatalog {
     pub fn admits(&self, name: &str) -> bool {
         selected(self.names.as_deref(), name)
     }
+
+    /// Returns the index of a named Tool in the Step filter, if there is one.
+    pub fn position(&self, name: &str) -> Option<usize> {
+        position(self.names.as_deref()?, name)
+    }
+}
+
+fn position(names: &[String], name: &str) -> Option<usize> {
+    names.binary_search_by(|item| item.as_str().cmp(name)).ok()
 }
 
 fn selected(names: Option<&[String]>, name: &str) -> bool {
-    names.is_none_or(|names| {
-        names
-            .binary_search_by(|item| item.as_str().cmp(name))
-            .is_ok()
-    })
+    names.is_none_or(|names| position(names, name).is_some())
 }
 
 impl AgentCompositionPin {

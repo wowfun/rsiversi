@@ -157,7 +157,7 @@ impl ManualCompactor for Driver {
             lease.composition(),
             &model,
             cap,
-            None,
+            compaction::StepTools::default(),
         )
         .map_err(|outcome| drive_error(DriveFailure::Turn(outcome)))?;
         let Some(planned) = fold
@@ -264,7 +264,10 @@ impl ManualCompactor for Driver {
                 &claim,
                 &composition,
                 &model,
-                Some(std::sync::Arc::default()),
+                compaction::StepTools {
+                    names: Some(std::sync::Arc::default()),
+                    ..Default::default()
+                },
             )
             .map_err(drive_error)?;
         let plan = |fold: &ModelContextState| {

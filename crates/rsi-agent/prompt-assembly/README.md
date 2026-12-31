@@ -65,7 +65,9 @@ Preparation builds the name-to-position map while checking the configured
 order. Activation takes the map and typed declarations directly. The desired
 configuration stays with the Runtime. The prepared-state charge includes
 declaration buffers, map entries and owned strings.
-Assembly orders only admitted names and never emits a configured but hidden name.
+For a configured order, assembly returns positions in the admitted list.
+Without one it leaves [name ordering](../composition-protocol/README.md#native-prompt-preparation)
+to the model declaration step. Hidden names never appear in the list.
 
 Only resolved Step sections and entered runtime context persist. Temporary variables,
 callbacks, schemas and registrations remain request/generation owned. Cancellation

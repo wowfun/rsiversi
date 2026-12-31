@@ -554,6 +554,46 @@ async fn literals_replace_defaults_and_reject_collisions_before_provider_resolut
 }
 
 #[tokio::test]
+async fn default_order_leaves_names_with_the_request() {
+    let registry = PromptRegistry::new(ScopeRoot::new(16).unwrap(), 8, None).unwrap();
+    let header = header();
+    let model = ModelSelection::baseline(header.settings());
+    let mut input = input(&header, &model, None);
+    let names = ["z", "a"].map(str::to_owned);
+    input.tools = &names;
+    input.known_tool_role = &|_| panic!("default order has no configured names");
+    assert!(
+        registry
+            .presentation(&input, &CancellationToken::new())
+            .await
+            .unwrap()
+            .tool_order
+            .is_none()
+    );
+    let reserved = [TOOL_ORDER_REST.into()];
+    input.tools = &reserved;
+    assert!(
+        registry
+            .presentation(&input, &CancellationToken::new())
+            .await
+            .is_err()
+    );
+}
+
+async fn configured_names<'a>(registry: &PromptRegistry, input: &PromptInput<'a>) -> Vec<&'a str> {
+    let assembly = registry
+        .presentation(input, &CancellationToken::new())
+        .await
+        .unwrap();
+    assembly
+        .tool_order
+        .unwrap()
+        .into_iter()
+        .map(|i| input.tools[i].as_str())
+        .collect()
+}
+
+#[tokio::test]
 async fn configured_positions_survive_request_changes_and_only_the_rest_sorts() {
     let header = header();
     let model = ModelSelection::baseline(header.settings());
@@ -573,28 +613,15 @@ async fn configured_positions_survive_request_changes_and_only_the_rest_sorts() 
     let known_tool = |name: &str| known.iter().any(|n| n == name).then(Default::default);
     input.known_tool_role = &known_tool;
     input.tools = &known;
-    let cancel = CancellationToken::new();
-    let first = registry.presentation(&input, &cancel).await.unwrap();
-    assert_eq!(first.tool_order, ["z", "c", "m", "b", "a"]);
+    assert_eq!(
+        configured_names(&registry, &input).await,
+        ["z", "c", "m", "b", "a"]
+    );
     let subset = ["b", "c"].map(str::to_owned);
     input.tools = &subset;
-    assert_eq!(
-        registry
-            .presentation(&input, &cancel)
-            .await
-            .unwrap()
-            .tool_order,
-        ["c", "b"]
-    );
+    assert_eq!(configured_names(&registry, &input).await, ["c", "b"]);
     input.tools = &[];
-    assert!(
-        registry
-            .presentation(&input, &cancel)
-            .await
-            .unwrap()
-            .tool_order
-            .is_empty()
-    );
+    assert!(configured_names(&registry, &input).await.is_empty());
 }
 
 #[tokio::test]
@@ -615,14 +642,7 @@ async fn order_uses_pre_restriction_names_without_granting_authority() {
     input.tools = &tools;
     let known_tool = |name: &str| known.contains(&name).then(Default::default);
     input.known_tool_role = &known_tool;
-    assert_eq!(
-        registry
-            .presentation(&input, &CancellationToken::new())
-            .await
-            .unwrap()
-            .tool_order,
-        ["z", "a", "m"]
-    );
+    assert_eq!(configured_names(&registry, &input).await, ["z", "a", "m"]);
     input.known_tool_role = &|_| None;
     assert!(
         registry
@@ -659,7 +679,7 @@ fn strict_interpolation_preserves_literals_and_never_rescans_values() {
             .into_iter()
             .collect(),
         },
-        tool_order: vec![],
+        tool_order: None,
     };
     assert_eq!(prompt(assemble("{{literal}}", true)), "{{unknown}}");
     assert_eq!(prompt(assemble("a {{unclosed", true)), "a {{unclosed");

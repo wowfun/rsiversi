@@ -130,8 +130,8 @@ pub struct PreparedPrompt {
     pub sections: Vec<StepInstruction>,
     /// Rendered snapshot; the executor claims only a changed retained value.
     pub runtime_context: String,
-    /// Ordered admitted names, independent of execution-subset authority.
-    pub tool_order: Vec<String>,
+    /// Canonical name order when absent, otherwise a permutation of indices in [`PromptInput::tools`].
+    pub tool_order: Option<Vec<usize>>,
 }
 
 /// Native preparation service frozen with the selected Agent generation.

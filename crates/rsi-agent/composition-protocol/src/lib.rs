@@ -95,7 +95,6 @@ struct GenerationBinding {
     catalog_admission: Arc<OnceLock<Result<()>>>,
     context_builder: Arc<dyn ModelContextBuilder>,
     prompt: Option<(Arc<dyn PromptAssembler>, rsi_meta_scope::ScopeKey)>,
-    tool_order: Option<Arc<[String]>>,
     unrestricted_tools: Option<Arc<dyn ToolRuntime>>,
     domains: DomainCatalog,
     contributions: ContributionCatalog,
@@ -163,7 +162,6 @@ impl AgentCompositionPin {
                 catalog_admission: Arc::default(),
                 context_builder,
                 prompt: None,
-                tool_order: None,
                 unrestricted_tools: None,
                 domains,
                 contributions,
@@ -368,18 +366,6 @@ impl AgentCompositionPin {
             .prompt
             .as_ref()
             .map(|(assembler, scope)| (assembler.as_ref(), scope))
-    }
-
-    /// Retains presentation order for the admitted request series and its retries.
-    #[must_use]
-    pub fn with_tool_order(mut self, order: Vec<String>) -> Self {
-        Arc::make_mut(&mut self.binding).tool_order = Some(order.into());
-        self
-    }
-
-    /// Ordered admitted names, separate from durable execution-subset authority.
-    pub fn tool_order(&self) -> Option<&[String]> {
-        self.binding.tool_order.as_deref()
     }
 
     /// Names visible to this pin after delegation and application reservations.

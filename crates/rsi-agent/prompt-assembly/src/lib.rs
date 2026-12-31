@@ -133,8 +133,8 @@ pub struct PromptPresentation {
 pub struct PromptAssembly {
     /// Awaited presentation result, with complete-section enforcement.
     pub presentation: PromptPresentation,
-    /// Admitted Tool names only.
-    pub tool_order: Vec<String>,
+    /// Indices in [`PromptInput::tools`], or canonical name order when absent.
+    pub tool_order: Option<Vec<usize>>,
 }
 
 /// Agent-owned asynchronous around-presentation contract.

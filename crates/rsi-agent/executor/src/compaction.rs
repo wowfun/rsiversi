@@ -8,6 +8,49 @@ use rsi_agent_composition_protocol::EffectiveStepCatalog;
 use rsi_agent_session_protocol::{CompactionTrigger, ModelPurpose};
 use std::sync::Arc;
 
+#[derive(Default)]
+pub(super) struct StepTools {
+    pub(super) names: Option<Arc<[String]>>,
+    pub(super) order: ToolOrder,
+}
+
+#[derive(Default)]
+pub(super) enum ToolOrder {
+    #[default]
+    Registered,
+    ByName,
+    Ranked(Vec<usize>),
+}
+
+impl ToolOrder {
+    pub(super) fn from_prompt(
+        admitted: &[String],
+        order: Option<Vec<usize>>,
+    ) -> rsi_agent_composition_protocol::ContributionResult<Self> {
+        let Some(order) = order else {
+            return Ok(Self::ByName);
+        };
+        let invalid = || {
+            rsi_agent_composition_protocol::ContributionError::Invalid(
+                "prompt Tool order differs from admitted names".into(),
+            )
+        };
+        if order.len() != admitted.len() {
+            return Err(invalid());
+        }
+        // Invert the permutation once. Routing can hide some of its entries.
+        let mut positions = vec![usize::MAX; admitted.len()];
+        for (rank, index) in order.into_iter().enumerate() {
+            let position = positions.get_mut(index).ok_or_else(invalid)?;
+            if *position != usize::MAX {
+                return Err(invalid());
+            }
+            *position = rank;
+        }
+        Ok(Self::Ranked(positions))
+    }
+}
+
 fn options_failure(
     error: &rsi_ai_protocol::SemanticError,
 ) -> rsi_agent_session_protocol::TurnOutcome {
@@ -26,7 +69,7 @@ pub(super) fn admitted_options(
     composition: &AgentCompositionPin,
     model: &rsi_agent_session_protocol::ModelSelection,
     output_cap: Option<u32>,
-    selected_tools: Option<Arc<[String]>>,
+    selected_tools: StepTools,
 ) -> std::result::Result<
     (
         rsi_ai_protocol::LanguageRequestOptions,
@@ -36,7 +79,7 @@ pub(super) fn admitted_options(
     rsi_agent_session_protocol::TurnOutcome,
 > {
     let (mut definitions, catalog) = composition
-        .model_tools(selected_tools)
+        .model_tools(selected_tools.names)
         .map_err(|error| failure_outcome("context.capacity", error.to_string()))?;
     let mut settings = rsi_ai_protocol::LanguageSettings::default()
         .with_optional_reasoning_effort(model.reasoning_effort.clone());
@@ -45,22 +88,14 @@ pub(super) fn admitted_options(
             .with_max_output_tokens(cap)
             .map_err(|error| options_failure(&error))?;
     }
-    if definitions.len() > 1
-        && let Some(order) = composition.tool_order()
-    {
-        let positions: std::collections::HashMap<_, _> = order
-            .iter()
-            .enumerate()
-            .map(|(index, name)| (name.as_str(), index))
-            .collect();
-        // Presentation order cannot remove admitted definitions. Unranked names
-        // retain their original relative order after explicitly ranked names.
-        definitions.sort_by_key(|definition| {
-            positions
-                .get(definition.name())
-                .copied()
-                .unwrap_or(usize::MAX)
-        });
+    match selected_tools.order {
+        ToolOrder::Registered => {}
+        ToolOrder::ByName => definitions.sort_unstable_by(|a, b| a.name().cmp(b.name())),
+        ToolOrder::Ranked(positions) => definitions.sort_by_cached_key(|tool| {
+            catalog
+                .position(tool.name())
+                .map_or(usize::MAX, |index| positions[index])
+        }),
     }
     let options = rsi_ai_protocol::LanguageRequestOptions::new(
         definitions,
@@ -127,7 +162,7 @@ impl Driver {
         claim: &TurnClaim,
         composition: &AgentCompositionPin,
         model: &rsi_agent_session_protocol::ModelSelection,
-        selected_tools: Option<Arc<[String]>>,
+        selected_tools: StepTools,
     ) -> std::result::Result<PreparedRequestOptions, DriveFailure> {
         let profile = self
             .language
@@ -377,6 +412,56 @@ mod tests {
     };
 
     #[test]
+    fn only_assembled_requests_default_to_name_order() {
+        use rsi_tools_protocol::ToolDefinition;
+        let registered = ["z", "a", "A"];
+        let pin = crate::tests::context_pin_with_tools(
+            registered
+                .iter()
+                .map(|name| ToolDefinition::new(*name, "", true.into()).unwrap())
+                .collect(),
+        );
+        let admitted: Arc<[String]> = ["A", "a", "z"].map(str::to_owned).into();
+        let model = rsi_agent_session_protocol::ModelSelection {
+            model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
+            reasoning_effort: None,
+        };
+        let ranked = |indices| ToolOrder::from_prompt(&admitted, Some(indices));
+        assert!(ranked(vec![2, 2, 1]).is_err());
+        assert!(ranked(vec![2, 1, 3]).is_err());
+        for (order, expected) in [
+            (ToolOrder::Registered, registered),
+            (
+                ToolOrder::from_prompt(&admitted, None).unwrap(),
+                ["A", "a", "z"],
+            ),
+            (ranked(vec![1, 2, 0]).unwrap(), ["a", "z", "A"]),
+        ] {
+            let tools = StepTools {
+                names: Some(Arc::clone(&admitted)),
+                order,
+            };
+            let budget = rsi_agent_context::ContextBudget::default();
+            let (options, _credit, catalog) =
+                admitted_options(&budget, &pin, &model, None, tools).unwrap();
+            let request = rsi_ai_protocol::LanguageRequest::new_with_options(
+                vec![rsi_ai_protocol::Message::user_text("work").unwrap()],
+                options,
+            )
+            .unwrap();
+            assert!(
+                request
+                    .tools()
+                    .iter()
+                    .map(ToolDefinition::name)
+                    .eq(expected)
+            );
+            assert!(admitted.iter().all(|name| catalog.admits(name)));
+            assert!(!catalog.admits("unlisted"));
+        }
+    }
+
+    #[test]
     fn only_selected_tools_consume_request_credit_in_presentation_order() {
         use rsi_agent_context::ContextBudget;
         use rsi_tools_protocol::ToolDefinition;
@@ -388,15 +473,23 @@ mod tests {
         .unwrap();
         let small = |name| ToolDefinition::new(name, "", true.into()).unwrap();
         let pin =
-            crate::tests::context_pin_with_tools(vec![small("b"), large, small("c"), small("a")])
-                .with_tool_order(vec!["c".into()]);
+            crate::tests::context_pin_with_tools(vec![small("b"), large, small("c"), small("a")]);
         let model = rsi_agent_session_protocol::ModelSelection {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
         };
         let selected: Arc<[String]> = ["a".into(), "b".into(), "c".into()].into();
         let prepare = |budget: &ContextBudget| {
-            admitted_options(budget, &pin, &model, None, Some(Arc::clone(&selected)))
+            admitted_options(
+                budget,
+                &pin,
+                &model,
+                None,
+                StepTools {
+                    names: Some(Arc::clone(&selected)),
+                    order: ToolOrder::Ranked(vec![usize::MAX, usize::MAX, 0]),
+                },
+            )
         };
         let budget = ContextBudget::new(4096).unwrap();
         let (options, credit, _) = prepare(&budget).unwrap();
@@ -417,7 +510,7 @@ mod tests {
         drop(request);
         drop(credit);
         assert_eq!(budget.used(), 0);
-        assert!(admitted_options(&budget, &pin, &model, None, None).is_err());
+        assert!(admitted_options(&budget, &pin, &model, None, StepTools::default()).is_err());
         assert_eq!(budget.used(), 0);
         let exact = ContextBudget::new(weight).unwrap();
         assert_eq!(prepare(&exact).unwrap().1.bytes(), weight);
@@ -429,7 +522,6 @@ mod tests {
     #[test]
     fn request_owned_tool_missing_from_presentation_order_remains_admitted() {
         let pin = crate::tests::context_pin()
-            .with_tool_order(vec![])
             .with_output_contract(
                 "fixture",
                 rsi_agent_session_protocol::OutputContract::new(
@@ -443,7 +535,11 @@ mod tests {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
         };
-        let (options, _, _) = admitted_options(&budget, &pin, &model, None, None).unwrap();
+        let step = |names| StepTools {
+            names,
+            order: ToolOrder::Ranked(Vec::new()),
+        };
+        let (options, _, _) = admitted_options(&budget, &pin, &model, None, step(None)).unwrap();
         let options = rsi_ai_protocol::LanguageRequest::new_with_options(
             vec![rsi_ai_protocol::Message::user_text("work").unwrap()],
             options,
@@ -455,7 +551,7 @@ mod tests {
             rsi_agent_session_protocol::REPORT_RESULT_TOOL
         );
         let (restricted, _, _) =
-            admitted_options(&budget, &pin, &model, None, Some(Arc::default())).unwrap();
+            admitted_options(&budget, &pin, &model, None, step(Some(Arc::default()))).unwrap();
         let restricted = rsi_ai_protocol::LanguageRequest::new_with_options(
             vec![rsi_ai_protocol::Message::user_text("work").unwrap()],
             restricted,
@@ -475,7 +571,8 @@ mod tests {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
         };
-        let (options, credit, _) = admitted_options(&budget, &pin, &model, None, None).unwrap();
+        let (options, credit, _) =
+            admitted_options(&budget, &pin, &model, None, StepTools::default()).unwrap();
         let weight = options.encoded_weight();
         assert_eq!(credit.bytes(), weight);
         assert_eq!(budget.used(), weight);
@@ -502,7 +599,7 @@ mod tests {
         assert_eq!(budget.used(), 0);
         let held = budget.reserve(budget.maximum()).unwrap();
         assert!(
-            matches!(admitted_options(&budget, &pin, &model, None, None), Err(rsi_agent_session_protocol::TurnOutcome::Failed { code, .. }) if code == "context.capacity")
+            matches!(admitted_options(&budget, &pin, &model, None, StepTools::default()), Err(rsi_agent_session_protocol::TurnOutcome::Failed { code, .. }) if code == "context.capacity")
         );
         assert_eq!(budget.used(), budget.maximum());
         drop(held);

@@ -125,7 +125,7 @@ impl PromptAssembler for Assembler {
                 text: self.text.clone(),
             }],
             runtime_context: String::new(),
-            tool_order: input.tools.to_vec(),
+            tool_order: Some((0..input.tools.len()).collect()),
         })
     }
 }

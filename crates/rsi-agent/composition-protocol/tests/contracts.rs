@@ -676,10 +676,11 @@ fn retaining_a_pin_shares_one_binding_until_the_request_changes_it() {
     let owners = Arc::strong_count(&tools);
     let copy = pin.clone().for_session_preset(pin.preset_id());
     assert_eq!(Arc::strong_count(&tools), owners);
-    let requested = copy.with_tool_order(Vec::new());
+    let initial = AgentPresetId::new("original").unwrap();
+    let requested = copy.for_session_preset(&initial);
     assert!(requested.same_generation(&pin));
-    assert_eq!(requested.tool_order(), Some([].as_slice()));
-    assert_eq!(pin.tool_order(), None);
+    assert_eq!(requested.header_preset_id(), &initial);
+    assert_eq!(pin.header_preset_id(), pin.preset_id());
     requested.validate_tool_catalog().unwrap();
     pin.validate_tool_catalog().unwrap();
     assert_eq!(tools.visits.load(std::sync::atomic::Ordering::Relaxed), 1);

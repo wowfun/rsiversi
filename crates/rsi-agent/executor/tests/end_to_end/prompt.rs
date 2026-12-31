@@ -66,7 +66,7 @@ impl PromptAssembler for ClearingContext {
             } else {
                 String::new()
             },
-            tool_order: input.tools.to_vec(),
+            tool_order: Some((0..input.tools.len()).collect()),
         })
     }
 }
@@ -193,12 +193,12 @@ impl PromptAssembler for InvalidPrompt {
                 vec![]
             },
             runtime_context: "must not be published".into(),
-            tool_order: match self.0 {
+            tool_order: Some(match self.0 {
                 "missing" => vec![],
-                "extra" => vec!["echo".into(), "unregistered".into()],
-                "duplicate" => vec!["echo".into(), "echo".into()],
-                _ => input.tools.to_vec(),
-            },
+                "extra" => vec![0, input.tools.len()],
+                "duplicate" => vec![0, 0],
+                _ => (0..input.tools.len()).collect(),
+            }),
         })
     }
 }
@@ -209,10 +209,12 @@ async fn invalid_prompt_and_tool_order_fail_before_publication_or_model_admissio
         let stack = BaseStack::activate().await;
         let scope = install_prompt(&stack, Arc::new(InvalidPrompt(invalid))).await;
         let calls = Arc::new(AtomicUsize::new(0));
-        let lease = stack
-            .tool_registrar
-            .register(echo_registration(&stack, "echo", calls.clone()))
-            .unwrap();
+        let leases = ["echo", "other"].map(|name| {
+            stack
+                .tool_registrar
+                .register(echo_registration(&stack, name, calls.clone()))
+                .unwrap()
+        });
         let language = Arc::new(LanguageFixture {
             outcomes: Mutex::new(VecDeque::new()),
             requests: Mutex::new(vec![]),
@@ -256,7 +258,7 @@ async fn invalid_prompt_and_tool_order_fail_before_publication_or_model_admissio
                     ..
                 }
         )));
-        drop(lease);
+        drop(leases);
         assert!(scope.dispose().await.is_clean());
         stack.dispose(language_fiber, executor).await;
     }

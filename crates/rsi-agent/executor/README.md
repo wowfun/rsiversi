@@ -47,9 +47,13 @@ the existing domain/rejection receipt contract. An earlier rejection skips assem
 Standalone assembly uses the [same literal selection](../composition-protocol/README.md#native-prompt-preparation)
 and records the same attribution as the native path.
 Legacy application captures without `merge_into_prompt_assembler` retain
-`AppendToHeader` and their original callback ordering. Presentation order is
-separately validated against admitted Tools and passed to Context request options;
-it grants no execution authority. `turn-stopping` runs under the bounded stage
+`AppendToHeader` and their original callback ordering. The request owns the
+[Tool ordering rule](../composition-protocol/README.md#native-prompt-preparation).
+Validate the permutation once before publication and use its inverse
+to order visible model declarations. Canonical ordering compares the ASCII
+declaration names directly. Without prompt assembly, retain registration
+order. Presentation never changes the pinned generation or execution authority.
+`turn-stopping` runs under the bounded stage
 deadline before `TurnCompleted`, claiming any newly steered messages into the same
 Turn and reconciling lost IPC replies via read-only outcome lookup without replay.
 
