@@ -20239,6 +20239,15 @@ async function checkLightboxZoom(context, origin) {
     const modal = page.locator(".rsi-image-lightbox");
     const image = modal.locator("img");
     await image.evaluate(el => el.decode());
+    const reopened = await modal.evaluate(async viewer => {
+      const closed = new Promise(resolve => viewer.addEventListener("close", resolve, {once:true}));
+      viewer.close();
+      document.activeElement.click();
+      await closed;
+      return viewer.isConnected && viewer.open && !!viewer.querySelector("img").src &&
+        document.activeElement.dataset.action === "close-lightbox";
+    });
+    assert(reopened, "an earlier close event leaves the reopened preview and its focus intact");
     const fit = await image.boundingBox();
     const toolbar = modal.locator(".rsi-lightbox-toolbar");
     const bar = await toolbar.boundingBox();

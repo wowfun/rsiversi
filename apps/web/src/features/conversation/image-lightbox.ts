@@ -123,6 +123,8 @@ export function createImageLightbox(doc: Document) {
   closeBtn.addEventListener("click", () => dialog.close());
 
   dialog.addEventListener("close", () => {
+    // A thumbnail can reopen this dialog before the queued close event.
+    if (dialog.open) return;
     size.disconnect();
     applyZoom(1);
     img.removeAttribute("src");

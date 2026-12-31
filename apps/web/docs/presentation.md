@@ -5184,8 +5184,10 @@ bubble with a gap between controls. Each thumbnail has at least a 44 by
 44 pixel target, including tiny images. Long filenames in the composer
 use an ellipsis.
 
-Closing the lightbox returns focus to the opener. If the attachment
-thumbnail disappears while the viewer is open, return focus to Remove
+Closing the lightbox returns focus to the opener. If the viewer reopens
+before the close event arrives, keep the new image visible and focus on
+its Close button. If the attachment thumbnail disappears while the
+viewer is open, return focus to Remove
 on the same draft card or Copy message on the same sent row.
 At 100% the lightbox fits the image between its controls and caption.
 The toolbar stays in place across zoom steps. Zoom keeps the center or
