@@ -115,6 +115,7 @@ export interface CreatedDirectory {
 
 export interface DirectoryListing {
   path: string;
+  home: string | null;
   breadcrumbs: string[];
   entries: Array<{ name: string; path: string; hidden: boolean; symlink: boolean }>;
   truncated: boolean;

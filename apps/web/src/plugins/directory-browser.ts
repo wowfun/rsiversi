@@ -16,46 +16,30 @@ interface CrumbEntry {
 
 type ListingEntry = DirectoryListing["entries"][number];
 
-function separatorOf(listing: DirectoryListing, homePath: string | null): "\\" | "/" {
-  const anchor = homePath ?? listing.path;
-  return anchor.includes("\\") ? "\\" : "/";
+// Physical replies use / on both platforms. A Unix name may contain a backslash.
+function directoryKey(path: string): string {
+  return path.startsWith("/") ? path : path.toLowerCase();
 }
 
-function levelDirectory(listing: DirectoryListing, homePath: string | null): string {
-  const sep = separatorOf(listing, homePath);
-  return listing.path.endsWith(sep) ? listing.path : `${listing.path}${sep}`;
+function levelDirectory(path: string): string {
+  return path.endsWith("/") ? path : path + "/";
 }
 
-function fullCrumbs(listing: DirectoryListing, homePath: string | null): CrumbEntry[] {
-  const sep = separatorOf(listing, homePath);
-  let at = listing.path.startsWith("/")
-    ? "/"
-    : listing.path.length >= 3 && listing.path[1] === ":"
-      ? listing.path.slice(0, 3)
-      : listing.path;
-  const crumbs: CrumbEntry[] = [{ name: at, path: at }];
-  for (const part of listing.breadcrumbs) {
-    at += (at.endsWith("/") || at.endsWith("\\") ? "" : sep) + part;
-    crumbs.push({ name: part, path: at });
+function displayCrumbs({ path, home, breadcrumbs }: DirectoryListing): CrumbEntry[] {
+  const root = path.slice(0, path.startsWith("/") ? 1 : 3);
+  const crumbs = [{name: root, path: root}];
+  let start = root.length;
+  for (const name of breadcrumbs) {
+    const end = start + name.length;
+    crumbs.push({name, path: path.slice(0, end)});
+    start = end + 1;
+  }
+  if (home) {
+    const key = directoryKey(home);
+    const index = crumbs.findIndex(crumb => directoryKey(crumb.path) === key);
+    if (index !== -1) crumbs.splice(0, index + 1, {name: t("workspace.home"), path: home});
   }
   return crumbs;
-}
-
-function displayCrumbs(listing: DirectoryListing, homePath: string | null, homeLabel: string): CrumbEntry[] {
-  const all = fullCrumbs(listing, homePath);
-  if (!homePath) return all;
-  const sep = separatorOf(listing, homePath);
-  const fold = (value: string) => (sep === "\\" ? value.toLowerCase() : value);
-  const homeIndex = all.findIndex(crumb => fold(crumb.path) === fold(homePath));
-  if (homeIndex === -1) return all;
-  return [{ name: homeLabel, path: homePath }, ...all.slice(homeIndex + 1)];
-}
-
-function draftDirectory(listing: DirectoryListing, homePath: string | null, draft: string): string | null {
-  const cut = separatorOf(listing, homePath) === "\\"
-    ? Math.max(draft.lastIndexOf("\\"), draft.lastIndexOf("/"))
-    : draft.lastIndexOf("/");
-  return cut === -1 ? null : draft.slice(0, cut + 1);
 }
 
 interface ScannedDirectory {
@@ -65,20 +49,21 @@ interface ScannedDirectory {
 
 function readDraft(
   listing: DirectoryListing,
-  homePath: string | null,
   draft: string,
   scanned: ScannedDirectory | null,
 ): { directory: string | null; tail: string | null } {
-  const directory = draftDirectory(listing, homePath, draft);
-  if (directory === null) return { directory: null, tail: null };
-  const answers = directory === levelDirectory(listing, homePath) ||
+  const slash = draft.lastIndexOf("/");
+  const cut = listing.path.startsWith("/") ? slash : Math.max(slash, draft.lastIndexOf("\\"));
+  if (cut === -1) return { directory: null, tail: null };
+  const directory = draft.slice(0, cut + 1);
+  const answers = directory === levelDirectory(listing.path) ||
     (scanned !== null && scanned.directory === directory && scanned.landed === listing.path);
   return { directory, tail: answers ? draft.slice(directory.length) : null };
 }
 
 function visibleEntries(
   entries: readonly ListingEntry[],
-  selectedPath: string | null,
+  selectedName: string | null,
   showHidden: boolean,
   filterPrefix: string | null,
 ): ListingEntry[] {
@@ -87,7 +72,7 @@ function visibleEntries(
   const matches = (entry: ListingEntry) => displayable(entry) && entry.name.toLowerCase().startsWith(needle);
   const narrowing = needle !== "" && entries.some(matches);
   return entries.filter(entry => {
-    if (entry.path === selectedPath) return true;
+    if (entry.name === selectedName) return true;
     if (narrowing) return matches(entry);
     return showHidden || !entry.hidden;
   });
@@ -188,7 +173,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   let parentListing: DirectoryListing | null = null;
   let selectedEntry: ListingEntry | null = null;
   let childListing: DirectoryListing | null = null;
-  let homePath: string | null = null;
   // Null indicates a browsing source. An empty path waits for manual entry.
   let manualPath: string | null = null;
   let loading = false;
@@ -223,7 +207,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   const currentTargetName = () => {
     if (selectedEntry) return selectedEntry.name;
     if (!parentListing) return "";
-    const crumbs = displayCrumbs(parentListing, homePath, t("workspace.home"));
+    const crumbs = displayCrumbs(parentListing);
     return crumbs.at(-1)?.name ?? parentListing.path;
   };
 
@@ -297,7 +281,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     };
     void scan.then(target => {
       if (seq !== requestSeq || !live()) return;
-      if (path === undefined && homePath === null) homePath = target.path;
       if (!opts.closeEditor && path !== undefined) scanned = { directory: path, landed: target.path };
       let committed = false;
       const landSingle = () => {
@@ -311,24 +294,26 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
         childListing = null;
         settle(!opts.closeEditor);
       };
-      const collapsed = displayCrumbs(target, homePath, t("workspace.home"));
-      if (collapsed.length < 2) { landSingle(); return; }
-      const all = fullCrumbs(target, homePath);
-      const parentCrumb = all.at(-2);
-      if (!parentCrumb) { landSingle(); return; }
-      void continueScan(parentCrumb.path).then(parentLevel => {
-        if (committed || seq !== requestSeq || !live()) return;
-        const sep = separatorOf(parentLevel, homePath);
-        const fold = (value: string) => (sep === "\\" ? value.toLowerCase() : value);
-        const match = parentLevel.entries.find(entry => fold(entry.path) === fold(target.path));
-        if (!match) { landSingle(); return; }
+      const parent = displayCrumbs(target).at(-2);
+      if (!parent) { landSingle(); return; }
+      const key = directoryKey(target.path);
+      function landPair(level: DirectoryListing) {
+        const match = level.entries.find(entry => !entry.symlink && directoryKey(entry.path) === key);
+        if (!match) return false;
         committed = true;
         if (parentWaitTimer !== undefined) { clearTimeout(parentWaitTimer); parentWaitTimer = undefined; }
-        parentListing = parentLevel;
+        parentListing = level;
         selectedEntry = match;
         childListing = target;
         settle(!opts.closeEditor);
-      }, () => { landSingle(); });
+        return true;
+      }
+      const visible = childListing?.path === parent.path ? childListing : parentListing;
+      if (visible?.path === parent.path && landPair(visible)) return;
+      void continueScan(parent.path).then(level => {
+        if (committed || seq !== requestSeq || !live()) return;
+        if (!landPair(level)) landSingle();
+      }, landSingle);
       if (opts.closeEditor) {
         parentWaitTimer = setTimeout(landSingle, PARENT_LEG_WAIT_MS);
       }
@@ -415,7 +400,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     if (childListing === null) selectedEntry = null;
     render();
     if (refocusZone) editZoneBtn.focus();
-    if (manualPath === null && !parentListing && location.value === "local") navigate();
+    if (manualPath === null && !parentListing) navigate();
   }
 
   function scheduleDraftPreview() {
@@ -427,7 +412,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       if (previewSuspended || pathDraft !== snapshot || !live()) return;
       const activeLevel = childListing ?? parentListing;
       if (!activeLevel) return;
-      const { directory, tail } = readDraft(activeLevel, homePath, snapshot, scanned);
+      const { directory, tail } = readDraft(activeLevel, snapshot, scanned);
       if (directory === null || tail !== null) return;
       land(directory, { closeEditor: false, announce: false });
     }, DRAFT_PREVIEW_DEBOUNCE_MS);
@@ -435,7 +420,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
 
   function buildColumn(
     listing: DirectoryListing,
-    selectedPath: string | null,
+    selectedName: string | null,
     filterPrefix: string | null,
     onPick: (entry: ListingEntry) => void,
   ): HTMLDivElement {
@@ -443,7 +428,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     col.className = "rsi-directory-list";
     col.setAttribute("role", "list");
     col.setAttribute("aria-label", listing.path);
-    const visible = visibleEntries(listing.entries, selectedPath, showHidden, filterPrefix);
+    const visible = visibleEntries(listing.entries, selectedName, showHidden, filterPrefix);
     const inert = picker.busy || nestedDialogOpen;
     if (visible.length === 0) {
       const empty = doc.createElement("p");
@@ -459,7 +444,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       seat.setAttribute("role", "listitem");
       const row = doc.createElement("button");
       row.type = "button";
-      const isSelected = entry.path === selectedPath;
+      const isSelected = entry.name === selectedName;
       row.className = isSelected ? "rsi-dir-row is-selected" : "rsi-dir-row";
       row.value = entry.path;
       row.disabled = inert;
@@ -514,9 +499,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     if (!parentListing) {
       pathDraft = manualPath ?? "";
     } else {
-      const base = selectedEntry?.path ?? parentListing.path;
-      const sep = separatorOf(parentListing, homePath);
-      pathDraft = base.endsWith(sep) ? base : `${base}${sep}`;
+      pathDraft = levelDirectory(selectedEntry?.path ?? parentListing.path);
     }
     render();
     pathInput?.focus();
@@ -562,7 +545,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       if (editZoneBtn.parentNode !== crumbBar) crumbBar.replaceChildren(trail, editZoneBtn);
       editZoneBtn.disabled = inert || needsTarget();
       const crumbs = crumbSource
-        ? displayCrumbs(crumbSource, homePath, t("workspace.home"))
+        ? displayCrumbs(crumbSource)
         : [];
       crumbs.forEach((crumb, index) => {
         let button = links.children[index]?.lastElementChild as HTMLButtonElement | undefined;
@@ -617,13 +600,13 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     if (!millerRow) return;
     const crumbSource = childListing ?? parentListing;
     const typedPrefix = crumbSource && pathDraft !== null
-      ? readDraft(crumbSource, homePath, pathDraft, scanned).tail
+      ? readDraft(crumbSource, pathDraft, scanned).tail
       : null;
     const nodes: HTMLElement[] = [];
     if (parentListing) {
       nodes.push(buildColumn(
         parentListing,
-        selectedEntry?.path ?? null,
+        selectedEntry?.name ?? null,
         childListing === null ? typedPrefix : null,
         selectEntry,
       ));
@@ -999,7 +982,6 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     parentListing = null;
     selectedEntry = null;
     childListing = null;
-    homePath = null;
     if (manualPath !== null) {
       manualPath = null;
       scope.classList.remove("rsi-dir-manual");

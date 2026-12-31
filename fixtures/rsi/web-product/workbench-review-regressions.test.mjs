@@ -3342,7 +3342,7 @@ const mockMux = {
         await new Promise(resolve => { window.__E2E__.finishBrowse = resolve; });
       }
       const listed = req.request.path ?? "/srv";
-      return {path:listed, breadcrumbs:listed.split("/").slice(1),
+      return {path:listed, home:"/srv", breadcrumbs:listed.split("/").slice(1).filter(Boolean),
         entries:req.request.path ? [] : [{name:"demo",path:"/srv/demo",hidden:false,symlink:false}],
         truncated: false, unrepresentable: false };
     }
@@ -4094,6 +4094,7 @@ Object.assign(window.__E2E__, {
     await checkReviewRows(context, serverOrigin, locale);
     await checkNativePicker(context, serverOrigin, locale);
     await checkDirectorySources(context, serverOrigin, locale);
+    await checkDirectoryPaths(context, serverOrigin, locale);
     await checkDirectoryColumns(context, serverOrigin, locale);
     await checkDirectoryManual(context, serverOrigin, locale);
     await checkInstallationConsent(context, serverOrigin, locale);
@@ -30053,6 +30054,65 @@ async function checkSectionOrder(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkDirectoryPaths(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1050, height:760});
+    await openWorkbench(page, origin);
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.scans = [];
+      env.controller.browseWorkspace = async (_, requested, signal) => {
+        env.scans.push(requested);
+        if (requested === null) {
+          return new Promise((_, reject) => signal.onabort = () => reject(signal.reason));
+        }
+        const drive = requested.startsWith("C:");
+        const home = drive ? "C:/Users/Lee" : "/srv/A\\b";
+        const path = drive ? requested.replaceAll("\\", "/") : requested;
+        const entries = path === home ? ["alias", "demo"].map(name =>
+          ({name, path:home + "/demo", hidden:false, symlink:name === "alias"})) : [];
+        return {requested, path, home, breadcrumbs:path.split("/").slice(1).filter(Boolean),
+          entries, truncated:false, unrepresentable:false};
+      };
+    });
+    await page.locator('[data-action="add-workspace"]:visible').first().click();
+    const picker = page.locator("dialog.rsi-workspace-picker");
+    const zone = picker.locator(".rsi-dir-edit-zone");
+    const input = picker.locator("[name=directory]");
+    const scans = () => page.evaluate(() => window.__E2E__.scans);
+    const crumbs = () => picker.locator(".rsi-dir-crumb").evaluateAll(buttons =>
+      buttons.map(button => [button.innerText, button.title]));
+    const submit = async value => {
+      await zone.click();
+      await input.fill(value);
+      await input.press("Enter");
+      await zone.waitFor();
+    };
+    const home = locale === "en" ? "Home" : "主目录";
+    await submit("/srv/A\\b");
+    assert.deepEqual(await scans(), [null, "/srv/A\\b"]);
+    assert.deepEqual(await crumbs(), [[home, "/srv/A\\b"]]);
+    await zone.click();
+    assert.equal(await input.inputValue(), "/srv/A\\b/");
+    await input.press("Escape");
+    const current = picker.locator(".rsi-dir-row[aria-current=true]");
+    await picker.getByRole("button", {name:"alias", exact:true}).click();
+    await picker.locator(".rsi-directory-list").nth(1).waitFor();
+    assert.deepEqual(await current.allTextContents(), ["alias"]);
+    await submit("/srv/A\\b/demo");
+    assert.deepEqual(await current.allTextContents(), ["demo"]);
+    assert.deepEqual(await scans(), [null, "/srv/A\\b", "/srv/A\\b/demo", "/srv/A\\b/demo"]);
+    assert.deepEqual(await crumbs(), [[home, "/srv/A\\b"], ["demo", "/srv/A\\b/demo"]]);
+    if (process.env.RSI_WEB_REPORT) await picker.screenshot({path:join(process.env.RSI_WEB_REPORT,"paths-"+locale+".png")});
+    await submit("/srv/a\\b");
+    assert.deepEqual(await crumbs(), [["/", "/"], ["srv", "/srv"], ["a\\b", "/srv/a\\b"]]);
+    await submit("C:\\users\\lee");
+    assert.deepEqual((await scans()).slice(-2), ["/srv", "C:\\users\\lee"]);
+    assert.deepEqual(await crumbs(), [[home, "C:/Users/Lee"]]);
+  } finally { await page.close(); }
+}
+
 async function checkDirectoryColumns(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -30133,6 +30193,14 @@ async function checkDirectoryColumns(context, origin, locale) {
     assert(await picker.isVisible());
     assert.deepEqual((await calls()).slice(3),[{location:{kind:'ssh',target:'a'.repeat(32)},request:{parent:'/srv',name:'uncertain'}}]);
     assert.equal(await catalogs(), 1);
+    await holdListing();
+    await target.selectOption("d".repeat(32));
+    await zone.click();
+    await path.press("Escape");
+    assert.equal((await calls()).length, 6, "cancelling restores the selected SSH home");
+    await demo.waitFor();
+    await releaseListing();
+    assert.equal(await sibling.count(), 0);
     await source.selectOption("local");
     await page.evaluate(() => { window.__E2E__.noSshAccess = true; });
     await source.selectOption("ssh");
