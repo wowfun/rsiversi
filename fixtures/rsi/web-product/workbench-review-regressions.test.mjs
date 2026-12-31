@@ -3332,6 +3332,7 @@ const mockMux = {
     if (path.endsWith("/directory-picker/create/2/mutation")) {
       if (req.request.name === 'uncertain') throw new MuxCallError("outcome_unknown","Creation acknowledgement missing");
       const {parent,name} = req.request;
+      window.__E2E__.createdFolder = {parent,name};
       return {requested_parent:parent,parent,name,path:parent+"/"+name};
     }
     if (path.endsWith("/directory-picker/list/2/read")) {
@@ -3342,9 +3343,11 @@ const mockMux = {
         await new Promise(resolve => { window.__E2E__.finishBrowse = resolve; });
       }
       const listed = req.request.path ?? "/srv";
+      const entries = req.request.path ? [] : [{name:"demo",path:"/srv/demo",hidden:false,symlink:false}];
+      const made = window.__E2E__.createdFolder;
+      if (made?.parent === listed) entries.push({name:made.name,path:listed+"/"+made.name,hidden:false,symlink:false});
       return {path:listed, home:"/srv", breadcrumbs:listed.split("/").slice(1).filter(Boolean),
-        entries:req.request.path ? [] : [{name:"demo",path:"/srv/demo",hidden:false,symlink:false}],
-        truncated: false, unrepresentable: false };
+        entries, truncated: false, unrepresentable: false };
     }
     if (path.endsWith("/workspace/register/7/mutation")) {
       if (req.path === "/shared") await new Promise(resolve => { window.__E2E__.acceptShared = resolve; });
@@ -30208,6 +30211,7 @@ async function checkDirectoryColumns(context, origin, locale) {
     await picker.locator('.rsi-dir-crumb').nth(-2).click();
     assert.equal((await calls()).length,3);
     const folder = picker.getByRole('button',{name:zh?"新建文件夹":"New folder"});
+    const row = await demo.elementHandle();
     await folder.click();
     const nested = picker.locator('dialog[open]');
     await nested.getByRole('textbox').fill('uncertain');
@@ -30217,6 +30221,8 @@ async function checkDirectoryColumns(context, origin, locale) {
     await page.keyboard.press('Escape');
     await nested.waitFor({state:"detached"});
     assert(await picker.isVisible());
+    assert(await row.evaluate(el=>el.isConnected), "cancelling preserves the parent row");
+    assert(await folder.evaluate(el=>el===document.activeElement), "restore New folder focus");
     assert.deepEqual((await calls()).slice(3),[{location:{kind:'ssh',target:'a'.repeat(32)},request:{parent:'/srv',name:'uncertain'}}]);
     assert.equal(await catalogs(), 1);
     await holdListing();
@@ -30227,6 +30233,13 @@ async function checkDirectoryColumns(context, origin, locale) {
     await demo.waitFor();
     await releaseListing();
     assert.equal(await sibling.count(), 0);
+    await folder.click();
+    await nested.getByRole("textbox").fill("first draft");
+    await nested.getByRole("textbox").press("Enter");
+    await picker.locator(".rsi-create-directory").waitFor({state:"detached"});
+    assert.deepEqual((await calls()).slice(-2).map(call=>call.request.path), ["/srv", "/srv/first draft"]);
+    assert.deepEqual(await picker.locator(".rsi-dir-row[aria-current]").allTextContents(), ["first draft"]);
+    assert(await picker.isVisible(), "creating a folder does not adopt it");
     await source.selectOption("local");
     await page.evaluate(() => { window.__E2E__.noSshAccess = true; });
     await source.selectOption("ssh");

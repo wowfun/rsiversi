@@ -2314,8 +2314,11 @@ Other errors remain visible and do not switch the picker to manual entry.
 New folder opens a compact nested dialog naming the target folder's leaf name
 with a single rounded folder-name input. A successful
 [creation](../../../crates/rsi/directory-picker-api/README.md) reloads the parent
-and selects the newly created folder; opening it as a workspace remains a
-separate `Open` action. A new selection, path edit, registration or dismissal
+and selects the newly created folder, even if the listing arrives before
+the dialog's close event. Opening it as a workspace remains a separate
+`Open` action. While creating a folder the modal keeps the listing behind
+it inert. Cancelling returns to the same rows and the New folder button.
+A new selection, path edit, registration or dismissal
 cancels an outstanding browse so only the current request may update the dialog.
 On Desktop or when the Host advertises native picking, the local source offers
 one native chooser at a time; picking a native folder adopts or updates the

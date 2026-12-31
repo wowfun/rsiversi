@@ -166,7 +166,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   let errorMessage: string | null = null;
   let pathDraft: string | null = null;
   let showHidden = false;
-  let nestedDialogOpen = false;
+  let folderDialog: HTMLDialogElement | undefined;
   let requestSeq = 0;
   let scanController: AbortController | null = null;
   let scanned: ScannedDirectory | null = null;
@@ -336,7 +336,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   }
 
   function selectEntry(entry: ListingEntry) {
-    if (!live() || picker.busy || nestedDialogOpen) return;
+    if (!live() || picker.busy || folderDialog?.open) return;
     const shouldRestoreFocus = pathDraft !== null || Boolean(millerRow?.contains(doc.activeElement));
     const { seq, scan } = launchListing(entry.path);
     pathDraft = null;
@@ -420,7 +420,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
       const isSelected = entry.name === selectedName;
       row.className = isSelected ? "rsi-dir-row is-selected" : "rsi-dir-row";
       row.value = entry.path;
-      row.disabled = picker.busy || nestedDialogOpen;
+      row.disabled = picker.busy;
       row.title = entry.symlink ? `${entry.name} → ${entry.path}` : entry.name;
       if (isSelected) row.setAttribute("aria-current", "true");
       const folderIcon = icon(doc, isSelected ? "folder-open" : "folder");
@@ -545,7 +545,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   }
 
   function renderCrumbBar() {
-    const inert = picker.busy || nestedDialogOpen;
+    const inert = picker.busy;
     const crumbSource = childListing ?? parentListing;
     if (pathDraft === null) {
       pathInput = undefined;
@@ -639,7 +639,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   }
 
   function renderFooter() {
-    const inert = picker.busy || nestedDialogOpen;
+    const inert = picker.busy;
     const draftPending = pathDraft !== null;
     newFolderBtn.disabled = !parentListing || loading || inert || draftPending;
     showHiddenBtn.disabled = inert;
@@ -666,7 +666,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   // Card-scope Escape & blur-outside cancel for path editing.
   let consumedPathEscape = false;
   scope.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || pathDraft === null || nestedDialogOpen) return;
+    if (event.key !== "Escape" || pathDraft === null || folderDialog?.open) return;
     consumedPathEscape = true;
     queueMicrotask(() => { consumedPathEscape = false; });
     event.stopPropagation();
@@ -674,7 +674,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     cancelPathEdit(doc.activeElement === pathInput);
   });
   scope.addEventListener("focusout", event => {
-    if (pathDraft === null || nestedDialogOpen || !pathInput?.isConnected) return;
+    if (pathDraft === null || folderDialog?.open || !pathInput?.isConnected) return;
     if (typeof doc.hasFocus === "function" && !doc.hasFocus()) return;
     const next = event.relatedTarget as Node | null;
     if (next && dialog.contains(next)) return;
@@ -690,7 +690,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     renderFooter();
   };
   cancelBtn.onclick = () => {
-    if (!picker.busy && !nestedDialogOpen) dialog.close();
+    if (!picker.busy && !folderDialog?.open) dialog.close();
   };
   openBtn.onclick = () => {
     const targetPath = currentTargetPath();
@@ -700,11 +700,10 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
 
   function openCreateFolderDialog() {
     const parentPath = currentTargetPath();
-    if (!parentPath || !live() || picker.busy || nestedDialogOpen) return;
+    if (!parentPath || !live() || picker.busy || folderDialog?.open) return;
     const targetParent: string = parentPath;
-    nestedDialogOpen = true;
-    render();
     const createDialog = doc.createElement("dialog");
+    folderDialog = createDialog;
     createDialog.className = "rsi-create-directory";
     createDialog.setAttribute("aria-label", t("files.newFolder"));
 
@@ -820,8 +819,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     });
     createDialog.onclose = () => {
       createDialog.remove();
-      nestedDialogOpen = false;
-      render();
+      if (folderDialog === createDialog) folderDialog = undefined;
     };
     createDialog.showModal();
   }
@@ -842,7 +840,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     return slots.mountFactory("directory.browser.native", nativePick, valid => ({
       label,
       async choose() {
-        if (!valid() || !live() || picker.busy || nestedDialogOpen || nativePick.disabled) return;
+        if (!valid() || !live() || picker.busy || folderDialog?.open || nativePick.disabled) return;
         const seq = supersede();
         finishLoading();
         const abort = new AbortController();
@@ -898,7 +896,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
 
   function source(valid: () => boolean) {
     if (needsTarget()) void loadTargets();
-    const active = () => valid() && live() && !picker.busy;
+    const active = () => valid() && live() && !picker.busy && !folderDialog?.open;
     function onPicked(value: string) {
       if (!active()) return;
       navigate(value);
@@ -979,6 +977,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
   }
 
   function resetSourceState() {
+    folderDialog?.close();
     supersede();
     clearTimers();
     finishLoading();
@@ -1042,7 +1041,7 @@ export function directoryBrowserView(parentHost: HTMLElement, picker: DirectoryP
     initialFocus: picking ? cancelBtn : location,
     abort() { supersede(); },
     handleCancel(): boolean {
-      if (nestedDialogOpen) return true;
+      if (folderDialog?.open) return true;
       if (pathDraft !== null) {
         cancelPathEdit(doc.activeElement === pathInput);
         return true;
