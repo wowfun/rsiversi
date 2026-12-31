@@ -54,10 +54,20 @@ struct WatchTarget {
 }
 
 #[derive(Debug)]
+enum Publisher {
+    Entry(mpsc::Sender<()>),
+    Subtree(mpsc::Sender<Option<WatchFileEvent>>),
+}
+
+enum Notifications {
+    Entry(mpsc::Receiver<()>),
+    Subtree(mpsc::Receiver<Option<WatchFileEvent>>),
+}
+
+#[derive(Debug)]
 struct WatchSubscriber {
     target: Arc<WatchTarget>,
-    // The final slot carries a rescan marker, even if the receiver is stalled.
-    tx: mpsc::Sender<Option<WatchFileEvent>>,
+    tx: Publisher,
 }
 
 /// Immediate invalidation for changes published through this Host.
@@ -69,7 +79,7 @@ pub(crate) struct WatchHub {
 pub(crate) struct WatchRegistration {
     hub: Arc<WatchHub>,
     target: Arc<WatchTarget>,
-    rx: mpsc::Receiver<Option<WatchFileEvent>>,
+    rx: Notifications,
 }
 
 impl WatchHub {
@@ -78,10 +88,17 @@ impl WatchHub {
         root: &str,
         request: WatchFilesRequest,
     ) -> WatchRegistration {
-        let (tx, rx) = mpsc::channel(match request.scope {
-            WatchScope::Entry => 1,
-            WatchScope::Subtree => MAXIMUM_WATCH_QUEUE_EVENTS + 1,
-        });
+        let (tx, rx) = match request.scope {
+            WatchScope::Entry => {
+                let (tx, rx) = mpsc::channel(1);
+                (Publisher::Entry(tx), Notifications::Entry(rx))
+            }
+            WatchScope::Subtree => {
+                // The final slot carries a rescan marker even if the receiver is stalled.
+                let (tx, rx) = mpsc::channel(MAXIMUM_WATCH_QUEUE_EVENTS + 1);
+                (Publisher::Subtree(tx), Notifications::Subtree(rx))
+            }
+        };
         let target = Arc::new(WatchTarget {
             root: root.into(),
             request,
@@ -119,17 +136,19 @@ impl WatchHub {
                 if !sub.target.request.observes(path) {
                     continue;
                 }
-                if sub.target.request.scope == WatchScope::Entry {
-                    // One pending wake covers every change to this target.
-                    let _ = sub.tx.try_send(None);
-                    break;
-                }
-                if let Ok(slot) = sub.tx.try_reserve() {
-                    slot.send((sub.tx.capacity() > 0).then(|| WatchFileEvent {
-                        path: path.to_owned(),
-                        kind,
-                        version: version.map(str::to_owned),
-                    }));
+                match &sub.tx {
+                    Publisher::Entry(tx) => {
+                        let _ = tx.try_send(());
+                        break;
+                    }
+                    Publisher::Subtree(tx) => {
+                        let Ok(slot) = tx.try_reserve() else { break };
+                        slot.send((tx.capacity() > 0).then(|| WatchFileEvent {
+                            path: path.to_owned(),
+                            kind,
+                            version: version.map(str::to_owned),
+                        }));
+                    }
                 }
             }
         }
@@ -145,14 +164,13 @@ impl WatchHub {
 
 impl Drop for WatchRegistration {
     fn drop(&mut self) {
-        self.rx.close();
         let mut roots = self
             .hub
             .roots
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(list) = roots.get_mut(&self.target.root) {
-            list.retain(|sub| !sub.tx.is_closed());
+            list.retain(|sub| !Arc::ptr_eq(&sub.target, &self.target));
             if list.is_empty() {
                 roots.remove(&self.target.root);
             }
@@ -209,14 +227,19 @@ impl WatchRegistration {
         ticks: &mut tokio::time::Interval,
     ) -> Result<Option<WatchFilesFrame>, SessionFilesMutationError> {
         loop {
-            tokio::select! {
-                first = self.rx.recv() => {
-                    let Some(first) = first else { return Ok(None) };
-                    if self.target.request.scope == WatchScope::Subtree {
-                        return Ok(Some(self.local_changes(baseline, first)));
+            let scan = baseline.wait_for_scan(ticks, &self.target, jobs);
+            match &mut self.rx {
+                Notifications::Entry(rx) => tokio::select! {
+                    wake = rx.recv() => if wake.is_none() { return Ok(None); },
+                    () = scan => {}
+                },
+                Notifications::Subtree(rx) => tokio::select! {
+                    first = rx.recv() => {
+                        let path = &self.target.request.path;
+                        return Ok(first.map(|event| Self::local_changes(rx, path, baseline, event)));
                     }
-                }
-                () = baseline.wait_for_scan(ticks, &self.target, jobs) => {}
+                    () = scan => {}
+                },
             }
             let (next, changes) = self.scan(jobs, Some(std::mem::take(baseline))).await?;
             *baseline = next;
@@ -227,7 +250,8 @@ impl WatchRegistration {
     }
 
     fn local_changes(
-        &mut self,
+        rx: &mut mpsc::Receiver<Option<WatchFileEvent>>,
+        path: &str,
         baseline: &mut WatchedSnapshot,
         mut event: Option<WatchFileEvent>,
     ) -> WatchFilesFrame {
@@ -239,13 +263,13 @@ impl WatchRegistration {
             if events.len() == MAXIMUM_WATCH_QUEUE_EVENTS {
                 return WatchFilesFrame::rescan();
             }
-            if change.path.len() >= self.target.request.path.len() {
+            if change.path.len() >= path.len() {
                 baseline.apply(&change);
             } else if change.kind == WatchEventKind::Removed {
                 baseline.entries.clear();
             }
             events.push(change);
-            let Ok(next) = self.rx.try_recv() else {
+            let Ok(next) = rx.try_recv() else {
                 return WatchFilesFrame::Changes {
                     events,
                     rescan_required: false,
@@ -859,13 +883,40 @@ mod tests {
         let publish = |path: &str| hub.notify_local("root", &[LocalChange::Changed(path, None)]);
         publish("notes/open-other");
         publish("notes/open/nested/text");
-        assert!(registration.rx.is_empty());
+        let Notifications::Entry(rx) = &mut registration.rx else {
+            panic!("entry watch allocated an event queue")
+        };
+        assert!(rx.is_empty());
         publish("notes/open/text");
         publish("notes/open/other");
-        assert!(registration.rx.try_recv().unwrap().is_none());
-        assert!(registration.rx.is_empty());
+        rx.try_recv().unwrap();
+        assert!(rx.is_empty());
         hub.notify_local("root", &[LocalChange::Removed("notes")]);
-        assert!(registration.rx.try_recv().unwrap().is_none());
+        rx.try_recv().unwrap();
+    }
+
+    #[test]
+    fn retiring_one_entry_keeps_other_observers_of_the_same_path() {
+        let hub = Arc::new(WatchHub::default());
+        let subscribe = || {
+            hub.subscribe(
+                "root",
+                WatchFilesRequest {
+                    path: "a".into(),
+                    scope: WatchScope::Entry,
+                },
+            )
+        };
+        let first = subscribe();
+        let mut other = subscribe();
+        drop(first);
+        hub.notify_local("root", &[LocalChange::Removed("a")]);
+        let Notifications::Entry(rx) = &mut other.rx else {
+            unreachable!()
+        };
+        rx.try_recv().unwrap();
+        hub.clear();
+        assert!(rx.is_closed());
     }
 
     #[cfg(target_os = "linux")]
@@ -1000,7 +1051,7 @@ mod tests {
                 .unwrap(),
             Some(WatchFilesFrame::rescan())
         );
-        assert!(registration.rx.is_empty());
+        assert!(matches!(&registration.rx, Notifications::Subtree(rx) if rx.is_empty()));
         drop(registration);
         assert!(hub.roots.lock().unwrap().is_empty());
     }

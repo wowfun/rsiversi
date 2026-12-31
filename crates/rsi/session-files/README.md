@@ -258,10 +258,11 @@ changes, so the caller must inspect the tree before retrying.
   use the ordinary 150 ms interval. Timers start after the initial scan.
   Local notifications remain independent of both timers.
   A local publication wakes the entry for the target, its immediate
-  parent and any watched path beneath a replaced ancestor. Pending wakes
-  coalesce. A pending entry invalidation waits for a scan slot even when
-  the shared workers are busy. Only subtree subscribers queue owned event
-  paths and versions.
+  parent and any watched path beneath a replaced ancestor. Entry
+  subscribers have one pending wake with no payload. Further wakes coalesce
+  while it is pending. An invalidation waits for a scan slot even when the
+  shared workers are busy. Only subtree subscribers allocate an event queue
+  for paths and versions.
   The `subtree` scope reports individual changes throughout a file or
   directory tree. Both scopes observe Host publications and external
   changes under the same Session authority and no-follow rules.
