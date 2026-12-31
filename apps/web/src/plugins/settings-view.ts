@@ -1,3 +1,4 @@
+import { SIDEBAR_DRAWER_BREAKPOINT } from "../kernel/dockkit.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { icon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -104,7 +105,9 @@ export function createSettingsDialogController(
   let navLocale: LocaleCode | undefined;
   let navSelected: Tab | undefined;
 
-  const focusSelectedTab = () => view?.tabsBarEl.querySelector<HTMLElement>('[aria-selected="true"]')?.focus();
+  const selectedTab = () => view?.tabsBarEl.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+  const focusSelectedTab = () => selectedTab()?.focus();
+  const reveal = (control: Element) => control.scrollIntoView({block:"nearest", inline:"nearest"});
 
   let models: ModelsSettingsController | undefined;
   const builtins = slots.forGeneration("rsi.settings", "rsi.settings");
@@ -246,27 +249,19 @@ export function createSettingsDialogController(
     navigation.setAttribute("role", "navigation");
     navigation.setAttribute("aria-labelledby", headingEl.id);
     navigation.append(tabsBarEl, navigationActions);
-    const revealFocus = () => {
+    const revealNavigation = () => {
       const focused = doc.activeElement;
-      if (focused instanceof HTMLElement && navigation.contains(focused)) {
-        focused.scrollIntoView({block: "nearest", inline: "nearest"});
-        if (focused.closest('[data-slot="settings.navigation.action"]')) {
-          const rect = focused.getBoundingClientRect();
-          const area = navigation.getBoundingClientRect();
-          if (rect.right > area.right) navigation.scrollLeft += Math.ceil(rect.right - area.right);
-          else if (rect.left < area.left) navigation.scrollLeft -= Math.ceil(area.left - rect.left);
-        }
-      }
+      const target = focused && navigation.contains(focused) ? focused : selectedTab();
+      if (target) reveal(target);
     };
-    navigation.addEventListener("focusin", revealFocus);
-    const rail = window.matchMedia("(min-width: 768px)");
+    navigation.addEventListener("focusin", revealNavigation);
     const artwork = handles["settings.section.icon"];
     const marks = new Map<HTMLButtonElement, SlotOutletController>();
     const selected = {size:16, active:true};
     const normal = {size:16, active:false};
     const syncMarks = createSlotRefresh(() => {
       if (!artwork) return;
-      const items = rail.matches ? slots.contributionsFor(artwork.name) : [];
+      const items = tabsBarEl.ariaOrientation === "vertical" ? slots.contributionsFor(artwork.name) : [];
       const matches = (tab: HTMLButtonElement) => items.some(item => item.id === tab.dataset.settingsTab);
       for (const [tab, outlet] of marks) {
         if (tab.parentElement === tabsBarEl && matches(tab)) continue;
@@ -295,12 +290,12 @@ export function createSettingsDialogController(
       for (const outlet of marks.values()) outlet.dispose();
     }
     const syncNavigation = () => {
-      const orientation = rail.matches ? "vertical" : "horizontal";
+      const orientation = window.innerWidth >= SIDEBAR_DRAWER_BREAKPOINT ? "vertical" : "horizontal";
       if (tabsBarEl.ariaOrientation !== orientation) {
         tabsBarEl.ariaOrientation = orientation;
         syncMarks();
       }
-      revealFocus();
+      revealNavigation();
     };
     syncNavigation();
     window.addEventListener("resize", syncNavigation);
@@ -326,7 +321,7 @@ export function createSettingsDialogController(
       sections.find(section => section.id === id) ?? general;
   }
 
-  const rerender = (navigationOnly = false) => {
+  const rerender = (reason?: "navigation" | "open") => {
     if (!view) return;
     const {dialogEl, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl} = view;
     let priorFocusId = "";
@@ -335,7 +330,7 @@ export function createSettingsDialogController(
     let priorHadFocusInDialog = false;
     let priorSelStart: number | null = null;
     let priorSelEnd: number | null = null;
-    if (doc.activeElement && dialogEl.contains(doc.activeElement)) {
+    if (reason !== "open" && doc.activeElement && dialogEl.contains(doc.activeElement)) {
       priorHadFocusInDialog = true;
       const active = doc.activeElement as HTMLElement & {
         selectionStart?: number | null;
@@ -384,7 +379,7 @@ export function createSettingsDialogController(
       navSelected = undefined;
     }
     if (navSelected !== activeTab) {
-      const previous = tabsBarEl.querySelector<HTMLButtonElement>('[aria-selected="true"]');
+      const previous = selectedTab();
       if (previous) {
         previous.tabIndex = -1;
         previous.setAttribute("aria-selected", "false");
@@ -396,13 +391,7 @@ export function createSettingsDialogController(
       panelEl.setAttribute("aria-labelledby", selected.id);
       navSelected = activeTab;
       view.syncMarks();
-      // Focus already revealed a clicked or keyboard-selected tab.
-      if (dialogEl.open && selected !== doc.activeElement) {
-        selected.scrollIntoView({
-          block: "nearest",
-          inline: index === tabsBarEl.childElementCount - 1 ? "end" : "nearest",
-        });
-      }
+      if (reason !== "open" && dialogEl.open && selected !== doc.activeElement) reveal(selected);
     }
 
     if (mountedSection !== activeTab) {
@@ -416,13 +405,13 @@ export function createSettingsDialogController(
       const release = mountSection(panelEl, selected);
       if (panelEl !== view?.panelEl || activeTab !== selected) { release(); return; }
       unmountSection = release;
-    } else if (!navigationOnly) updateModels?.();
+    } else if (reason !== "navigation") updateModels?.();
 
     if (view?.dialogEl === dialogEl && priorHadFocusInDialog) {
       if (dialogEl.contains(doc.activeElement)) return;
       let target: HTMLElement | null = null;
       if (priorFocusTab || previousTab !== activeTab) {
-        target = tabsBarEl.querySelector<HTMLElement>('[aria-selected="true"]') ?? null;
+        target = selectedTab() ?? null;
       } else if (priorFocusId) {
         target = dialogEl.querySelector<HTMLElement>(`#${CSS.escape(priorFocusId)}:not([disabled])`);
       }
@@ -455,10 +444,10 @@ export function createSettingsDialogController(
   return {
     open(tab = "general") {
       const current = view ??= createView();
-      unsubscribeSections ??= slots.subscribe("settings.section", () => rerender(true));
+      unsubscribeSections ??= slots.subscribe("settings.section", () => rerender("navigation"));
       activeTab = sectionFor(tab);
       models?.clearValidation();
-      rerender();
+      rerender("open");
       for (const label of current.labels) {
         if (current !== view) return;
         label.show(true);
@@ -468,16 +457,13 @@ export function createSettingsDialogController(
         show(true);
       }
       if (current !== view) return;
-      const selected = current.tabsBarEl.querySelector<HTMLButtonElement>('[aria-selected="true"]')!;
-      const scrollAlign: ScrollLogicalPosition =
-        selected === current.tabsBarEl.lastElementChild ? "end" : "nearest";
+      const selected = selectedTab()!;
       if (current.dialogEl.open) {
-        selected.focus();
-        selected.scrollIntoView({block: "nearest", inline: scrollAlign});
+        if (selected === doc.activeElement) reveal(selected);
+        else selected.focus({preventScroll:true});
       } else {
         selected.autofocus = true;
         current.dialogEl.showModal();
-        selected.scrollIntoView({block: "nearest", inline: scrollAlign});
         launcher.ariaExpanded = "true";
       }
     },

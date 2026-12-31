@@ -169,6 +169,7 @@ import { createSettingsDialogController, lazySection } from "./settings-view.ts"
 import { lazyView } from "./lazy-view.ts";
 import { installWorkbenchComposition } from "./core-factories.ts";
 
+const firstControlSelector = 'button:enabled, a[href], input:enabled, [tabindex="0"]';
 const openSessionSurfaces = lazyView(() => import("./session-surfaces-view.ts"));
 const openPluginWorkspace = lazyView(() => import("./plugin-workspace.ts"));
 const openScheduleWorkspace = lazyView(() => import("./schedule-workspace.ts"));
@@ -1610,8 +1611,14 @@ export function mountWorkbenchApp(
     const opener = typeof settingsOpener === "string"
       ? shell.querySelector<HTMLElement>(`[data-action="${settingsOpener}"]`) : settingsOpener;
     settingsOpener = "open-settings";
-    if (opener?.checkVisibility()) opener.focus();
-    else if (settingsSlot.more.isConnected) settingsSlot.more.focus();
+    opener?.focus();
+    if (opener && doc.activeElement === opener) return;
+    const launcher = settingsSlot.element.querySelector<HTMLElement>(
+      `[data-slot="settings.launcher"] :is(${firstControlSelector})`,
+    );
+    launcher?.focus();
+    if (launcher && doc.activeElement === launcher) return;
+    if (settingsSlot.more.isConnected) settingsSlot.more.focus();
     else focusMain();
   }
   const settingsDialog = createSettingsDialogController(
@@ -2607,7 +2614,7 @@ export function mountWorkbenchApp(
     if (restore) {
       if (target) {
         (
-          target.querySelector<HTMLElement>('button:enabled, a[href], input:enabled, [tabindex="0"]') ??
+          target.querySelector<HTMLElement>(firstControlSelector) ??
           promptInput
         ).focus({ preventScroll: true });
       } else {
@@ -4262,7 +4269,7 @@ export function mountWorkbenchApp(
       syncNativeVisibility();
     }
     if (restore && !mainArea.hidden) {
-      const target = selected?.querySelector<HTMLElement>('button:enabled, a[href], input:enabled, [tabindex="0"]') ??
+      const target = selected?.querySelector<HTMLElement>(firstControlSelector) ??
         selected ?? views?.panel ?? transcript;
       target.focus({preventScroll:true});
     }

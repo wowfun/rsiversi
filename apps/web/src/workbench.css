@@ -7696,7 +7696,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   .rsi-settings-navigation {
     flex-direction: row;
     padding: 12px 16px 14px;
-    scroll-padding-inline: 0;
+    scroll-padding-inline: 1px;
     overflow-x: auto;
     overflow-y: hidden;
     overscroll-behavior: none;

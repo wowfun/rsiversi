@@ -13030,6 +13030,21 @@ async function checkSettingsLauncher(context,origin,locale) {
     assert.deepEqual(launched,[true,shortcut]);
     await page.keyboard.press("Escape");
     assert(await launcher.evaluate(el=>el===document.activeElement));
+    await launcher.click();
+    await selected.waitFor();
+    const close = page.locator('dialog.rsi-modal [data-action="close-settings"]');
+    await close.focus();
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('.rsi-settings-tabs[aria-orientation="horizontal"]').waitFor();
+    assert(await selected.evaluate(tab=>{
+      const {left,right}=tab.getBoundingClientRect();
+      return left>=0 && right<=innerWidth;
+    }), "the selected section stays visible after narrowing the dialog with focus in the header");
+    assert(await close.evaluate(button=>button===document.activeElement));
+    await page.setViewportSize({width:1120,height:840});
+    await page.locator('.rsi-settings-tabs[aria-orientation="vertical"]').waitFor();
+    await page.keyboard.press("Escape");
+    assert(await launcher.evaluate(el=>el===document.activeElement));
     await page.setViewportSize({width:1023,height:840});
     await launcher.filter({hasText:/^P$/}).waitFor();
     assert.deepEqual(await visible(),[["settings.launcher",false]]);
@@ -19397,7 +19412,8 @@ async function checkSettingsSections(page, name) {
   const standard = group.getByRole('radio', {name:/Agent Mode|智能体模式/});
   assert(await standard.isChecked());
   assert(await cards.last().getByRole('radio').isDisabled());
-  assert.equal(await group.locator('h4').count(), 2);
+  assert.deepEqual(await dialog.getByRole('tabpanel').getByRole('heading', {level:4}).allTextContents(),
+    name === 'Notebook' ? ['Built-in', 'Custom'] : ['内置', '自定义']);
   assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
     c.path.includes('settings/read/') && c.req.namespace === 'rsi.agent-presets').length), 0);
   const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c =>

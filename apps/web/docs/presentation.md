@@ -4007,8 +4007,9 @@ Opening Settings puts keyboard focus on the selected tab, including
 when opened directly in Models. Closing releases the panel and restores focus
 to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
-Focus reveals the tab in the rail. Programmatic navigation also reveals a
-new selection when focus remains elsewhere.
+Focus reveals the tab in the rail. When focus stays in the header or section,
+the rail keeps the selected tab visible through programmatic navigation and
+width changes. A focused navigation action takes precedence.
 Settings tabs use medium-weight section icons. The Models tab and the
 compact model picker share a database and gear outline. The picker
 uses regular weight alongside the other composer controls.

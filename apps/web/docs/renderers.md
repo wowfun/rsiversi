@@ -1211,8 +1211,9 @@ The default sidebar content hosts the single root `settings.launcher`.
 It receives `wide`, live `settingsOpen`, the current `settingsShortcut`
 when bound, and `openSettings(sectionId?)`. The built-in tab IDs take
 precedence over matching plugin IDs. Other IDs open the first matching
-section, falling back to General. Closing returns focus to a surviving
-launcher.
+section, falling back to General. Closing returns focus to the opener.
+If resizing remounted the launcher, use the current launcher control
+before falling back to the footer or workspace.
 
 The wide launcher has one optional `settings.notice` above it. Its
 `openSettings(sectionId?)` follows the same navigation rules. A notice
