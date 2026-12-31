@@ -1834,8 +1834,9 @@ During takeover, the input and its readings hide together. Dismiss open
 composer menus, usage details and file drop targets. When the question
 leaves, restore the current Session's readings without another history or
 metrics read. Same-Session controls stay mounted.
-Skip defers an unanswered question when there is another unanswered prompt.
-It never sends an empty answer.
+Skip advances to the next unanswered question in order, wrapping after
+the last prompt. It never sends an empty answer. If an earlier answer is
+missing, the last page offers Next to return to it before submission.
 On touch devices the answer editor uses 16 px type.
 When a phone keyboard reduces the available height, bound the question and
 its controls together. Scroll the answer choices within the card so the
@@ -1852,8 +1853,9 @@ Closed reviews keep their binding and feedback in memory.
 Ordinary questions preserve nonblank answers including whitespace and line
 breaks. Custom answers grow to six lines before scrolling within the field.
 Shift+Enter inserts a line break. Enter activates the current footer action
-unless an input method is composing text. Label the form for screen readers
-and show the selection hint only for multiple-choice prompts.
+unless an input method is composing text. The accessible form name includes
+the current position for multi-question requests. Show the selection hint
+only for multiple-choice prompts.
 A single-choice selection advances to the next question. Multiple-choice
 questions allow independent selections and explicit advancement. The last
 question always requires Submit. A custom answer remains editable. Combine multiple

@@ -263,6 +263,7 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
   const fields = question.questions.map((item, index) => {
     const field = doc.createElement("div");
     field.className = "rsi-field";
+    field.hidden = index !== page;
     const prompt = doc.createElement("p");
     prompt.className = "rsi-question-prompt";
     prompt.textContent = item.prompt;
@@ -318,7 +319,10 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
     if (draft) input.value = draft.answers[index]!;
     function highlight() {
       const match = !item.multi_select && input.value ? choices.find(c => c.value === input.value) : undefined;
-      if (!item.multi_select) for (const choice of choices) choice.button.ariaPressed = String(choice === match);
+      if (!item.multi_select) for (const {button} of choices) {
+        const pressed = String(button === match?.button);
+        if (button.ariaPressed !== pressed) button.ariaPressed = pressed;
+      }
       custom.classList.toggle("is-active", !!input.value && !match);
     }
     input.onkeydown = event => {
@@ -378,44 +382,59 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
     const selected = question.questions.some(item => item.multi_select) ? fields.map(f => f.selected()) : undefined;
     controller.questionDrafts.save(session,question,page,fields.map(f => f.input.value),selected);
   }
+  function destination(answered: boolean) {
+    if (answered && page + 1 < fields.length) return page + 1;
+    for (let step = 1; step < fields.length; step++) {
+      const index = (page + step) % fields.length;
+      if (!fields[index]!.complete()) return index;
+    }
+  }
   function syncSubmit() {
     const answered = fields[page]!.complete();
-    const skip = !answered && fields.some((field,i) => i !== page && !field.complete());
-    submit.disabled = !answered && !skip;
-    submit.textContent = t(skip ? "question.skip" : page === fields.length - 1 ? "question.submit" : "question.next");
+    const next = destination(answered);
+    const disabled = !answered && next === undefined;
+    const last = page === fields.length - 1 && next === undefined;
+    const label = t(!answered && next !== undefined ? "question.skip" : last ? "question.submit" : "question.next");
+    if (submit.disabled !== disabled) submit.disabled = disabled;
+    if (submit.textContent !== label) submit.textContent = label;
   }
-  function label() {
+  function syncHeader() {
     const item = question.questions[page]!;
-    form.setAttribute("aria-label", t("question.title"));
     title.textContent = body.hidden ? item.prompt : item.multi_select && item.options.length ? t("question.multiple") : "";
-    for (const [button,key] of [[toggle,body.hidden ? "question.maximize" : "question.minimize"],
-      [back,"question.back"],[forward,"page.next"]] as const) {
-      button.title = t(key);
-      button.setAttribute("aria-label",button.title);
-    }
-    for (const badge of badges) badge.textContent = t("question.recommended");
-    for (const {input} of fields) input.placeholder = t("question.placeholder");
-    syncSubmit();
+    toggle.title = t(body.hidden ? "question.maximize" : "question.minimize");
+    toggle.ariaLabel = toggle.title;
   }
-  function show(index: number) {
-    page = index;
+  function syncPage() {
+    form.ariaLabel = pager.hidden ? t("question.title") : t("question.page",{page:page + 1,count:fields.length});
     progress.textContent = String(page + 1) + " / " + fields.length;
     back.disabled = page === 0;
     forward.disabled = page === fields.length - 1;
-    fields.forEach(({field},i) => { field.hidden = i !== page; });
-    label();
-    if (form.isConnected) {
-      dirty = true;
-      save();
-      fields[page]!.input.focus();
-    }
+    syncHeader();
+    syncSubmit();
   }
-  show(page);
+  function label() {
+    for (const [button,key] of [[back,"question.back"],[forward,"page.next"]] as const) {
+      button.title = t(key);
+      button.ariaLabel = button.title;
+    }
+    for (const badge of badges) badge.textContent = t("question.recommended");
+    for (const {input} of fields) input.placeholder = t("question.placeholder");
+    syncPage();
+  }
+  function show(index: number) {
+    fields[page]!.field.hidden = true;
+    page = index;
+    fields[page]!.field.hidden = false;
+    syncPage();
+    dirty = true;
+    save();
+    fields[page]!.input.focus();
+  }
   toggle.onclick = () => {
     body.hidden = footer.hidden = !body.hidden;
     form.classList.toggle("is-minimized",body.hidden);
     toggle.setAttribute("aria-expanded",String(!body.hidden));
-    label();
+    syncHeader();
   };
   back.onclick = () => show(page - 1);
   forward.onclick = () => show(page + 1);
@@ -423,10 +442,8 @@ function questionCard(doc: Document, controller: WorkbenchController | SessionVi
   form.onsubmit = event => {
     event.preventDefault();
     if (controls.disabled || submit.disabled) return;
-    if (!fields[page]!.complete()) return show(fields.findIndex((f,i) => i !== page && !f.complete()));
-    if (page < fields.length - 1) return show(page + 1);
-    const missing = fields.findIndex(f => !f.complete());
-    if (missing >= 0) return show(missing);
+    const next = destination(fields[page]!.complete());
+    if (next !== undefined) return show(next);
     save();
     void sendDecision(form,controls,() => controller.answerQuestion(question.id,{answers:fields.map(f => f.answer())}));
   };

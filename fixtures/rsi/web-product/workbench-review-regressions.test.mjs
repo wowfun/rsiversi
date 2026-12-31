@@ -24930,8 +24930,27 @@ async function checkPendingQuestion(page, locale) {
   assert.equal(await next.textContent(), locale === "en" ? "Skip" : "跳过");
   await next.click();
   assert(await notes.isVisible(), "Skip advances to the next unanswered question");
-  await previous.click();
+  await notes.fill("Later");
+  assert.equal(await next.textContent(),locale==="en"?"Next":"下一步","an earlier answer is missing");
+  await next.click();
+  assert(await answer.isVisible());
+  assert(await next.isDisabled(),"the only unanswered prompt cannot be skipped");
+  await card.getByRole("button",{name:locale==="en"?"Next page":"下一页"}).click();
   assert(await details.isVisible());
+  await next.click();
+  await notes.fill("");
+  await previous.click();
+  const labels = card.getByRole("checkbox",{name:/Labels/});
+  await labels.click();
+  await previous.click();
+  await next.click();
+  await details.press("Enter");
+  assert(await notes.isVisible(),"Skip must reach the third unanswered prompt");
+  assert(await page.getByRole("form",{name:locale==="en"?"Question 3 of 3":"问题 3 / 3"}).isVisible());
+  await next.click();
+  assert(await answer.isVisible(),"Skip wraps after the last question");
+  await next.click();
+  await labels.click();
   await previous.click();
   await choice.click();
   assert(await details.evaluate(el => el === document.activeElement));
@@ -24954,7 +24973,7 @@ async function checkPendingQuestion(page, locale) {
   }
   const contrast = card.getByRole('checkbox',{name:'Contrast'});
   await contrast.press('Space');
-  await card.getByRole("checkbox",{name:/Labels/}).click();
+  await labels.click();
   await card.getByRole("checkbox",{name:/File names/}).click();
   assert.equal(await checked.count(),2);
   await details.fill(' 色 ');
