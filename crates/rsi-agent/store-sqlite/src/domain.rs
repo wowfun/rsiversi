@@ -16,7 +16,7 @@ use super::{
     params, sql_error,
 };
 use rsi_agent_session_protocol::{
-    DomainIdentity, DomainRequestId, DomainRevision, DomainStateCommit,
+    DomainIdentity, DomainMutationSource, DomainRequestId, DomainRevision, DomainStateCommit,
     MAXIMUM_DOMAIN_CONTROL_BYTES, MAXIMUM_SESSION_DOMAINS, auto_review,
 };
 use rsi_agent_store_protocol::{
@@ -409,31 +409,18 @@ fn source_turn(commit: &DomainStateCommit) -> Option<String> {
     commit.source().turn_id().map(|id| id.as_str().to_owned())
 }
 
-fn index_review(
-    badges: &mut Vec<auto_review::Badge>,
-    commit: &DomainStateCommit,
-    replay: Option<&mut auto_review::Replay>,
-) -> Result<()> {
-    use rsi_agent_session_protocol::DomainMutationSource;
-    if let DomainMutationSource::AutoReview { turn_id } = commit.source() {
-        let snapshot = commit.updates()[0].snapshot();
-        let head = match replay {
-            Some(history) => history.read(turn_id, snapshot),
-            None => auto_review::Head::from_snapshot(snapshot),
+fn index_review(badges: &mut Vec<auto_review::Badge>, head: auto_review::Head) -> Result<()> {
+    if let Some(segment) = head.outcome {
+        if badges
+            .last()
+            .is_some_and(|last| last.fact_anchor >= segment.badge.fact_anchor)
+        {
+            return Err(StoreError::Corrupt("review anchor out of order".into()));
         }
-        .map_err(|e| StoreError::Corrupt(e.to_string()))?;
-        if let Some(segment) = head.outcome {
-            if badges
-                .last()
-                .is_some_and(|last| last.fact_anchor >= segment.badge.fact_anchor)
-            {
-                return Err(StoreError::Corrupt("review anchor out of order".into()));
-            }
-            badges.push(segment.badge);
-        }
-        if badges.len() != usize::from(head.segments) {
-            return Err(StoreError::Corrupt("review segment count differs".into()));
-        }
+        badges.push(segment.badge);
+    }
+    if badges.len() != usize::from(head.segments) {
+        return Err(StoreError::Corrupt("review segment count differs".into()));
     }
     Ok(())
 }
@@ -467,7 +454,11 @@ pub(super) fn insert(
     let heads = read_heads(connection, session)?;
     let previous_count = heads.len();
     let next = domain_heads_after(heads, record.seq(), commit)?;
-    index_review(&mut index.reviews, commit, None)?;
+    if matches!(commit.source(), DomainMutationSource::AutoReview { .. }) {
+        let head = auto_review::Head::from_snapshot(commit.updates()[0].snapshot())
+            .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+        index_review(&mut index.reviews, head)?;
+    }
     if let Some(names) = membership_update(commit, previous_count, &next) {
         index.domain_memberships.push((record.seq(), names));
     }
@@ -543,22 +534,35 @@ impl Projection {
         session: &SessionId,
         state: &SessionLogState,
         record: &AgentControlRecord,
+        watermark: u64,
     ) -> Result<()> {
         let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
             return Ok(());
         };
         if let Some(turn_id) = commit.source().turn_id() {
-            let valid = state
+            let (_, turn) = state
                 .index
                 .find_turn(turn_id.as_str())
-                .is_some_and(|(_, turn)| {
+                .filter(|(_, turn)| {
                     turn.terminal_control_seq
                         .is_none_or(|terminal| terminal > record.seq())
-                });
-            if !valid {
-                return Err(StoreError::Corrupt(
-                    "domain control references an absent or already terminal Turn".into(),
-                ));
+                })
+                .ok_or_else(|| {
+                    StoreError::Corrupt(
+                        "domain control references an absent or already terminal Turn".into(),
+                    )
+                })?;
+            if matches!(commit.source(), DomainMutationSource::AutoReview { .. }) {
+                let head = self
+                    .review_history
+                    .read(turn_id, commit.updates()[0].snapshot())
+                    .map_err(|e| StoreError::Corrupt(e.to_string()))?;
+                if head.fact_anchor <= turn.accepted_seq || head.fact_anchor > watermark {
+                    return Err(StoreError::Corrupt(
+                        "review outside the Turn's durable Facts".into(),
+                    ));
+                }
+                index_review(&mut self.reviews, head)?;
             }
             if let Some(span) = commit.fact_span() {
                 let mut builder = rsi_agent_session_protocol::DomainFactSpanBuilder::default();
@@ -590,7 +594,6 @@ impl Projection {
                 }
             }
         }
-        index_review(&mut self.reviews, commit, Some(&mut self.review_history))?;
         let previous_count = self.heads.len();
         let next = domain_heads_after(std::mem::take(&mut self.heads), record.seq(), commit)
             .map_err(|error| StoreError::Corrupt(error.to_string()))?;

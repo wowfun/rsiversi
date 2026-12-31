@@ -257,13 +257,36 @@ pub(super) async fn feedback_change(
     Ok(seq)
 }
 
-#[tokio::test]
-async fn review_history_keeps_interrupted_attempts_in_its_record_total() {
+fn review_record(
+    turn: &TurnId,
+    seq: u64,
+    head: &rsi_agent_session_protocol::auto_review::Head,
+) -> AgentControlRecord {
     use rsi_agent_session_protocol::{
         AgentControlRecordBody, DomainMutationSource, DomainRevision, DomainStateCommit,
         DomainStateUpdate,
-        auto_review::{Attempt, Head},
     };
+    let update =
+        DomainStateUpdate::new(DomainRevision::new(seq - 1), head.snapshot().unwrap()).unwrap();
+    let commit = DomainStateCommit::new(
+        None,
+        DomainMutationSource::AutoReview {
+            turn_id: turn.clone(),
+        },
+        vec![update],
+    )
+    .unwrap();
+    AgentControlRecord::new(
+        seq,
+        seq,
+        AgentControlRecordBody::DomainStateCommitted { commit },
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn review_history_requires_durable_anchors_and_counts_interrupted_attempts() {
+    use rsi_agent_session_protocol::auto_review::{Attempt, Head};
     use rsi_agent_store_protocol::{AtomicAgentCommit, AtomicSessionAppend};
 
     let root = tempfile::tempdir().unwrap();
@@ -272,31 +295,19 @@ async fn review_history_keeps_interrupted_attempts_in_its_record_total() {
     let id = header.session_id().clone();
     let accepted = facts()[0].clone();
     let turn = accepted.body().turn_id().unwrap();
-    let record = |seq, head: &Head| {
-        let update =
-            DomainStateUpdate::new(DomainRevision::new(seq - 1), head.snapshot().unwrap()).unwrap();
-        let commit = DomainStateCommit::new(
-            None,
-            DomainMutationSource::AutoReview {
-                turn_id: turn.clone(),
-            },
-            vec![update],
-        )
-        .unwrap();
-        AgentControlRecord::new(
-            seq,
-            seq,
-            AgentControlRecordBody::DomainStateCommitted { commit },
-        )
-        .unwrap()
+    let review = |control, fact_anchor| Attempt {
+        fact_anchor,
+        source: EffectId::new(format!("model-{control}")).unwrap(),
+        reviewer: None,
     };
     let mut head = Head::default();
     let mut seq = 1;
     let mut batch = vec![Arc::new(accepted.clone())];
     for control in 1..=2 {
-        let source = EffectId::new(format!("model-{control}")).unwrap();
+        let pending = review(control, seq + 3);
+        let source = &pending.source;
         for body in [
-            intent(turn, &source),
+            intent(turn, source),
             SessionFactBody::ModelStarted {
                 turn_id: turn.clone(),
                 effect_id: source.clone(),
@@ -311,15 +322,7 @@ async fn review_history_keeps_interrupted_attempts_in_its_record_total() {
             seq += 1;
             batch.push(Arc::new(SessionFact::new(seq, seq, body).unwrap()));
         }
-        head.begin(
-            Attempt {
-                fact_anchor: seq,
-                source,
-                reviewer: None,
-            },
-            1,
-        )
-        .unwrap();
+        head.begin(pending, 1).unwrap();
         store
             .commit_agent(AtomicAgentCommit {
                 sessions: vec![AtomicSessionAppend {
@@ -328,7 +331,7 @@ async fn review_history_keeps_interrupted_attempts_in_its_record_total() {
                     expected_fact_seq: seq - batch.len() as u64,
                     expected_control_seq: control - 1,
                     facts: std::mem::take(&mut batch),
-                    controls: vec![record(control, &head)],
+                    controls: vec![review_record(turn, control, &head)],
                 }],
                 required_active_activations: Vec::new(),
                 quiescent_descendants_of: None,
@@ -339,20 +342,40 @@ async fn review_history_keeps_interrupted_attempts_in_its_record_total() {
     drop(store);
     SqliteStore::verify(root.path()).unwrap();
 
-    // An individually valid revision with the right digest cannot forget attempt one.
     let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
-    let (facts, mut controls) = log_tamper::load_raw_records(root.path(), &db, id.as_str());
-    head.records = 1;
-    controls[1].replace_json(serde_json::to_string(&record(2, &head)).unwrap());
-    log_tamper::rewrite_raw_records(root.path(), &db, id.as_str(), true, facts, controls);
+    let (facts, controls) = log_tamper::load_raw_records(root.path(), &db, id.as_str());
     drop(db);
-    let verified = SqliteStore::verify(root.path());
-    let reopened = SqliteStore::open(root.path()).unwrap();
-    let result = reopened.read_domain_states(&id, None, None).await.map(drop);
-    for (path, observed) in [("cold read", result), ("offline verification", verified)] {
-        assert!(
-            matches!(&observed, Err(StoreError::Corrupt(e)) if e.contains("review")),
-            "{path}: {observed:?}"
+    // Rebuild valid digests for an acceptance, a future response and a lost attempt.
+    for (revision, anchor, watermark, records) in
+        [(1, 1, 4, 1), (2, seq, seq - 1, 2), (2, seq, seq, 1)]
+    {
+        let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
+        let mut changed = controls.clone();
+        let control = &mut changed[revision - 1];
+        control.fact_seq = watermark;
+        let mut invalid = Head::default();
+        invalid.begin(review(revision as u64, anchor), 1).unwrap();
+        invalid.records = records;
+        control.replace_json(
+            serde_json::to_string(&review_record(turn, revision as u64, &invalid)).unwrap(),
         );
+        log_tamper::rewrite_raw_records(
+            root.path(),
+            &db,
+            id.as_str(),
+            true,
+            facts.clone(),
+            changed,
+        );
+        drop(db);
+        let verified = SqliteStore::verify(root.path());
+        let reopened = SqliteStore::open(root.path()).unwrap();
+        let result = reopened.read_domain_states(&id, None, None).await.map(drop);
+        for (path, observed) in [("cold read", result), ("offline verification", verified)] {
+            assert!(
+                matches!(&observed, Err(StoreError::Corrupt(e)) if e.contains("review")),
+                "{path} with anchor {anchor}, watermark {watermark}, {records} records: {observed:?}"
+            );
+        }
     }
 }

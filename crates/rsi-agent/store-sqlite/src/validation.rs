@@ -1531,7 +1531,7 @@ fn validate_agent_indexes_observed(
                 StoreError::Invalid(message) => StoreError::Corrupt(message),
                 other => other,
             })?;
-        domains.apply(root, connection, selected, state, &record)?;
+        domains.apply(root, connection, selected, state, &record, anchor)?;
         observer.control(selected, &record)?;
         mailbox.apply(header, record)
     })?;
