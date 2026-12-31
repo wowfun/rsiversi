@@ -117,7 +117,10 @@ Constructing a new generation requires a build permit. Each preset retains one
 current generation for fresh inputs and one for restored inputs. Alternating
 draft creation and cold resume reuses both. A new program or executable catalog
 retires both slots. A changed seed replaces only its own slot. External pins
-retain their existing independent lifetime.
+retain their original executable source. When preparing a successor, the
+Service compares the pin's owner, effective preset, original selection and
+typed catalog with its current source. Eviction, an unrelated Session's
+manifest change and a request-local Tool filter leave this check unchanged.
 Catalog identity includes every linked revision/native artifact digest and update
 mode, exact nominal Local/event bindings, and declared fresh Portable service
 keys. The durable selection binds the evaluated program, its origin and the

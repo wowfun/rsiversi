@@ -72,7 +72,7 @@ pub use projection::{SessionProjection, SessionProjectionAdapter, SessionProject
 pub use resource::{SessionResourceAdapter, SessionResourceReader};
 
 /// Opaque lifetime owner retained by one composition pin.
-pub trait AgentGenerationOwner: fmt::Debug + Send + Sync + 'static {}
+pub trait AgentGenerationOwner: std::any::Any + fmt::Debug + Send + Sync {}
 
 impl<T> AgentGenerationOwner for T where T: fmt::Debug + Send + Sync + 'static {}
 
@@ -250,6 +250,12 @@ impl AgentCompositionPin {
     pub fn source_digest(&self) -> &str {
         &self.binding.source_digest
     }
+    /// Lets the originating provider borrow its private generation metadata.
+    pub fn generation_owner<T: AgentGenerationOwner>(&self) -> Option<&T> {
+        let owner: &dyn std::any::Any = self.binding.owner.as_ref();
+        owner.downcast_ref()
+    }
+
     /// Compares exact linked-generation ownership, not merely identical source bytes.
     pub fn same_generation(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.binding.owner, &other.binding.owner)

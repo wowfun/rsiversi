@@ -172,6 +172,18 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
             .unwrap()
             .is_none()
     );
+    let held = alpha
+        .clone()
+        .for_session_preset(&AgentPresetId::new("initial").unwrap());
+    assert!(
+        service
+            .prepare_update(&header, &held)
+            .await
+            .unwrap()
+            .is_none(),
+        "another Session's fresh manifest must not request a rebuild of this pin"
+    );
+    drop(held);
     assert_eq!(reads(), 0, "unchanged Step");
     for _ in 0..4 {
         // A concurrent fresh request still requires its own live manifest.
@@ -262,6 +274,14 @@ async fn saved_seed_reconstructs_exact_tools_before_sealing_and_partitions_cache
     let partial = service.pin(&id, Some(&missing)).await.unwrap();
     assert_eq!(partial.tools().definitions()[0].name(), "beta");
     assert_eq!(reads(), 1, "a missing owner receives the current default");
+    assert!(
+        service
+            .prepare_update(&header, &restored)
+            .await
+            .unwrap()
+            .is_none(),
+        "restoring another manifest must not invalidate the prior Session's pin"
+    );
     drop((alpha, beta, restored, again, partial));
     assert!(composition.dispose().await.is_clean());
     drop(service);

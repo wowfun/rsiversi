@@ -47,7 +47,9 @@ The generation's validated source digest is also the
 default executable selection. An explicit selection can differ without
 changing the source or the generation owner. A Session's creation preset and
 Tool restrictions stay local to its binding. Only the opaque owner determines
-whether two pins retain the same live generation.
+whether two pins retain the same live generation. A provider can borrow its own
+private owner type from a pin to compare the original executable inputs after
+its preset cache has moved on. The owner type stays private to the provider.
 
 Session resource readers receive the immutable Session identity and the working
 coordinates at the Host's last committed move. After a pre-Turn preset change,

@@ -26,6 +26,20 @@ async fn successor_preparation_captures_source_without_rebuilding_unchanged_or_r
     let old = fixture.service.pin(&fixture.id, None).await.unwrap();
     let header = header(fixture.temporary.path());
     let seed = AgentGenerationSeed::new(old.domains().baseline().to_vec()).unwrap();
+    let other = Fixture::new(&profile("old")).await;
+    let foreign = other.service.pin(&other.id, None).await.unwrap();
+    assert_eq!(foreign.selection(), old.selection());
+    assert!(
+        fixture
+            .service
+            .prepare_update(&header, &foreign)
+            .await
+            .unwrap()
+            .is_some(),
+        "matching source cannot adopt a pin from another Service"
+    );
+    drop(foreign);
+    other.stop().await;
     assert!(
         fixture
             .service

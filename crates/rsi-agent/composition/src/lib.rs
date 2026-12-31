@@ -214,19 +214,17 @@ impl AgentComposition for CompositionService {
                 current.domains().baseline(),
             )
             .await?;
-        let unchanged = prepared
-            .row
-            .current
-            .lock()
-            .expect("composition row poisoned")
-            .iter()
-            .flatten()
-            .any(|generation| {
-                rsi_counters::observe!(Verification, generation.pin.same_generation(current))
-                    && generation.identity.matches_source(
-                        &prepared.snapshot.contributions,
-                        &prepared.compiled.selection,
-                    )
+        let unchanged = current
+            .generation_owner::<GenerationOwner>()
+            .is_some_and(|owner| {
+                rsi_counters::observe!(
+                    Verification,
+                    std::ptr::eq(owner.state.as_ptr(), Arc::as_ptr(&self.state))
+                        && current.preset_id() == &prepared.preset_id
+                ) && owner.identity().matches_source(
+                    &prepared.snapshot.contributions,
+                    &prepared.compiled.selection,
+                )
             });
         if unchanged {
             return Ok(None);
@@ -311,7 +309,7 @@ struct CompositionInner {
 struct PresetRow {
     preparing: Mutex<[[Weak<PrepareFlight>; 2]; 2]>,
     build: Arc<AsyncMutex<()>>,
-    current: Mutex<[Option<Arc<Generation>>; 2]>,
+    current: Mutex<[Option<AgentCompositionPin>; 2]>,
     selection: Mutex<Option<Arc<CompiledSelection>>>,
 }
 
@@ -443,16 +441,10 @@ impl PresetRow {
     }
 }
 
-#[derive(Debug)]
-struct Generation {
-    pin: AgentCompositionPin,
-    identity: snapshot::GenerationIdentity,
-}
-
 struct ScopeRecord {
     id: u64,
     scope: ScopeHandle,
-    _catalog: Arc<AgentContributionCatalog>,
+    identity: snapshot::GenerationIdentity,
 }
 
 impl fmt::Debug for ScopeRecord {
@@ -710,6 +702,22 @@ impl Drop for CancelBuildOnDrop {
     }
 }
 
+impl GenerationOwner {
+    fn identity(&self) -> &snapshot::GenerationIdentity {
+        &self
+            .record
+            .as_ref()
+            .expect("live generation scope")
+            .identity
+    }
+
+    fn cached(pin: &AgentCompositionPin) -> &snapshot::GenerationIdentity {
+        pin.generation_owner::<Self>()
+            .expect("only this Service publishes cache entries")
+            .identity()
+    }
+}
+
 impl fmt::Debug for GenerationOwner {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
@@ -933,13 +941,15 @@ impl CompositionState {
             }
             row.current.lock().expect("composition row poisoned")[usize::from(restoring)].clone()
         }
-        .filter(|generation| {
-            generation
-                .identity
-                .matches(&snapshot.contributions, &seed, &compiled.selection)
+        .filter(|pin| {
+            GenerationOwner::cached(pin).matches(
+                &snapshot.contributions,
+                &seed,
+                &compiled.selection,
+            )
         });
-        if let Some(generation) = current {
-            return Ok(generation.pin.clone());
+        if let Some(pin) = current {
+            return Ok(pin);
         }
 
         let build_slot = tokio::select! {
@@ -1197,21 +1207,15 @@ impl CompositionState {
                 let record = Arc::new(ScopeRecord {
                     id: inner.next_scope,
                     scope,
-                    _catalog: Arc::clone(&identity.catalog),
+                    identity,
                 });
                 inner.scopes.insert(record.id, Arc::downgrade(&record));
                 let owner = Arc::new(GenerationOwner {
-                    record: Some(record),
+                    record: Some(Arc::clone(&record)),
                     state: Arc::downgrade(self),
                     executor: self.executor.clone(),
                 });
-                let scope_key = owner
-                    .record
-                    .as_ref()
-                    .expect("published generation scope")
-                    .scope
-                    .key()
-                    .clone();
+                let identity = &record.identity;
                 let pin = AgentCompositionPin::new(
                     preset_id,
                     identity.effective_digest.clone(),
@@ -1224,33 +1228,24 @@ impl CompositionState {
                 .expect("internally hashed generation identity is valid SHA-256")
                 .with_manifest(identity.manifest.clone())
                 .with_selection(identity.selection.clone())
-                .with_prompt_assembler(prompt, scope_key);
+                .with_prompt_assembler(prompt, record.scope.key().clone());
                 let pin = if application {
                     pin.requiring_local_application()
                 } else {
                     pin
                 };
-                let generation = Arc::new(Generation { pin, identity });
                 let mut current = row.current.lock().expect("composition row poisoned");
-                let mut previous = Vec::new();
-                for slot in current.iter_mut() {
-                    if slot
-                        .as_ref()
-                        .is_some_and(|old| !old.identity.same_source(&generation.identity))
-                    {
-                        previous.extend(slot.take());
-                    }
-                }
-                previous.extend(
-                    current[generation.identity.cache_slot()].replace(Arc::clone(&generation)),
-                );
-                Ok((generation, previous))
+                let slot = identity.cache_slot();
+                let previous = current[slot].replace(pin.clone());
+                let retired = current[1 - slot]
+                    .take_if(|other| !GenerationOwner::cached(other).same_source(identity));
+                Ok((pin, previous, retired))
             }
         };
         match published {
-            Ok((generation, previous)) => {
-                drop(previous);
-                Ok(generation.pin.clone())
+            Ok((pin, previous, retired)) => {
+                drop((previous, retired));
+                Ok(pin)
             }
             Err((error, unpublished)) => {
                 let _clean = unpublished.rollback().await;
