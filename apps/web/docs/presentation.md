@@ -921,7 +921,10 @@ On narrow touchscreens the attachment and send controls keep the same
 32 pixel circles inside 44 pixel touch targets before and after the first
 message. The model button shows the selected model and, when known, its
 reasoning effort. Only show the effort when both labels fit on one line. In a
-narrow composer the permission control uses its mode-specific icon. The
+narrow composer the permission control keeps the same shield as the menu.
+Read Only shows a check, Workspace Write a pen, Auto a sparkle and Full
+access an exclamation mark. The menu pairs the shield with a text label
+and a description. The
 model control keeps its name when the remaining space can show useful text
 and falls back to its own icon when other actions need that space. The full
 model and effort stay in its accessible name. When the route is unavailable,
@@ -4525,7 +4528,10 @@ Exact prepared approval rules remain separately editable in the permission
 menu. Answer receipt and rule persistence report their outcomes separately.
 
 Place review shields on the atomic tool header or the outer program header
-for the originating response. Distinguish a denied action, its stopped
+for the originating response. A checked shield marks a safe call. Use
+the Auto shield for reviewer decisions, and a slashed shield for a
+fallback to the user or an unavailable reviewer. The accessible name
+identifies the decision. Distinguish a denied action, its stopped
 siblings, a user rejection, failed review and storage exhaustion. Keep
 the shield, inspector and other controls 8 px apart in a single accessory
 area. Clicking blank header space toggles the disclosure. Accessory clicks

@@ -9,7 +9,7 @@ import {liveLimits, readDeepseekKey} from './live-limits.mjs';
 import {startService, waitUntil} from './service.mjs';
 import {
   configureDeepSeek, connectWithLocalLaunch, attachSession, fixtureDefaultWorkspace, launchBrowserOptions,
-  openWorkspaceSession, protocols, readSessionHistory, rsiApi, submitSessionPrompt, waitForWorkbench,
+  openWorkspaceSession, protocols, readHostSettings, switchAutoReview, readSessionHistory, rsiApi, submitSessionPrompt, waitForWorkbench,
 } from './workbench-browser.mjs';
 
 const [binary, assets, report, flag] = process.argv.slice(2);
@@ -33,19 +33,6 @@ const fixture = {
 let service, page, browser, config;
 await mkdir(report,{recursive:true});
 const shot = name => page.screenshot({path:join(report,name+'.png')});
-const readSettings = async namespace => {
-  const {status,body} = await rsiApi(page,protocols.settings,'settings','read',1,'read',{namespace});
-  assert.equal(status,200);
-  return body.value;
-};
-async function reviewSwitch(enabled) {
-  await page.locator('[data-action=open-plugins]').click();
-  await page.locator('[data-settings-page=auto-review]').click();
-  const input = page.locator('[data-plugin-settings=auto-review] input[name=enabled]:enabled');
-  assert.equal(await input.isChecked(),!enabled);
-  await input.click();
-  await waitUntil(async ()=>(await readSettings('rsi.auto-review')).enabled === enabled,'Auto switch');
-}
 async function expand(number) {
   const rows = page.locator('[data-turn-number="'+number+'"]');
   for (const action of ['toggle-turn-fold','toggle-step-fold']) {
@@ -110,15 +97,15 @@ try {
   await shot("plan-read");
   await leave.click();
   await leave.waitFor({state:"hidden"});
-  assert.deepEqual(await readSettings('rsi.auto-review'),{enabled:false,safe_calls:true});
-  await reviewSwitch(true);
+  assert.deepEqual(await readHostSettings(page, 'rsi.auto-review'),{enabled:false,safe_calls:true});
+  await switchAutoReview(page, true);
   await page.locator('input[name=safe_calls]').uncheck();
-  await waitUntil(async () => !(await readSettings('rsi.auto-review')).safe_calls,'require review');
+  await waitUntil(async () => !(await readHostSettings(page, 'rsi.auto-review')).safe_calls,'require review');
   await shot('enabled');
   await page.locator('[data-mine-group=experimental] .rsi-mine-more-btn').click();
   await page.locator('[data-settings-page=session-search]').click();
   await page.locator('input[name=agent_search_enabled]').check();
-  await waitUntil(async ()=>(await readSettings('rsi.history')).agent_search_enabled,'enable search');
+  await waitUntil(async ()=>(await readHostSettings(page, 'rsi.history')).agent_search_enabled,'enable search');
   await shot('search');
   const close = page.locator('[data-action=close-plugins]');
   await close.click();
@@ -132,7 +119,7 @@ try {
   await shot('enabled-rows');
   await close.click();
   console.log(JSON.stringify({live,model:live?model:fixture.model,preset:header.agent_preset_id,
-    hasHostSelector:existsSync(join(config,'rsi.toml')),search:await readSettings('rsi.history')}));
+    hasHostSelector:existsSync(join(config,'rsi.toml')),search:await readHostSettings(page, 'rsi.history')}));
   const reopen = async () => {
     await page.reload();
     await waitForWorkbench(page);
@@ -220,14 +207,14 @@ try {
   await page.mouse.click(box.x+box.width-5,box.y+12);
   assert.notEqual(await toggle.getAttribute('aria-expanded'),initial);
   await shot('reopened');
-  await reviewSwitch(false);
+  await switchAutoReview(page, false);
   await close.click();
   await page.locator('[data-action=permission-options][data-permission=workspace-write]').waitFor();
   await shot('narrowed');
   if (live) assert(!existsSync(join(config,'rsi.toml')));
   assert.deepEqual(errors,[]);
   await writeFile(join(report,'review.json'),JSON.stringify({live,outcomes,decisions,requests:service.provider.requests.length,
-    disabled:await readSettings('rsi.auto-review'),permission:'workspace-write'},null,2));
+    disabled:await readHostSettings(page, 'rsi.auto-review'),permission:'workspace-write'},null,2));
 } catch(error) {
   console.error({errors,decisions});
   if (page) await shot('failure').catch(()=>{});

@@ -7,9 +7,9 @@ import type { ModelRefWire, PermissionPolicy, PermissionPreset } from "../../mod
 import type { PermissionConfirmationHost } from "./confirmation.ts";
 
 export const PermissionModeRegistry = {
-  "read-only": {label:sandboxLabels["read-only"], detail:"composer.permission.readOnlyDesc", icon:"eye"},
-  "workspace-write": {label:sandboxLabels["workspace-write"], detail:"composer.permission.workspaceWriteDesc", icon:"shield"},
-  auto: {label:"composer.permission.auto", detail:"composer.permission.autoDesc", icon:"shield-check"},
+  "read-only": {label:sandboxLabels["read-only"], detail:"composer.permission.readOnlyDesc", icon:"shield-check"},
+  "workspace-write": {label:sandboxLabels["workspace-write"], detail:"composer.permission.workspaceWriteDesc", icon:"shield-write"},
+  auto: {label:"composer.permission.auto", detail:"composer.permission.autoDesc", icon:"shield-auto"},
   "danger-full-access": {label:sandboxLabels["danger-full-access"], detail:"composer.permission.fullAccessDesc", icon:"shield-alert"},
 } as const;
 export const permissionModes = Object.keys(PermissionModeRegistry) as PermissionPreset[];
@@ -176,13 +176,14 @@ export function createPermissionPresets(
     for (const mode of permissionModes) {
       if (catalog ? !catalog.modes.some(item => item.preset === mode)
         : mode === "auto" && !setup.autoReview.getSnapshot()?.value.enabled) continue;
-      const {label, detail} = PermissionModeRegistry[mode];
+      const {label, detail, icon:glyph} = PermissionModeRegistry[mode];
       const checked = policy
         ? mode === "auto" ? policy.preset === "auto"
           : policy.sandbox === mode && (!policy.preset || policy.preset === mode) &&
             policy.approval === (mode === "danger-full-access" ? "never" : "ask")
         : session === undefined && defaultPermission === mode;
       const row = option(t(label), t(detail), "menuitemradio", mode, checked);
+      row.prepend(icon(doc, glyph));
       if (!initial || checked) initial = row;
       row.dataset.permissionPreset = mode;
       if (focused?.dataset.permissionPreset === mode) restore = row;
@@ -230,7 +231,7 @@ export function createPermissionPresets(
       button.popoverTargetElement = target;
       if (target) {
         button.setAttribute("aria-haspopup", "menu");
-        button.replaceChildren(icon(doc, preset ? PermissionModeRegistry[preset].icon : "shield"), caption, chevron);
+        button.replaceChildren(icon(doc, preset ? PermissionModeRegistry[preset].icon : "shield", "medium"), caption, chevron);
       } else {
         button.removeAttribute("aria-haspopup");
         button.replaceChildren(caption);

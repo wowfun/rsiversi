@@ -205,7 +205,8 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
     assert.equal(svg.children.some(c => c.tagName === "use"), false);
   }
 
-  for (const name of ["chevron-up", "chevron-down", "chevron-right", "add", "refresh-sm", "search", "close", "sidebar", "split", "new-chat"]) {
+  for (const name of ["chevron-up", "chevron-down", "chevron-right", "add", "refresh-sm", "search", "close", "sidebar", "split", "new-chat",
+    "shield", "shield-check", "shield-write", "shield-auto", "shield-alert", "shield-off"]) {
     const glyph = icon(doc, name);
     assert.equal(glyph.getAttribute("stroke-width"), "1", name);
     assert.equal(icon(doc, name, "medium").getAttribute("stroke-width"), "1.3", name);

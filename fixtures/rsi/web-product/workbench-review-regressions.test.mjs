@@ -27339,6 +27339,8 @@ async function checkReviewHeaders(context, origin, locale) {
     await direct.waitFor();
     await program.waitFor();
     assert.deepEqual(await page.locator(".rsi-review-badge").evaluateAll(all=>all.map(el=>el.dataset.review)),[...reviews,"allowed"]);
+    assert.deepEqual(await page.locator(".rsi-review-badge svg").evaluateAll(all => all.map(el => el.dataset.icon)),
+      ["shield-check", "shield-off", "shield-auto", "shield-auto", "shield-off", "shield-off", "shield-off", "shield-auto"]);
     assert(await page.locator(".rsi-review-badge").evaluateAll(all=>all.every(el=>el.title && el.ariaLabel===el.title)));
     const shot = async name => {
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"shields-"+name+"-"+locale+".png")});

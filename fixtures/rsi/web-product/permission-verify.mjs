@@ -4,7 +4,7 @@ import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
 import {startService, waitUntil} from './service.mjs';
 import { openSidebarSettings,
-  openWorkspaceSession,
+  openWorkspaceSession, switchAutoReview,
   emulateTheme,
   colorContrast, connectWithLocalLaunch, isSessionSettled, launchWorkbenchBrowser, writeBrowserResult, protocols,
   fixtureDefaultWorkspace, rsiApi, waitForWorkbench,
@@ -72,6 +72,7 @@ try {
   await prompt.fill('Keep this private draft');
   await trigger.waitFor();
   assert.equal(await trigger.getAttribute('data-permission'),'workspace-write');
+  const auto = page.locator(permission('auto'));
   const draftTop = await prompt.evaluate(el => el.getBoundingClientRect().top);
   await trigger.press('Enter');
   const workspaceWrite = page.locator(permission('workspace-write'));
@@ -79,6 +80,9 @@ try {
   await waitUntil(() => workspaceWrite.evaluate(el => document.activeElement === el),
     'default permission focused on the blank composer');
   assert.equal(await page.locator('[data-permission-preset][aria-checked=true]').count(),1);
+  assert.equal(await auto.count(), 0);
+  assert.deepEqual(await page.locator('[data-permission-preset] svg').evaluateAll(all=>all.map(el=>el.dataset.icon)),
+    ['shield-check','shield-write','shield-alert']);
   await page.screenshot({path:join(report,'private-permissions.png')});
   const privateMenu = page.locator('.rsi-permission-menu:popover-open');
   for (const [width,height] of [[390,844],[320,260],[1440,900]]) {
@@ -139,7 +143,7 @@ try {
     });
     assert.ok(colorContrast(textColor, bg) >= 4.5, String(colorContrast(textColor, bg)));
     const contrast = colorContrast(placeholderColor, bg);
-    assert.ok(contrast >= 2.0, String(contrast));
+    assert.ok(contrast >= 4.5, String(contrast));
     return contrast;
   }
   const compact = [];
@@ -156,13 +160,13 @@ try {
     assert.ok(row.every(b => b.width >= 44 && b.height >= 44 && b.x >= 0 &&
       b.x + b.width <= width && Math.abs(b.y - row[0].y) <= 1),JSON.stringify(row));
     assert.equal(await bar.evaluate(el => el.scrollWidth <= el.clientWidth),true);
-    assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Workspace Write');
+    assert.equal(await trigger.getAttribute('aria-label'),'Permission mode · Workspace Write');
     assert.ok((await model.getAttribute('aria-label')).includes(await model.textContent()));
-    await trigger.locator('[data-icon=shield]').waitFor();
+    await trigger.locator('[data-icon=shield-write]').waitFor();
     const caption = model.locator('.rsi-model-label > :first-child');
-    assert.equal(await caption.isVisible(), false, 'Collapse the model trigger to its compact icon at ' + width);
-    assert.equal(await model.locator('[data-icon=models]').isVisible(), true);
-    assert.equal(await caption.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    assert(await caption.evaluate(el => el.clientWidth > 0 && el.scrollWidth <= el.clientWidth),
+      'the fixture model fits beside permission and send at ' + width);
+    assert(await model.locator('[data-icon=models]').isHidden());
     compact.push({width,row});
     await page.screenshot({path:join(report,'composer-' + width + '.png')});
   }
@@ -176,9 +180,8 @@ try {
   const option = page.locator(permission('workspace-write'));
   await waitUntil(() => option.evaluate(el => document.activeElement === el),'current permission focused');
   await page.keyboard.press('End');
-  const auto = page.locator('[data-action=auto-review]');
-  assert(await auto.evaluate(el => el === document.activeElement));
-  await page.keyboard.press('ArrowUp');
+  assert.equal(await auto.count(), 0);
+  assert(await page.locator(permission('danger-full-access')).evaluate(el => el === document.activeElement));
   await page.keyboard.press('Enter');
   const confirm = await confirmDialog(page,'Enable Full access?','current-confirm');
   await page.keyboard.press('Escape');
@@ -192,8 +195,8 @@ try {
   await page.screenshot({path:join(report,'permission-menu.png')});
   await page.locator(permission('read-only')).click();
   await selected(page,'read-only');
-  await trigger.locator('[data-icon=eye]').waitFor();
-  assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Read Only');
+  await trigger.locator('[data-icon=shield-check]').waitFor();
+  assert.equal(await trigger.getAttribute('aria-label'),'Permission mode · Read Only');
   assert.equal(await prompt.evaluate(field => field.value),'');
   await trigger.click();
   await page.locator(permission('workspace-write')).click();
@@ -208,11 +211,12 @@ try {
   await page.keyboard.press('Escape');
   await future.waitFor({state:'hidden'});
   assert.equal(await owner.inputValue(),initial);
+  await other.selectOption('danger-full-access');
+  const stale = await confirmDialog(second,'Enable Full access for new sessions?','stale-confirm');
   await owner.selectOption('read-only');
   await page.getByText('Default permission saved.',{exact:true}).waitFor();
   assert.equal(await owner.inputValue(),'read-only');
-  await other.selectOption('danger-full-access');
-  await second.locator('.rsi-risk-acknowledgement input').check();
+  await stale.locator('input').first().check();
   await second.locator('[data-action=confirm-full-access]').click();
   await second.getByText('The default changed elsewhere.',{exact:false}).waitFor();
   assert.equal(await other.inputValue(),'read-only');
@@ -231,15 +235,21 @@ try {
   await page.locator(permission('read-only')).click();
   await selected(page,'read-only');
   await createFile(sessionId,'denied.txt',false);
+  await switchAutoReview(page,true);
+  const closePlugins = page.locator('[data-action=close-plugins]');
+  await closePlugins.click();
+  await selected(page,'read-only');
   await trigger.click();
+  await auto.locator('[data-icon=shield-auto]').waitFor();
   await auto.click();
-  const review = await confirmDialog(page,'Enable Auto-Review for this session?', 'review-confirm');
+  const review = await confirmDialog(page,'Use Auto for this session?', 'review-confirm');
   await page.keyboard.press('Space');
   await review.locator('[data-action=confirm-auto-review]').click();
-  await page.locator(accessButton + '[aria-label*="Auto-Review"]').waitFor();
+  await selected(page,'auto');
+  await trigger.locator('[data-icon=shield-auto]').waitFor();
   await trigger.click();
   await page.locator(permission('danger-full-access')).click();
-  await page.locator('.rsi-risk-acknowledgement').click();
+  await page.locator('.rsi-risk-acknowledgement input').first().check();
   await page.locator('[data-action=confirm-full-access]').click();
   await selected(page,'danger-full-access');
   await page.locator('[data-action=new-session]').click();
@@ -252,22 +262,23 @@ try {
   await openWorkspaceSession(page, workspace, sessionId);
   await selected(page,'danger-full-access');
   await trigger.click();
-  assert.equal(await auto.getAttribute('aria-checked'),'true');
-  assert.match(await auto.textContent(),/Paused/);
-  await auto.click();
-  await trigger.click({trial:true});
-  const focus = await trigger.evaluate(button => {
-    button.click();
-    return document.activeElement.dataset.permissionPreset;
-  });
-  assert.equal(focus,'danger-full-access','opening focus must precede the first key event');
-  await auto.waitFor({state:'detached'});
+  const full = page.locator(permission('danger-full-access'));
+  await waitUntil(() => full.evaluate(el => el === document.activeElement),'restored permission focused');
+  assert.equal(await full.getAttribute('aria-checked'),'true');
+  assert.equal(await auto.getAttribute('aria-checked'),'false');
+  await page.keyboard.press('Escape');
+  await switchAutoReview(page,false);
+  await closePlugins.click();
+  await selected(page,'danger-full-access');
+  await trigger.press('Enter');
+  await waitUntil(() => full.evaluate(el => el === document.activeElement),'explicit mode preserved');
+  assert.equal(await auto.count(), 0);
   await page.keyboard.press('Escape');
   await privateMenu.waitFor({state:'hidden'});
   assert(await trigger.evaluate(el => el === document.activeElement));
   await page.setViewportSize({width:390,height:844});
   await trigger.locator('[data-icon=shield-alert]').waitFor();
-  assert.equal(await trigger.getAttribute('aria-label'),'Sandbox Mode · Full access');
+  assert.equal(await trigger.getAttribute('aria-label'),'Permission mode · Full access');
   const meter = page.locator('.rsi-stat-dock [data-context-meter]');
   await meter.waitFor();
   const contextControl = await meter.evaluate(el => {
@@ -330,7 +341,7 @@ try {
   await page.screenshot({path:join(report,'composer-restored.png')});
   await page.setViewportSize({width:320,height:418});
   await prompt.fill('Review an example\n'.repeat(24));
-  const lastAction = page.locator('.rsi-transcript .rsi-entry-assistant .rsi-message-action:visible').last();
+  const lastAction = page.locator('.rsi-transcript [data-turn-tail] .rsi-message-action:visible').last();
   await lastAction.focus();
   await lastAction.scrollIntoViewIfNeeded();
   assert.ok(await lastAction.evaluate(node => {
@@ -347,10 +358,7 @@ try {
   await prompt.fill('');
   await page.setViewportSize({width:1440,height:900});
   assert.equal(await trigger.innerText(),'Full access');
-  const panel = page.locator('[data-action=toggle-session-panel]');
-  if (await panel.getAttribute('aria-expanded') === 'false') await panel.click();
-  const details = page.locator('[data-action=session-details]');
-  if (await details.getAttribute('aria-expanded') === 'false') await details.click();
+  await page.locator('[data-session-panel][data-mode=docked] [data-action=session-details]').click();
   await page.locator('[data-session-sandbox=danger-full-access]').waitFor();
   await page.screenshot({path:join(report,'restored.png')});
   await page.keyboard.press('Escape');
@@ -360,7 +368,7 @@ try {
   await writeBrowserResult(join(report,'result.json'), browser, {
     platform:process.platform,compact,contrast:{light,dark},initial,restored:'danger-full-access',
     privateDraftPreserved:true,firstSelection:'read-only',sharedAfterChoice:shared.body.entries.length,
-    newSession:'read-only',contextControl,gaps,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
+    reviewed:'auto',disabledAuto:'danger-full-access',newSession:'read-only',contextControl,gaps,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
   });
 } catch (error) {
   if (page) await page.screenshot({path:join(report,'failed.png')}).catch(() => {});

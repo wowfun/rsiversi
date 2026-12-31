@@ -6277,8 +6277,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   white-space: nowrap;
 }
 .rsi-composer-bar .rsi-permission-trigger > svg:first-child {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
   flex: none;
 }
 .rsi-composer-bar .rsi-model-trigger > svg:first-child { display: none; }
@@ -11704,7 +11704,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   background: var(--rsi-surface-muted);
   white-space: nowrap;
 }
-.rsi-review-badge .rsi-icon { width: 14px; height: 14px; }
+.rsi-review-badge .rsi-icon { width: 12px; height: 12px; }
 .rsi-review-badge:is([data-review="exempt"],[data-review="user_allowed"]) { padding-inline: 0; background: none; }
 .rsi-review-badge[data-tone] { background: color-mix(in srgb, currentColor 9%, transparent); }
 .rsi-review-badge[data-tone="danger"] { color: var(--rsi-danger-ink); }
@@ -15785,6 +15785,17 @@ button.rsi-history-notice { cursor: pointer; }
   font: inherit;
   text-align: start;
   cursor: pointer;
+}
+.rsi-permission-option[data-permission-preset] {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  column-gap: 8px;
+}
+.rsi-permission-option > svg {
+  grid-row: span 2;
+  width: 16px;
+  height: 16px;
+  margin-block-start: 2px;
 }
 .rsi-permission-option:hover,
 .rsi-permission-option[aria-checked="true"] {

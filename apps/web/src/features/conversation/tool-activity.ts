@@ -53,13 +53,13 @@ type Review = NonNullable<ConversationEntry["review"]>;
 
 const marks: Record<Review, [title:string, icon:WorkbenchIcon, label?:string]> = {
   exempt:["exempt","shield-check"],
-  allowed:["allowed","shield"],
+  allowed:["allowed","shield-auto"],
   user_allowed:["user_allowed","shield-off"],
-  denied:["denied","shield","markDenied"],
+  denied:["denied","shield-auto","markDenied"],
   failed:["failed","shield-off","markFailed"],
   user_rejected:["user_rejected","shield-off","markRejected"],
-  AUTO_REVIEW_DENIED:["denied","shield","markDenied"],
-  AUTO_REVIEW_STOPPED:["stopped","shield","markStopped"],
+  AUTO_REVIEW_DENIED:["denied","shield-auto","markDenied"],
+  AUTO_REVIEW_STOPPED:["stopped","shield-auto","markStopped"],
   AUTO_REVIEW_USER_REJECTED:["user_rejected","shield-off","markRejected"],
   AUTO_REVIEW_FAILED:["failed","shield-off","markFailed"],
   AUTO_REVIEW_STORAGE_EXHAUSTED:["exhausted","shield-off","markExhausted"],

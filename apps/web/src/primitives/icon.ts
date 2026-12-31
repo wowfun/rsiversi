@@ -43,7 +43,10 @@ export const TERMINAL_ARTWORK: IconDef = {
 };
 let gradientUid = 0;
 
-const shieldOutline: SvgNodeSpec = ["path", "M12 2 4 5v6c0 5.5 3.6 9 8 11 4.4-2 8-5.5 8-11V5Z"];
+const shieldOutline: SvgNodeSpec = [
+  "path", "M6.596 2.149a4 4 0 0 1 2.808 0L14 4v3.12c0 4.49-3.443 6.478-6 7.458C5.444 13.598 2 11.61 2 7.12V4Z",
+  {"stroke-linejoin":"round"},
+];
 
 const outline = {
   viewBox: "0 0 16 16",
@@ -164,20 +167,37 @@ const ICONS = {
     ],
   },
   shield: {
-    viewBox: "0 0 24 24",
+    ...outline,
     nodes: [shieldOutline],
   },
   "shield-check": {
-    viewBox: "0 0 24 24",
-    nodes: [shieldOutline, ["path", "m8.5 11.5 2.3 2.3 4.7-5.1"]],
+    ...outline,
+    nodes: [shieldOutline, ["path", "M5.085 8.138l2.1 2.099a.2.2 0 0 0 .291-.01l4.039-4.615"]],
+  },
+  "shield-write": {
+    ...outline,
+    nodes: [
+      ["path", "M14 6.69V4L9.404 2.149a4 4 0 0 0-2.808 0L2 4v3.12c0 4.49 3.444 6.478 6 7.458a16 16 0 0 0 1.264-.543", {"stroke-linejoin":"round"}],
+      ["path", "M5.5 6.5h5M5.5 10h3m1.879 3.478 3.851-5.239M12.5 13h3"],
+    ],
+  },
+  "shield-auto": {
+    ...outline,
+    nodes: [
+      shieldOutline,
+      ["path", "M7.71 4.55Q8 4.15 8.29 4.55C8.61 6.16 9.49 7.04 11.1 7.36Q11.5 7.65 11.1 7.94C9.49 8.26 8.61 9.14 8.29 10.75Q8 11.15 7.71 10.75C7.39 9.14 6.51 8.26 4.9 7.94Q4.5 7.65 4.9 7.36C6.51 7.04 7.39 6.16 7.71 4.55Z", {fill:"currentColor",stroke:"none"}],
+    ],
   },
   "shield-off": {
-    viewBox: "0 0 24 24",
-    nodes: [["path", "M3 3l18 18M8 3.5 12 2l8 3v6c0 1.8-.4 3.4-1.2 4.8M4 5v6c0 5.5 3.6 9 8 11 1.8-.8 3.3-1.8 4.6-3.1"]],
+    ...outline,
+    nodes: [
+      ["path", "M4.78 2.88l1.816-.731a4 4 0 0 1 2.808 0L14 4v3.12c0 1.584-.429 2.857-1.096 3.884M2 4v3.12c0 4.49 3.444 6.478 6 7.458.968-.371 2.063-.887 3.05-1.628", {"stroke-linejoin":"round"}],
+      ["path", "M2.5 2.5l11 11", {"stroke-linecap":"round"}],
+    ],
   },
   "shield-alert": {
-    viewBox: "0 0 24 24",
-    nodes: [shieldOutline, ["path", "M12 7v5m0 3v.1"]],
+    ...outline,
+    nodes: [shieldOutline, ["path", "M8 4.5V10m0 1v1"]],
   },
   models: {
     viewBox: "0 0 16 16",

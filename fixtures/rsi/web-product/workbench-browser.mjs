@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {waitUntil} from './service.mjs';
 import { writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
@@ -413,6 +414,21 @@ export async function ensureHostEpoch(page) {
   assert.match(epoch, /^[0-9a-f]{32}$/);
   hostEpochs.set(page, epoch);
   return epoch;
+}
+
+export async function readHostSettings(page, namespace) {
+  const {status,body} = await rsiApi(page,protocols.settings,'settings','read',1,'read',{namespace});
+  assert.equal(status,200);
+  return body.value;
+}
+
+export async function switchAutoReview(page, enabled) {
+  await page.locator('[data-action=open-plugins]').click();
+  await page.locator('[data-settings-page=auto-review]').click();
+  const input = page.locator('[data-plugin-settings=auto-review] input[name=enabled]:enabled');
+  assert.equal(await input.isChecked(),!enabled);
+  await input.click();
+  await waitUntil(async ()=>(await readHostSettings(page, 'rsi.auto-review')).enabled === enabled,'Auto switch');
 }
 
 export async function rsiApi(page, protocol, domain, operation, version, effect, payload, extraHeaders = {}) {
