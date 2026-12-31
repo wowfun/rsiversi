@@ -1205,6 +1205,11 @@ async fn turn_outline_keeps_global_numbers_when_a_window_splits_a_cold_turn() {
     let id = SessionId::new("outline-index").unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
     seed(&store, id.as_str(), 45).await;
+    let path = root.path().to_owned();
+    store
+        .with_writer(move |db| session_log::seal_all_open_tails(db, &path))
+        .await
+        .unwrap();
     log_tamper::spill_history_page(&store, &id).await;
     drop(store);
 

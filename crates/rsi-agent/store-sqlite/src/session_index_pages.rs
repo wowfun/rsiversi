@@ -26,7 +26,7 @@ const MAXIMUM_INDEX_PAGE_BLOB_BYTES: usize =
 
 /// Uncompressed JSON threshold above which immutable historical `SessionIndex` prefixes spill
 /// into `session_index_pages`.
-const SESSION_INDEX_SPILL_RAW_BYTES: usize = 128 * 1024;
+const SESSION_INDEX_SPILL_RAW_BYTES: usize = 96 * 1024;
 
 const MAX_CACHED_INDEX_PAGES: usize = 8;
 
@@ -119,9 +119,8 @@ pub(super) fn hot_max_domain_seq(index: &SessionIndex) -> u64 {
     best
 }
 
-/// Spills immutable historical prefixes of `index` into `session_index_pages` while raw JSON
-/// exceeds `SESSION_INDEX_SPILL_RAW_BYTES`, then appends the hot index to the catalog blob
-/// and returns its starting offset.
+/// Append the hot index after moving any eligible history to a single page.
+/// Returns the start of the index inside the catalog blob.
 pub(super) fn append_session_index(
     tx: &Connection,
     session_id: &SessionId,
@@ -129,23 +128,25 @@ pub(super) fn append_session_index(
     blob: &mut Vec<u8>,
     raw_tail: &mut Vec<u8>,
 ) -> Result<usize> {
+    fn encode(raw: &mut Vec<u8>, index: &SessionIndex) -> Result<()> {
+        rsi_counters::observe!(Serialization);
+        serde_json::to_writer(raw, index)
+            .map_err(|error| StoreError::Invalid(format!("encoding session index: {error}")))
+    }
+
     if *index == SessionIndex::default() {
         return Ok(blob.len());
     }
     let tail_len = raw_tail.len();
-    loop {
-        rsi_counters::observe!(Serialization);
-        serde_json::to_writer(&mut *raw_tail, index)
-            .map_err(|error| StoreError::Invalid(format!("encoding session index: {error}")))?;
-        let json = &raw_tail[tail_len..];
-        if json.len() <= SESSION_INDEX_SPILL_RAW_BYTES || index.segments.is_empty() {
-            let start = append_log_index(blob, json)?;
-            raw_tail.truncate(tail_len);
-            return Ok(start);
-        }
-        raw_tail.truncate(tail_len);
+    encode(raw_tail, index)?;
+    if raw_tail.len() - tail_len > SESSION_INDEX_SPILL_RAW_BYTES && !index.segments.is_empty() {
         spill_one_page(tx, session_id, index)?;
+        raw_tail.truncate(tail_len);
+        encode(raw_tail, index)?;
     }
+    let start = append_log_index(blob, &raw_tail[tail_len..])?;
+    raw_tail.truncate(tail_len);
+    Ok(start)
 }
 
 fn spill_range(previous: u64, end: u64) -> (u64, u64) {
@@ -167,20 +168,13 @@ pub(super) fn spill_one_page(
     session_id: &SessionId,
     index: &mut SessionIndex,
 ) -> Result<()> {
-    let seg_cut = (index.segments.len() * 3 / 4).max(1);
     let prev_end_fact = index.base_fact_seq;
     let prev_end_control = index.base_control_seq;
-    let spilled_segs: Vec<LogSegmentMeta> = index.segments.drain(..seg_cut).collect();
-    let mut new_base_fact = prev_end_fact;
-    let mut new_base_control = prev_end_control;
-    for seg in &spilled_segs {
-        new_base_fact = new_base_fact
-            .checked_add(seg.facts.len() as u64)
-            .ok_or_else(|| StoreError::Invalid("spilled Fact watermark overflow".into()))?;
-        new_base_control = new_base_control
-            .checked_add(seg.controls.len() as u64)
-            .ok_or_else(|| StoreError::Invalid("spilled control watermark overflow".into()))?;
-    }
+    let spilled_segs = std::mem::take(&mut index.segments);
+    // Both streams are contiguous. An empty stream starts at its next sequence.
+    let last = spilled_segs.last().expect("a spill needs sealed history");
+    let new_base_fact = last.first_fact_seq + last.facts.len() as u64 - 1;
+    let new_base_control = last.first_control_seq + last.controls.len() as u64 - 1;
     let (first_fact_col, end_fact_col) = spill_range(prev_end_fact, new_base_fact);
     let (first_ctrl_col, end_ctrl_col) = spill_range(prev_end_control, new_base_control);
 

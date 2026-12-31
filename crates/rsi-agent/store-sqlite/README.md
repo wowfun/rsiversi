@@ -534,8 +534,11 @@ The Session index has no independent script lifecycle or completion routing.
 Per-Session active boundaries, recent mailbox metadata, Domain versions and
 frame-offset directories live in the bounded compressed `session_index` inside
 `sessions.log_blob` (`16 MiB` raw / `2 MiB` compressed symmetric admission),
-spilling immutable historical prefixes above `128 KiB` raw into
-`session_index_pages` so conversation length is not bounded by a single row.
+with immutable history in `session_index_pages`. Once the index exceeds
+96 KiB raw, move all sealed segment descriptors into one page. Its last
+segment gives both stream ends, even if it has entries for only one stream.
+This leaves the open tail and live state in the catalog. A Turn can move
+only when the page covers both its terminal Fact and boundary control.
 SQLite caps the complete log value before projecting it. The four-byte
 tail length separates a compressed tail of at most 512 KiB from the
 compressed index. The splitter admits each component once. The frame

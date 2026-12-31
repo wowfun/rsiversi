@@ -2581,9 +2581,25 @@ async fn queue_store_atomic_order_and_receipt_contract() {
     );
     drop(store);
     let connection = Connection::open(temporary.path().join("sessions.sqlite3")).unwrap();
-    // A valid canonical acceptance is still the wrong coordinate for this receipt.
+    // The old receipt is archived. Reinserting it in the hot index is a duplicate.
     log_tamper::mutate_index_json(&connection, "queue-contract", |idx| {
-        idx["queue_mutations"]["replace"] = serde_json::json!(66);
+        let hot = idx["queue_mutations"].as_object_mut().unwrap();
+        assert!(
+            hot.insert("replace".into(), serde_json::json!(66))
+                .is_none()
+        );
+    });
+    drop(connection);
+    assert!(
+        matches!(SqliteStore::verify(temporary.path()), Err(StoreError::Corrupt(message)) if message.contains("duplicate queue mutation"))
+    );
+
+    // A real MessageAccepted coordinate still cannot identify a resume receipt.
+    let connection = Connection::open(temporary.path().join("sessions.sqlite3")).unwrap();
+    log_tamper::mutate_index_json(&connection, "queue-contract", |idx| {
+        let hot = idx["queue_mutations"].as_object_mut().unwrap();
+        hot.remove("replace");
+        *hot.get_mut("fresh-resume").unwrap() = serde_json::json!(66);
     });
     drop(connection);
     assert!(

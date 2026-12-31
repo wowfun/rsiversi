@@ -660,8 +660,12 @@ async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
     store
         .with_writer(move |db| {
             let mut index: SessionIndex = serde_json::from_value(serde_json::json!({
-                "segments": [{"byte_offset": 1, "byte_len": 12, "raw_len": 20,
-                    "first_fact_seq": 0, "first_control_seq": 1, "controls": [[0,10],[0,10]]}],
+                "segments": [
+                    {"byte_offset": 1, "byte_len": 12, "raw_len": 20,
+                     "first_fact_seq": 1, "first_control_seq": 1, "controls": [[0,10]]},
+                    {"byte_offset": 13, "byte_len": 12, "raw_len": 20,
+                     "first_fact_seq": 1, "first_control_seq": 2, "controls": [[0,10]]}
+                ],
                 "turns": [{"turn_id":"present","accepted_seq":1}],
                 "domain_requests": {
                     "live":{"control_seq":1,"control_bytes":10,"source_turn_id":"present"},
@@ -672,8 +676,9 @@ async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
                 "message_feedback":{"1":[1,3],"2":[2],"3":[3]}
             }))
             .unwrap();
-            // Cross the production spill threshold with ordinary queue identities.
-            index.queue_mutations = (0..8000)
+            // Enough to spill once. Only the last sealed segment covers control 2.
+            let queues = 4500;
+            index.queue_mutations = (0..queues)
                 .map(|i| (format!("queue-mutation-{i}"), 1))
                 .collect();
             index.queue_mutations.insert("pending".into(), 3);
@@ -692,8 +697,12 @@ async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
                     |row| row.get(0),
                 )
                 .unwrap();
-            let (_bounds, page) = decode_index_page(&bytes)?;
-            assert_eq!(page.queue_mutations.len(), 8000);
+            let (bounds, page) = decode_index_page(&bytes)?;
+            assert_eq!(bounds, (0, 0, 1, 2));
+            assert_eq!(page.segments.len(), 2);
+            assert_eq!(index.page_count, 1);
+            assert!(index.segments.is_empty());
+            assert_eq!(page.queue_mutations.len(), queues);
             assert_eq!(
                 index.queue_mutations,
                 BTreeMap::from([("pending".into(), 3)])
@@ -972,12 +981,14 @@ async fn paged_session_index_spills_cleanly_across_reopen_and_none_fork_skips_tu
     assert_eq!(boundary.resolved_fact_seq, 0);
     assert_eq!(store.inner.fact_materializations.load(Ordering::SeqCst), 0);
 
-    // A one-row read ending on an index-page boundary needs only the selected page.
+    // Turn 8 straddles the two pages. The Tool result is on the first,
+    // and its Turn metadata moved with the terminal on the second.
     let end = {
         let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();
         let state = crate::session_log::load_any_session_log_state(&db, &id).unwrap();
         state.index.page_bounds.iter().find(|b| b.0 > 0).unwrap().1
     };
+    assert_eq!(end, 23);
     check_page_lookups(&store, &id, end).await;
     check_projected_window(&store, &id).await;
     check_paged_forks(&store, &id).await;
