@@ -6306,18 +6306,22 @@ Object.assign(window.__E2E__, {
     await page.evaluate(() => window.__E2E__.controller.loadDiffReview({kind:"open",path:"two.txt"}));
     const diffRow = page.locator(".rsi-diff-line");
     await diffRow.filter({hasText:/^\+line 1\n/}).waitFor();
-    const drawing = await page.evaluate(() => ({
-      bodyElements: document.body.querySelectorAll("*").length,
-      inspectorElements: document.querySelector("#rsi-inspector").querySelectorAll("*").length,
-      renderedLines: document.querySelector(".rsi-diff-line").textContent.split("\n").length,
+    const unifiedDiff = page.locator('#rsi-inspector [data-diff-view="unified"]');
+    const mounted = () => unifiedDiff.evaluate(pane => ({
+      headers:pane.querySelectorAll(".rsi-diff-header").length,
+      lines:pane.querySelectorAll(".rsi-diff-line").length,
+      total:pane.querySelectorAll("*").length,
+    }));
+    const drawing = await unifiedDiff.evaluate(pane => ({
+      renderedLines: pane.querySelector(".rsi-diff-line").textContent.split("\n").length,
       diffReads: window.__E2E__.rpcLog.filter(call => call.req?.operation === "diff").length,
     }));
+    drawing.mounted = await mounted();
     if (process.env.RSI_WEB_REPORT) {
       await writeFile(join(process.env.RSI_WEB_REPORT, `review-large-${locale}.json`), JSON.stringify(drawing));
     }
     assert.equal(drawing.renderedLines, 5000);
-    assert(drawing.inspectorElements < 500, JSON.stringify(drawing));
-    assert(drawing.bodyElements < 500, JSON.stringify(drawing));
+    assert.deepEqual(drawing.mounted, {headers:1, lines:1, total:2}, "5,000 consecutive additions share a block");
     const linePage = page.getByRole('spinbutton', {name:locale === 'en' ? 'Diff page' : '差异页码'});
     const lastPage = await linePage.getAttribute('max');
     assert.equal(lastPage, '2');
@@ -6381,7 +6385,6 @@ Object.assign(window.__E2E__, {
     await linePage.press("Enter");
     await diffRow.filter({hasText:/^\+line 1\n/}).waitFor();
     const nextDiffPage = page.locator(".rsi-diff-pager button").last();
-    const unifiedDiff = page.locator('#rsi-inspector [data-diff-view="unified"]');
     const atEnd = await unifiedDiff.evaluate(pane => {
       pane.scrollTop = pane.scrollHeight;
       return pane.scrollTop > pane.clientHeight && pane.scrollHeight - pane.scrollTop - pane.clientHeight < 1;
@@ -6428,11 +6431,7 @@ Object.assign(window.__E2E__, {
     await page.locator(".rsi-diff-pager button").first().click();
     await diffRow.filter({hasText:/^\+fragment 97$/}).waitFor();
     assert(await page.locator(".rsi-diff-pager button").first().evaluate(button => button === document.activeElement));
-    const mountedNodes = await unifiedDiff.evaluate(pane => ({
-      headers:pane.querySelectorAll(".rsi-diff-header").length,
-      lines:pane.querySelectorAll(".rsi-diff-line").length,
-      total:pane.querySelectorAll("*").length,
-    }));
+    const mountedNodes = await mounted();
     assert.deepEqual(mountedNodes, {headers:48, lines:48, total:96}, "one page of one-line fragments");
     if (process.env.RSI_WEB_REPORT) await writeFile(join(process.env.RSI_WEB_REPORT, `review-fragments-${locale}.json`),
       JSON.stringify({mountedNodes,offPageReads}));
@@ -10501,7 +10500,7 @@ async function checkAuxiliaryMasks(context, origin) {
 }
 
 async function checkReviewHighlights(page) {
-  const {colors, gutters, fit, jump, plain} = await page.evaluate(async () => {
+  const {colors, gutters, numbers, fit, jump, plain} = await page.evaluate(async () => {
     const {renderPatch} = await import("/document/assets/plugins/review-lines.js");
     const host = document.createElement("div");
     host.style.cssText = "width:320px;--rsi-code-font-size:16px";
@@ -10536,6 +10535,15 @@ async function checkReviewHighlights(page) {
         const available = parseFloat(gutter.width) - parseFloat(gutter.paddingRight) - 3;
         return gutter.whiteSpace === "pre" && available >= width;
       };
+      const numbers = ["light","dark"].flatMap(theme => {
+        host.style.colorScheme = theme;
+        return ["add","del"].map(kind => {
+          const row = host.querySelector(".rsi-diff-"+kind+"[data-ln]");
+          const style = getComputedStyle(row,"::before");
+          return [style.color, style.backgroundColor];
+        });
+      });
+      host.style.colorScheme = "";
       const fit = [numberFits()];
       const unified = highlights();
       const gutters = Array.from(host.querySelectorAll(".rsi-diff-line[data-ln]")).slice(0, 3).map(el => [
@@ -10577,12 +10585,13 @@ async function checkReviewHighlights(page) {
         const row = host.querySelector(".rsi-diff-add");
         const plain = {line:row.dataset.ln, text:row.textContent,
           queued:!!host.querySelector(".rsi-diff-colored, .rsi-diff-hunk")};
-        return {colors, gutters, fit, jump, plain};
+        return {colors, gutters, numbers, fit, jump, plain};
       } finally { Object.defineProperty(CSS, "highlights", support); }
     } finally { close(); host.remove(); }
   });
   const expectedComments = ["const after","const before","const previous","const shared"];
   const expected = [expectedComments, ["* old","before","previous"], ["/ new","after","current"]];
+  for (const pair of numbers) assert(colorContrast(...pair) >= 4.5, pair.join(" on "));
   assert.deepEqual(fit, [true,true,true],
     "Line numbers must stay clear of the marker and fit on a single row even across a power of ten");
   assert.deepEqual(gutters, [["3","1",true],["2","",false],["4","",false]],

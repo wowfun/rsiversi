@@ -51,7 +51,9 @@ Use black at 10% or white at 12% for default separators. Destructive
 markers are #ec1313 or #f25a5a. Normal-size labels and filled actions
 use separate contrast-tested inks. Diff backgrounds use #e6f4e7 and
 #fce6e2 or #1f3124 and #3c1f1b. Their markers use #01a241 and #ba2723
-or #41c977 and #fa423e. Menus tint their underlying surface with
+or #41c977 and #fa423e. Numbers use the same ink as their marker
+except on added lines in light mode, where they use the darker success
+text color. Menus tint their underlying surface with
 70% #fcfdfe or 64% #303136. Keep text contrast at least 4.5 to 1,
 including syntax tokens on inline diff changes and targeted source lines
 in both the workbench and the isolated file viewer.

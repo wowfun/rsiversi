@@ -477,8 +477,10 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     and touch access to plain text search and wrapping at handset widths.
     The paged comparison checks line numbers on both sides, long
     replacements and direct access to the last page without revisiting
-    earlier source lines. Count the mounted headers and lines in the
-    Unified pane for a full page of one-line fragments. The
+    earlier source lines. Check added and removed line number contrast
+    on both themes. Count the mounted headers and text blocks in the
+    Unified pane for a continuous addition and a page of one-line
+    fragments. The
     pager is exercised after scrolling to the bottom of a long page.
     The two split columns follow scrolling in either direction. A long
     line can move past the shorter side's limit without displacing

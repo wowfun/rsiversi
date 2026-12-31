@@ -7048,7 +7048,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 .rsi-diff-add {
   --rsi-diff-gutter: light-dark(#edf7ed, #132016);
-  --rsi-diff-marker: light-dark(#01a241, #41c977);
+  --rsi-diff-marker: var(--rsi-add-marker);
+  --rsi-diff-number: light-dark(var(--rsi-success), var(--rsi-add-marker));
   background: var(--rsi-add-bg);
 }
 
@@ -7180,7 +7181,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   bottom: 0;
   text-align: right;
   white-space: pre;
-  color: var(--rsi-diff-marker, var(--rsi-text-tertiary));
+  color: var(--rsi-diff-number, var(--rsi-text-tertiary));
   user-select: none;
   pointer-events: none;
   padding-inline-end: 1ch;
@@ -7257,7 +7258,8 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 .rsi-diff-del {
   --rsi-diff-gutter: light-dark(#fdece9, #28130e);
-  --rsi-diff-marker: light-dark(#ba2723, #fa423e);
+  --rsi-diff-marker: var(--rsi-del-marker);
+  --rsi-diff-number: var(--rsi-del-marker);
   background: var(--rsi-del-bg);
 }
 
