@@ -2,7 +2,12 @@ use super::{
     ApiError, Arc, BoxFuture, CallOrigin, Document, DocumentChange, ExecutionCoordinates,
     Navigation, Result, SessionId, WorkspaceAccount, WorkspaceError, WorkspaceId,
 };
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap, HashSet},
+};
+
+pub(super) type Membership = HashMap<SessionId, (WorkspaceId, Reverse<usize>)>;
 
 type MetadataAdmission = (
     rsi_execution::ExecutionOperation,
@@ -43,8 +48,29 @@ pub enum WorkspaceMoveOutcome {
     InvalidMember,
 }
 
+impl WorkspaceAccount {
+    pub(super) fn index_from(
+        &self,
+        workspace: &WorkspaceId,
+        existing: usize,
+        index: &mut Membership,
+    ) {
+        index.extend(
+            self.members
+                .iter()
+                .rev()
+                .enumerate()
+                .skip(existing)
+                .map(|(rank, id)| (id.clone(), (workspace.clone(), Reverse(rank)))),
+        );
+    }
+}
+
 impl Document {
-    pub(super) fn account_member(&self, session: &SessionId) -> Option<&(WorkspaceId, usize)> {
+    pub(super) fn account_member(
+        &self,
+        session: &SessionId,
+    ) -> Option<&(WorkspaceId, Reverse<usize>)> {
         if self.counts.order_members == 0 {
             return None;
         }
@@ -52,9 +78,7 @@ impl Document {
             .get_or_init(|| {
                 let mut members = HashMap::with_capacity(self.counts.order_members);
                 for (workspace, account) in &self.workspace_orders {
-                    for (rank, id) in account.members.iter().enumerate() {
-                        members.insert(id.clone(), (workspace.clone(), rank));
-                    }
+                    account.index_from(workspace, 0, &mut members);
                 }
                 Arc::new(members)
             })
@@ -63,30 +87,6 @@ impl Document {
 
     pub(super) fn membership(&self, session: &SessionId) -> Option<&WorkspaceId> {
         self.account_member(session).map(|(workspace, _)| workspace)
-    }
-
-    fn attachment_memberships(
-        &self,
-        batch: &[PendingAttach],
-    ) -> HashMap<SessionId, Option<WorkspaceId>> {
-        let mut membership: HashMap<_, _> = batch
-            .iter()
-            .map(|item| (item.session.clone(), None))
-            .collect();
-        if let Some(index) = self.members.get() {
-            for (session, former) in &mut membership {
-                *former = index.get(session).map(|(workspace, _)| workspace.clone());
-            }
-            return membership;
-        }
-        for (workspace, account) in &self.workspace_orders {
-            for session in &account.members {
-                if let Some(former) = membership.get_mut(session) {
-                    *former = Some(workspace.clone());
-                }
-            }
-        }
-        membership
     }
 
     pub(super) fn validate_orders(&self) -> Result<usize> {
@@ -111,17 +111,18 @@ impl Document {
 
     pub(super) fn project_orders(
         &self,
-        changes: Vec<(WorkspaceId, Option<Vec<SessionId>>)>,
+        changes: impl IntoIterator<Item = (WorkspaceId, Option<Vec<SessionId>>)>,
     ) -> Result<DocumentChange> {
         let revision = self
             .revision
             .checked_add(1)
             .ok_or_else(|| ApiError::Invalid("navigation revision exhausted".into()))?;
+        let changes = changes.into_iter();
         let mut change = DocumentChange {
             revision,
             counts: self.counts,
-            records: vec![],
-            orders: Vec::with_capacity(changes.len()),
+            orders: Vec::with_capacity(changes.size_hint().0),
+            ..DocumentChange::default()
         };
         for (id, members) in changes {
             let account = match members {
@@ -290,15 +291,10 @@ impl Navigation {
 
     async fn commit_attaches(&self, batch: Vec<PendingAttach>) {
         let current = self.document();
-        let mut membership = current.attachment_memberships(&batch);
+        let mut destinations = HashMap::new();
         let mut registrations = HashMap::new();
-        let mut orders: BTreeMap<WorkspaceId, VecDeque<SessionId>> = BTreeMap::new();
-        let order = |id: &WorkspaceId| {
-            current
-                .workspace_orders
-                .get(id)
-                .map_or_else(VecDeque::new, |record| record.members.clone().into())
-        };
+        let mut orders: BTreeMap<WorkspaceId, Vec<SessionId>> = BTreeMap::new();
+        let mut prepends_only = true;
         let mut count = current.counts.order_members;
         let mut accepted = Vec::with_capacity(batch.len());
         for item in batch {
@@ -336,12 +332,15 @@ impl Navigation {
                 }
                 Ok(_) => {}
             }
-            let former = membership.get_mut(&item.session).expect("batch member");
-            if former.as_ref() != Some(&item.workspace) {
-                if let Some(id) = former.as_ref() {
+            let former = destinations
+                .get(&item.session)
+                .or_else(|| current.membership(&item.session));
+            if former != Some(&item.workspace) {
+                if let Some(id) = former {
+                    prepends_only = false;
                     orders
                         .entry(id.clone())
-                        .or_insert_with_key(order)
+                        .or_default()
                         .retain(|id| id != &item.session);
                 } else if count == 8192 {
                     item.fail(ApiError::Invalid(
@@ -351,25 +350,37 @@ impl Navigation {
                 } else {
                     count += 1;
                 }
-                *former = Some(item.workspace.clone());
-                orders
-                    .entry(item.workspace)
-                    .or_insert_with_key(order)
-                    .push_front(item.session);
+                destinations.insert(item.session.clone(), item.workspace.clone());
+                orders.entry(item.workspace).or_default().push(item.session);
             }
             accepted.push((item.admission, item.reply));
         }
         let outcome = if orders.is_empty() {
             Ok(())
         } else {
-            let changes = orders
-                .into_iter()
-                .map(|(id, members)| (id, (!members.is_empty()).then(|| Vec::from(members))))
-                .collect();
+            let changes = orders.into_iter().map(|(id, mut members)| {
+                members.reverse();
+                if let Some(old) = current.workspace_orders.get(&id) {
+                    if prepends_only {
+                        members.extend_from_slice(&old.members);
+                    } else {
+                        members.extend(
+                            old.members
+                                .iter()
+                                .filter(|id| !destinations.contains_key(*id))
+                                .cloned(),
+                        );
+                    }
+                }
+                (id, (!members.is_empty()).then_some(members))
+            });
             let change = current.project_orders(changes);
             drop(current);
             match change {
-                Ok(change) => self.publish(change).await.map(|_| ()),
+                Ok(mut change) => {
+                    change.prepends_only = prepends_only;
+                    self.publish(change).await.map(|_| ())
+                }
                 Err(error) => Err(error),
             }
         };

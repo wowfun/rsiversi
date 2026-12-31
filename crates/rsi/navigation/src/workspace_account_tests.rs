@@ -84,6 +84,61 @@ async fn attachment_enrolls_only_the_named_session_once() {
     owner.close().await;
 }
 
+#[tokio::test]
+async fn enrollment_extends_an_exclusive_index_and_preserves_a_retained_read() {
+    let mut owner = owner().await;
+    let record = workspace_record(
+        ExecutionCoordinates::new(
+            rsi_agent_session_protocol::ExecutionLocation::Local,
+            "/unregistered",
+        )
+        .unwrap(),
+    );
+    let workspace = record.id.clone();
+    Arc::get_mut(&mut owner).unwrap().workspace = Arc::new(Workspaces {
+        records: [(workspace.clone(), record)].into(),
+        ..Default::default()
+    });
+    let attach = |session: &SessionId| {
+        owner
+            .attach_workspace_session(
+                CallOrigin::Local,
+                WorkspaceId::parse(workspace.to_string()).unwrap(),
+                session.clone(),
+            )
+            .unwrap()
+    };
+    let [one, two, three] = [1, 2, 3].map(|n| SessionId::new(format!("row-{n:03}")).unwrap());
+
+    attach(&one).await.unwrap();
+    assert!(owner.workspace_contains(&workspace, &one));
+    let index = Arc::as_ptr(owner.document().members.get().unwrap());
+    attach(&two).await.unwrap();
+    let pair = owner.document();
+    assert_eq!(
+        Arc::as_ptr(pair.members.get().expect("retained index")),
+        index
+    );
+    assert_eq!(
+        account(&owner, &workspace).await,
+        [two.clone(), one.clone()]
+    );
+
+    let (key, _) = pair.workspace_orders.get_key_value(&workspace).unwrap();
+    assert!(std::ptr::eq(
+        pair.membership(&two).unwrap().as_str(),
+        key.as_str()
+    ));
+    attach(&three).await.unwrap();
+    assert!(pair.account_member(&three).is_none());
+    assert_eq!(
+        pair.workspace_orders[&workspace].members,
+        [two.clone(), one.clone()]
+    );
+    assert_eq!(account(&owner, &workspace).await, [three, two, one]);
+    owner.close().await;
+}
+
 async fn seed_members(
     owner: &Navigation,
     domain: &TestDomain,
@@ -407,15 +462,24 @@ async fn workspace_account_commit_failure_and_concurrent_moves_preserve_publishe
         .store(false, std::sync::atomic::Ordering::SeqCst);
     // Disjoint moves commute; both must survive regardless of writer arrival order.
     let before = owner.document();
-    assert_eq!(before.account_member(&id(1)).unwrap().1, 299);
+    assert_eq!(
+        before.account_member(&id(1)).unwrap().1,
+        std::cmp::Reverse(0)
+    );
     let (first, second) =
         tokio::join!(move_to(id(1), Some(id(300))), move_to(id(2), Some(id(299))));
     assert_eq!(first.unwrap(), WorkspaceMoveOutcome::Applied(row.clone()));
     assert_eq!(second.unwrap(), WorkspaceMoveOutcome::Applied(row));
     let moved = owner.document();
     assert_eq!(moved.revision, 2);
-    assert_eq!(moved.account_member(&id(1)).unwrap().1, 0);
-    assert_eq!(before.account_member(&id(1)).unwrap().1, 299);
+    assert_eq!(
+        moved.account_member(&id(1)).unwrap().1,
+        std::cmp::Reverse(299)
+    );
+    assert_eq!(
+        before.account_member(&id(1)).unwrap().1,
+        std::cmp::Reverse(0)
+    );
     let orders = domain.domain.table::<WorkspaceAccount>("orders").unwrap();
     assert!(Arc::ptr_eq(
         &moved.workspace_orders[&workspace],
@@ -657,47 +721,49 @@ async fn concurrent_workspace_attachments_coalesce_commits_and_isolate_invalid_s
         .unwrap(),
     );
     let workspace = valid_record.id.clone();
+    let former = WorkspaceId::from_bytes([17; 32]);
+    let mut former_record = valid_record.clone();
+    former_record.id = former.clone();
     let wrong_workspace = wrong_record.id.clone();
     let editable = Arc::get_mut(&mut current).unwrap();
     editable.domain = domain.domain.clone();
     editable.workspace = Arc::new(Workspaces {
         records: [
             (workspace.clone(), valid_record),
+            (former.clone(), former_record),
             (wrong_workspace.clone(), wrong_record),
         ]
         .into(),
         ..Default::default()
     });
 
-    // Queue five new members, a repeated attachment and one invalid sibling together.
     let held = current.writer.acquire().await.unwrap();
-    let valid_ids: Vec<_> = (1..=5)
+    let valid_ids: Vec<_> = (1..=4)
         .map(|n| SessionId::new(format!("row-{n:03}")).unwrap())
         .collect();
     let invalid_id = SessionId::new("row-006").unwrap();
-    let former = WorkspaceId::from_bytes([17; 32]);
     seed_members(&current, &domain, &former, vec![valid_ids[0].clone()]).await;
 
     let mut futs = Vec::new();
-    for (index, id) in valid_ids.iter().enumerate() {
+    // Resolve the first member's return trip in arrival order. A duplicate at
+    // the end must leave that member behind all later enrollments.
+    for (target, id) in [(&workspace, &valid_ids[0]), (&former, &valid_ids[0])]
+        .into_iter()
+        .chain(valid_ids.iter().map(|id| (&workspace, id)))
+        .chain([(&workspace, &valid_ids[0])])
+    {
         futs.push(
             current
-                .attach_workspace_session(CallOrigin::Local, workspace.clone(), id.clone())
+                .attach_workspace_session(CallOrigin::Local, target.clone(), id.clone())
                 .unwrap(),
         );
-        wait_for_pending_attaches(&current, index + 1).await;
+        wait_for_pending_attaches(&current, futs.len()).await;
     }
-    futs.push(
-        current
-            .attach_workspace_session(CallOrigin::Local, workspace.clone(), valid_ids[0].clone())
-            .unwrap(),
-    );
-    wait_for_pending_attaches(&current, 6).await;
     let bad_fut = current
         .attach_workspace_session(CallOrigin::Local, wrong_workspace, invalid_id.clone())
         .unwrap();
 
-    wait_for_pending_attaches(&current, 7).await;
+    wait_for_pending_attaches(&current, futs.len() + 1).await;
     drop(held);
 
     let (valid_results, bad_result) = tokio::join!(futures_util::future::join_all(futs), bad_fut);

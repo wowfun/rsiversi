@@ -20,20 +20,20 @@ the anchor ineligible without writing the account.
 Self moves and already-positioned moves preserve the metadata revision. A
 replacement registration at the same directory starts empty. Explicit attachment
 removes the selected Session from a former registration in the same transaction.
-Reordering changes only the selected account. Enrollment looks up only
-the batch's Session IDs in an existing membership index. If no reader
-has built the index, a single pass over the accounts finds the prior
-memberships for the whole batch.
+Reordering changes only the selected account. Enrollment resolves a Session against earlier changes in the
+batch, then against the committed membership index. Only accepted
+changes affect the final order.
 Discovery intersects the account with the caller's visible Store identities.
 Sidebar pages, pins, complete manual order and exact summaries admit selected
 identities in bounded Store batches. Each batch observes protection and first-Turn
 state together. The reader holds all granted protection leases through publication.
 The complete order seed supplies the caller-visible position in each account.
 The membership index shares each registration's immutable Workspace ID
-with the account and stores each Session's rank within that account.
-Readers of successive metadata revisions can share the same membership
-index until an account changes. The next membership read builds the
-new index while older readers keep their original ranks.
+with the account. Ranks count from the end so prepending new members
+leaves every existing rank intact. After commit a writer can extend
+an exclusively held index with just the new members. Reordering, removal
+or a reader holding the old index leaves the next membership lookup to
+build a fresh index. Metadata edits continue to share the index.
 Exact summaries carry the same current registration in requested order. Both
 join by registration identity, execution location and explicit membership. With no enrolled Session
 in the metadata revision, pages, pins, seeds and summaries skip the registration

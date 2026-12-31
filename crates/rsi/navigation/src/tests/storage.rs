@@ -293,7 +293,10 @@ async fn navigation_reopens_full_membership_within_the_domain_byte_limit() {
                 for (rank, session) in account.members.iter().enumerate() {
                     let (identity, position) = reopened.account_member(session).unwrap();
                     assert!(std::ptr::eq(identity.as_str(), workspace.as_str()));
-                    assert_eq!(*position, rank);
+                    assert_eq!(
+                        *position,
+                        std::cmp::Reverse(account.members.len() - rank - 1)
+                    );
                 }
             }
             assert!(

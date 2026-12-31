@@ -71,7 +71,9 @@ pub(super) fn load_document(domain: &Domain) -> Result<Document> {
 
 /// A bounded projection under the Navigation writer, published only after one
 /// atomic durable batch. Unrelated records are neither copied nor encoded here.
+#[derive(Default)]
 pub(super) struct DocumentChange {
+    pub prepends_only: bool,
     pub revision: u64,
     pub counts: Counts,
     pub records: Vec<(SessionId, Option<Arc<StoredMetadata>>)>,
@@ -88,13 +90,27 @@ impl DocumentChange {
             }
         }
         if !self.orders.is_empty() {
-            document.members.take();
-        }
-        for (id, account) in self.orders {
-            if let Some(account) = account {
-                document.workspace_orders.insert(id, account);
-            } else {
-                document.workspace_orders.remove(&id);
+            let mut extend = document
+                .members
+                .get_mut()
+                .filter(|_| self.prepends_only)
+                .and_then(Arc::get_mut);
+            for (id, account) in self.orders {
+                if let Some(account) = account {
+                    if let Some(index) = &mut extend {
+                        let (key, existing) = document
+                            .workspace_orders
+                            .get_key_value(&id)
+                            .map_or((&id, 0), |(key, old)| (key, old.members.len()));
+                        account.index_from(key, existing, index);
+                    }
+                    document.workspace_orders.insert(id, account);
+                } else {
+                    document.workspace_orders.remove(&id);
+                }
+            }
+            if extend.is_none() {
+                document.members.take();
             }
         }
         document.revision = self.revision;
@@ -109,8 +125,7 @@ impl DocumentChange {
         let mut change = Self {
             revision: document.revision,
             counts: document.counts,
-            records: Vec::new(),
-            orders: Vec::new(),
+            ..Self::default()
         };
         for (id, previous) in &document.workspace_orders {
             if !previous.members.iter().any(|id| removed.contains(id)) {

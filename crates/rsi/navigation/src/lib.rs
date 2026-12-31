@@ -55,7 +55,7 @@ struct Document {
     #[cfg_attr(test, serde(skip))]
     counts: Counts,
     #[cfg_attr(test, serde(skip))]
-    members: std::sync::OnceLock<Arc<std::collections::HashMap<SessionId, (WorkspaceId, usize)>>>,
+    members: std::sync::OnceLock<Arc<workspace_account::Membership>>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -201,7 +201,7 @@ impl Document {
             revision,
             counts,
             records: vec![(session.clone(), stored.map(Arc::new))],
-            orders: vec![],
+            ..DocumentChange::default()
         })
     }
     pub(crate) fn project_archive_batch(
@@ -251,7 +251,7 @@ impl Document {
             revision,
             counts,
             records,
-            orders: vec![],
+            ..DocumentChange::default()
         }))
     }
 }
