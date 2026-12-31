@@ -1238,6 +1238,11 @@ fn frozen_options_share_exact_complete_envelope_budget_and_wire() {
             serde_json::json!({"type":"object", "properties":{"path":{"type":"string"}}}),
         )
         .unwrap(),
+        ToolDefinition::new("free.text", "tab\tnewline\n", json!(false))
+            .unwrap()
+            .with_freeform(
+                FreeformToolDefinition::new(FreeformFormat::Lark, "start: \"界\"\n").unwrap(),
+            ),
     ];
     let settings = LanguageSettings::default()
         .with_max_output_tokens(8192)

@@ -1341,21 +1341,25 @@ impl LanguageRequestOptions {
         settings: LanguageSettings,
         extensions: Vec<ProviderExtension>,
     ) -> Result<Self, SemanticError> {
-        validate_tools(&tools, &tool_choice)?;
-        validate_hosted_tools(&hosted_tools)?;
-        response_format.validate()?;
-        validate_extensions(&extensions)?;
-        let mut options = Self {
+        let weight = LanguageRequestWire {
+            messages: &[],
+            tools: &tools,
+            tool_choice: &tool_choice,
+            hosted_tools: &hosted_tools,
+            response_format: &response_format,
+            settings: &settings,
+            extensions: &extensions,
+        }
+        .checked_weight()?;
+        Ok(Self {
             tools: tools.into(),
             tool_choice,
             hosted_tools,
             response_format,
             settings,
             extensions,
-            message_byte_budget: 0,
-        };
-        options.message_byte_budget = options.compute_message_byte_budget()?;
-        Ok(options)
+            message_byte_budget: MAX_REQUEST_BYTES - weight + 2,
+        })
     }
 
     /// Borrow the admitted tools in the exact order shown to the model.
@@ -1377,32 +1381,6 @@ impl LanguageRequestOptions {
     pub fn encoded_weight(&self) -> usize {
         MAX_REQUEST_BYTES - self.message_byte_budget + 2
     }
-
-    fn compute_message_byte_budget(&self) -> Result<usize, SemanticError> {
-        let view = LanguageRequestWire {
-            messages: &[],
-            tools: &self.tools,
-            tool_choice: &self.tool_choice,
-            hosted_tools: &self.hosted_tools,
-            response_format: &self.response_format,
-            settings: &self.settings,
-            extensions: &self.extensions,
-        };
-        let bytes = validation::encoded_len(&view)
-            .map_err(|reason| SemanticError::new("request.encoding", "request", reason))?;
-        MAX_REQUEST_BYTES
-            // The empty messages array contributed exactly the two ASCII bytes [].
-            // Remove it to obtain envelope overhead, then budget the replacement array.
-            .checked_sub(bytes - 2)
-            .filter(|budget| *budget >= 2)
-            .ok_or_else(|| {
-                SemanticError::new(
-                    "request.too_large",
-                    "request",
-                    "controls exceed the request envelope",
-                )
-            })
-    }
 }
 
 // The budget and request use this same wire view; field additions cannot silently
@@ -1417,6 +1395,38 @@ struct LanguageRequestWire<'a> {
     response_format: &'a ResponseFormat,
     settings: &'a LanguageSettings,
     extensions: &'a [ProviderExtension],
+}
+
+impl LanguageRequestWire<'_> {
+    fn checked_weight(mut self) -> Result<usize, SemanticError> {
+        let tools = validate_tools(self.tools, self.tool_choice)?;
+        validate_hosted_tools(self.hosted_tools)?;
+        self.response_format.validate()?;
+        validate_extensions(self.extensions)?;
+
+        // Only measure the envelope. The Tool lengths exclude brackets and the
+        // Message array includes them, so replace the two bytes of one empty array.
+        let messages = message_array_bytes(self.messages.iter())?;
+        self.messages = &[];
+        self.tools = &[];
+        let envelope = validation::encoded_len(&self)
+            .map_err(|reason| SemanticError::new("request.encoding", "request", reason))?;
+        let bytes = (envelope - 2)
+            .saturating_add(tools)
+            .saturating_add(messages);
+        if bytes > MAX_REQUEST_BYTES {
+            return Err(request_too_large());
+        }
+        Ok(bytes)
+    }
+}
+
+fn request_too_large() -> SemanticError {
+    SemanticError::new(
+        "request.too_large",
+        "request",
+        format!("canonical encoding exceeds {MAX_REQUEST_BYTES} bytes"),
+    )
 }
 
 /// One validated language request; cloned requests share immutable backing storage.
@@ -1455,16 +1465,7 @@ impl PartialEq for LanguageRequest {
 
 impl Serialize for LanguageRequest {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        LanguageRequestWire {
-            messages: &self.data.messages,
-            tools: &self.data.tools,
-            tool_choice: &self.data.tool_choice,
-            hosted_tools: &self.data.hosted_tools,
-            response_format: &self.data.response_format,
-            settings: &self.data.settings,
-            extensions: &self.data.extensions,
-        }
-        .serialize(serializer)
+        self.wire().serialize(serializer)
     }
 }
 
@@ -1580,11 +1581,7 @@ impl LanguageRequest {
             None => message_array_bytes(messages.iter())?,
         };
         if bytes > options.message_byte_budget {
-            return Err(SemanticError::new(
-                "request.too_large",
-                "request",
-                format!("canonical encoding exceeds {MAX_REQUEST_BYTES} bytes"),
-            ));
+            return Err(request_too_large());
         }
         Ok(Self {
             data: std::sync::Arc::new(LanguageRequestData {
@@ -1710,21 +1707,25 @@ impl LanguageRequest {
             message.validate()?;
         }
         Self::validate_messages(self.messages())?;
-        self.validate_controls_and_weight().map(|_| ())
+        self.wire().checked_weight().map(|_| ())
     }
 
     fn refresh_weight(&mut self) -> Result<(), SemanticError> {
-        let weight = self.validate_controls_and_weight()?;
+        let weight = self.wire().checked_weight()?;
         std::sync::Arc::make_mut(&mut self.data).encoded_weight = weight;
         Ok(())
     }
 
-    fn validate_controls_and_weight(&self) -> Result<usize, SemanticError> {
-        validate_tools(&self.data.tools, &self.data.tool_choice)?;
-        validate_hosted_tools(&self.data.hosted_tools)?;
-        self.data.response_format.validate()?;
-        validate_extensions(&self.data.extensions)?;
-        self.validate_aggregate_size()
+    fn wire(&self) -> LanguageRequestWire<'_> {
+        LanguageRequestWire {
+            messages: &self.data.messages,
+            tools: &self.data.tools,
+            tool_choice: &self.data.tool_choice,
+            hosted_tools: &self.data.hosted_tools,
+            response_format: &self.data.response_format,
+            settings: &self.data.settings,
+            extensions: &self.data.extensions,
+        }
     }
 
     fn validate_messages(messages: &[Message]) -> Result<u64, SemanticError> {
@@ -1808,19 +1809,6 @@ impl LanguageRequest {
         }
         // The unique set is a subset of the aggregate charged above.
         Ok(media.into_iter().map(MediaDescriptor::byte_len).sum())
-    }
-
-    fn validate_aggregate_size(&self) -> Result<usize, SemanticError> {
-        let encoded = validation::encoded_len(self)
-            .map_err(|reason| SemanticError::new("request.encoding", "request", reason))?;
-        if encoded > MAX_REQUEST_BYTES {
-            return Err(SemanticError::new(
-                "request.too_large",
-                "request",
-                format!("canonical encoding exceeds {MAX_REQUEST_BYTES} bytes"),
-            ));
-        }
-        Ok(encoded)
     }
 
     /// Streams the validated request with sorted object keys, returning its exact byte count.
@@ -1916,7 +1904,10 @@ impl LanguageRequest {
     }
 }
 
-fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<(), SemanticError> {
+fn validate_tools(
+    tools: &[ToolDefinition],
+    tool_choice: &ToolChoice,
+) -> Result<usize, SemanticError> {
     if tools.len() > MAX_TOOLS {
         return Err(SemanticError::new(
             "request.too_many_tools",
@@ -1926,6 +1917,7 @@ fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<
     }
     let mut names = BTreeSet::new();
     let mut schema_bytes = 0usize;
+    let mut bytes = tools.len().saturating_sub(1); // commas
     for tool in tools {
         if tool.name().len() > crate::MAX_ID_BYTES {
             return Err(SemanticError::new(
@@ -1949,6 +1941,7 @@ fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<
             ));
         }
         schema_bytes = schema_bytes.saturating_add(tool.encoded_schema_bytes());
+        bytes = bytes.saturating_add(tool.encoded_len());
     }
     if schema_bytes > MAX_TOOL_SCHEMA_BYTES {
         return Err(SemanticError::new(
@@ -1976,7 +1969,7 @@ fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<
         }
         ToolChoice::Auto | ToolChoice::None | ToolChoice::Required => {}
     }
-    Ok(())
+    Ok(bytes)
 }
 
 fn validate_hosted_tools(hosted_tools: &[HostedTool]) -> Result<(), SemanticError> {

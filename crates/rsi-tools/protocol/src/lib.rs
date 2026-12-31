@@ -74,7 +74,7 @@ pub fn safe_tool_chars(text: &str) -> impl Iterator<Item = char> {
         .map(|c| if terminal_control(c) { '\u{fffd}' } else { c })
 }
 
-fn terminal_control(c: char) -> bool {
+const fn terminal_control(c: char) -> bool {
     c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r')
 }
 
@@ -90,6 +90,7 @@ pub struct ToolDefinition {
     wire: Arc<WireDefinition>,
     input_nodes: usize,
     input_bytes: usize,
+    description_bytes: u16,
     scheduling: ToolScheduling,
     program_role: ToolProgramRole,
     requires_full_access: bool,
@@ -141,7 +142,7 @@ impl ToolDefinition {
 
     fn from_wire(wire: WireDefinition) -> Result<Self> {
         validate_model_tool_name(&wire.name)?;
-        validate_tool_description(&wire.description)?;
+        let description_bytes = validate_tool_description(&wire.description)?;
         observe!(Verification);
         if !matches!(wire.input_schema, Value::Object(_) | Value::Bool(_)) {
             return Err(ToolError::InvalidInput(
@@ -151,6 +152,8 @@ impl ToolDefinition {
         let (input_nodes, input_bytes) =
             checked_json_size("tool input schema", &wire.input_schema)?;
         Ok(Self {
+            description_bytes: u16::try_from(description_bytes)
+                .expect("a 4 KiB description fits even with sixfold escaping"),
             wire: Arc::new(wire),
             input_nodes,
             input_bytes,
@@ -183,6 +186,21 @@ impl ToolDefinition {
     /// Compact JSON bytes of the input schema plus the optional quoted grammar.
     pub fn encoded_schema_bytes(&self) -> usize {
         self.input_bytes + self.freeform().map_or(0, |f| f.grammar_bytes)
+    }
+
+    /// Compact wire bytes of the model-facing declaration, including any grammar.
+    pub fn encoded_len(&self) -> usize {
+        // Admitted names need no escaping. Both variable schemas are already measured.
+        const FIELDS: usize = br#"{"name":"","description":,"input_schema":}"#.len();
+        let freeform = match self.freeform().map(FreeformToolDefinition::format) {
+            None => 0,
+            Some(FreeformFormat::Lark) => br#","freeform":{"format":"lark","grammar":}"#.len(),
+        };
+        FIELDS
+            + self.name().len()
+            + usize::from(self.description_bytes)
+            + self.encoded_schema_bytes()
+            + freeform
     }
 
     /// Adds an already validated provider-neutral freeform grammar projection.
@@ -301,13 +319,13 @@ impl FreeformToolDefinition {
     /// Creates a bounded freeform grammar.
     pub fn new(format: FreeformFormat, grammar: impl Into<String>) -> Result<Self> {
         let grammar = grammar.into();
-        validate_safe_text(
+        let grammar_bytes = checked_text(
             "tool freeform grammar",
             &grammar,
             MAXIMUM_FREEFORM_GRAMMAR_BYTES,
             false,
+            declaration_bytes,
         )?;
-        let grammar_bytes = observe!(Counting, rsi_meta_contract::json_escaped_str_len(&grammar));
         Ok(Self {
             format,
             grammar,
@@ -1748,13 +1766,14 @@ pub fn validate_model_tool_name(value: &str) -> Result<()> {
     Ok(())
 }
 
-/// Checks a borrowed model-facing description against the Tool definition limits.
-pub fn validate_tool_description(description: &str) -> Result<()> {
-    validate_safe_text(
+/// Checks a model-facing description and returns its quoted JSON byte length.
+pub fn validate_tool_description(description: &str) -> Result<usize> {
+    checked_text(
         "tool description",
         description,
         MAXIMUM_TOOL_DESCRIPTION_BYTES,
         true,
+        declaration_bytes,
     )
 }
 
@@ -1764,18 +1783,54 @@ fn validate_safe_text(
     maximum_bytes: usize,
     allow_empty: bool,
 ) -> Result<()> {
+    checked_text(kind, value, maximum_bytes, allow_empty, |value| {
+        (!has_terminal_control(value)).then_some(())
+    })
+}
+
+fn checked_text<T>(
+    kind: &str,
+    value: &str,
+    maximum_bytes: usize,
+    allow_empty: bool,
+    inspect: impl FnOnce(&str) -> Option<T>,
+) -> Result<T> {
     observe!(Verification);
     observe!(Budgets);
-    if (!allow_empty && value.is_empty())
-        || value.len() > maximum_bytes
-        || has_terminal_control(value)
+    if (allow_empty || !value.is_empty())
+        && value.len() <= maximum_bytes
+        && let Some(result) = inspect(value)
     {
-        return Err(ToolError::InvalidInput(format!(
-            "{kind} must contain {}..={maximum_bytes} safe UTF-8 bytes",
-            usize::from(!allow_empty)
-        )));
+        return Ok(result);
     }
-    Ok(())
+    Err(ToolError::InvalidInput(format!(
+        "{kind} must contain {}..={maximum_bytes} safe UTF-8 bytes",
+        usize::from(!allow_empty)
+    )))
+}
+
+fn declaration_bytes(text: &str) -> Option<usize> {
+    // A zero width identifies a forbidden control. Other UTF-8 bytes pass through.
+    const WIDTHS: [u8; 256] = {
+        let mut widths = rsi_meta_contract::JSON_ESCAPE_WIDTHS;
+        let mut byte = 0_u8;
+        while byte < 128 {
+            if terminal_control(byte as char) {
+                widths[byte as usize] = 0;
+            }
+            byte += 1;
+        }
+        widths
+    };
+    let mut bytes = 2;
+    for byte in text.bytes() {
+        let width = WIDTHS[usize::from(byte)];
+        if width == 0 {
+            return None;
+        }
+        bytes += usize::from(width);
+    }
+    Some(bytes)
 }
 
 /// Validates one bounded JSON value.

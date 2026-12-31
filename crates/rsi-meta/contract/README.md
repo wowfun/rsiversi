@@ -28,7 +28,9 @@ document order and retains only iterators for open containers. Its call stack
 is independent of the input depth. A raw string that cannot fit
 needs no escape scan. Even then the walker checks the rest of the structure
 and numbers before reporting the byte decision. The string length helpers
-count quotes around a string and escapes within it.
+count quotes around a string and escapes within it. `JSON_ESCAPE_WIDTHS`
+gives the encoded width of each UTF-8 byte inside the quotes so a protocol
+can measure a string during its own byte checks.
 
 The compact JSON writer measures or forwards serialized UTF-8, including
 escapes, without a document buffer. The importing protocol owns structural

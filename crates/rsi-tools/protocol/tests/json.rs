@@ -367,6 +367,16 @@ fn tool_text_admission_and_display_use_the_same_ascii_rules() {
         };
         assert_eq!(safe_tool_text(text.as_bytes()), expected);
         assert_eq!(safe_tool_chars(&text).collect::<String>(), expected);
+        let definition = ToolDefinition::new("check", &text, json!(true));
+        let grammar = FreeformToolDefinition::new(FreeformFormat::Lark, &text);
+        assert_eq!(definition.is_ok(), allowed, "description byte {code}");
+        assert_eq!(grammar.is_ok(), allowed, "grammar byte {code}");
+        if let Ok(definition) = definition {
+            let freeform = definition.clone().with_freeform(grammar.unwrap());
+            for tool in [definition, freeform] {
+                assert_eq!(tool.encoded_len(), serde_json::to_vec(&tool).unwrap().len());
+            }
+        }
         let result = ToolResult::new(json!(null), vec![ToolContent::Text { text }], false);
         assert_eq!(result.is_ok(), allowed, "ASCII byte {code}");
     }
@@ -462,6 +472,9 @@ fn admitted_sizes_follow_schema_values_and_the_current_quoted_grammar() {
     let decoded: ToolDefinition =
         serde_json::from_slice(&serde_json::to_vec(&first).unwrap()).unwrap();
     assert_eq!(decoded, first);
+    for tool in [decoded, next] {
+        assert_eq!(tool.encoded_len(), serde_json::to_vec(&tool).unwrap().len());
+    }
     let boolean = ToolDefinition::new("check", "", json!(false)).unwrap();
     assert_eq!(
         (boolean.input_schema_nodes(), boolean.encoded_schema_bytes()),

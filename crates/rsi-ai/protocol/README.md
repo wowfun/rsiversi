@@ -238,8 +238,12 @@ by the normal AI JSON structure limits as well as its smaller byte ceiling.
 
 `LanguageRequestOptions` freezes validated non-message controls and caches their
 exact message-byte allowance at construction. Its budget and complete request
-serialization share one wire representation; reading the allowance is infallible
-and does not encode the controls again. `LanguageRequest::new_with_options` checks
+serialization share one wire representation. Measure the envelope with empty
+message and Tool arrays, then include the [admitted Tool lengths](../../rsi-tools/protocol/README.md)
+and array separators without serializing schemas again. Decoding a request or
+changing its controls uses the same calculation and reuses measured Message
+sizes when available. Reading the allowance is infallible and does not encode
+the controls again. `LanguageRequest::new_with_options` checks
 message structure, cross-message relationships and encoded message bytes against
 that allowance without revalidating the frozen controls.
 

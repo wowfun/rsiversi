@@ -15,8 +15,8 @@ pub fn fixed_json_encoding(value: &Value) -> Option<&'static [u8]> {
     }
 }
 
-// A non-ASCII UTF-8 byte passes through unchanged. Only ASCII can expand.
-const JSON_WIDTHS: [u8; 256] = {
+/// Compact JSON width of each UTF-8 byte inside a quoted string. Only ASCII can expand.
+pub const JSON_ESCAPE_WIDTHS: [u8; 256] = {
     let mut widths = [1; 256];
     let mut byte = 0u8;
     while byte < 128 {
@@ -34,7 +34,7 @@ const JSON_WIDTHS: [u8; 256] = {
 #[must_use]
 pub const fn json_escaped_char_len(ch: char) -> usize {
     if ch.is_ascii() {
-        JSON_WIDTHS[ch as usize] as usize
+        JSON_ESCAPE_WIDTHS[ch as usize] as usize
     } else {
         ch.len_utf8()
     }
@@ -46,7 +46,7 @@ pub fn json_escaped_str_len(text: &str) -> usize {
     // Four independent lookups keep the size-optimized build from
     // serializing every byte behind an overflow check.
     fn width(byte: u8) -> usize {
-        usize::from(JSON_WIDTHS[usize::from(byte)])
+        usize::from(JSON_ESCAPE_WIDTHS[usize::from(byte)])
     }
     // Each byte contributes at most six, so these partial sums fit.
     text.as_bytes()
@@ -390,6 +390,14 @@ mod tests {
             }
         }
         let key: String = (0..=127).map(char::from).collect();
+        for c in key.chars().chain("汉🙂".chars()) {
+            let width = c
+                .to_string()
+                .bytes()
+                .map(|b| usize::from(JSON_ESCAPE_WIDTHS[usize::from(b)]))
+                .sum::<usize>();
+            assert_eq!(width + 2, serde_json::to_vec(&c).unwrap().len());
+        }
         let mut value = serde_json::json!([null, false, true, [], {}, "汉\n🙂\\\""]);
         value
             .as_array_mut()

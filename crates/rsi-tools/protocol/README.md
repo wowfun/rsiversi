@@ -65,15 +65,19 @@ package. Copies share the name, description, schema tree and grammar text.
 Attaching a validated grammar or setting local execution metadata changes
 only the receiving definition. A wire decode admits its own values. Typed
 consumers can reuse the schema's admitted node count and the combined
-encoded bytes of the schema and optional quoted grammar. Every JSON value
-counts once, including the root at depth zero and excluding object keys. Catalog registration still owns its scheduling, timeout,
+encoded bytes of the schema and optional quoted grammar. The complete
+declaration length uses these sizes with the name and escaped description.
+Measure descriptions and grammars while checking their text. The compact
+wire length excludes execution metadata. Every JSON value counts once,
+including the root at depth zero and excluding object keys. Catalog
+registration still owns its scheduling, timeout,
 uniqueness and aggregate limits. Narrower capabilities retain their own limits.
 
 `validate_model_tool_name` exposes the same name admission used by definitions
 and calls so narrower durable authorities do not maintain a second grammar.
 A protocol with its own name and schema shape can check borrowed inputs with
 `validate_tool_description` and `validate_json` before materializing any
-selected definitions.
+selected definitions. The description check returns its quoted byte length.
 
 A successful Tool result may carry `concludes_turn: true` to waive the
 otherwise expected model follow-up for its batch. The marker travels with the
