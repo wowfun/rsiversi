@@ -1,18 +1,8 @@
-import { showConfirmation } from "../features/composer/confirmation.ts";
 import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
-import { readProfilePage, setProfileLeaf, type ProfileCatalogPage } from "../models/plugin-catalog.ts";
+import { readProfilePage, setProfileLeaf, type ProfileCatalogPage, type ProfileEdit, type ProfileTarget } from "../models/plugin-catalog.ts";
 import { icon } from "../primitives/icon.ts";
-import { pluginControls } from "./plugin-controls.ts";
-
-function requiresOsRuntimeDisclosure(leaf: string, plugin: string): boolean {
-  return (
-    plugin === "rsi.plugin.host" ||
-    plugin === "rsi.node.runtime" ||
-    leaf === "rsi-plugin-host" ||
-    leaf === "node-runtime"
-  );
-}
+import { confirmExternalRuntime, pluginControls, requiresExternalRuntime } from "./plugin-controls.ts";
 
 export function mountPluginProfile(panel: HTMLElement, mux: MuxClient, back: () => void) {
   const doc = panel.ownerDocument;
@@ -44,7 +34,7 @@ export function mountPluginProfile(panel: HTMLElement, mux: MuxClient, back: () 
   save.hidden = true;
   const status = doc.createElement("p");
   status.setAttribute("role", "status");
-  const changed = new Map<ProfileCatalogPage["leaves"][number]["target"], { enabled: boolean; plugin: string }>();
+  const changed = new Map<ProfileTarget, ProfileEdit>();
 
   // Keep the continuation beside its own control. Each click requests one page.
   function pager(textKey: string) {
@@ -168,38 +158,20 @@ export function mountPluginProfile(panel: HTMLElement, mux: MuxClient, back: () 
   }
 
   save.onclick = async () => {
-    const enablingRuntime = [...changed.entries()].some(
-      ([target, change]) => change.enabled && requiresOsRuntimeDisclosure(target.leaf, change.plugin),
-    );
-    if (enablingRuntime) {
-      const confirmed = await new Promise<boolean>(resolve => {
-        showConfirmation(
-          doc,
-          {
-            action: "confirm-external-runtime",
-            title: t("plugins.runtimeTrustTitle"),
-            message: t("plugins.runtimeTrustMessage"),
-            items: [
-              t("plugins.runtimeTrustCreds"),
-              t("plugins.runtimeTrustFs"),
-              t("plugins.runtimeTrustExec"),
-            ],
-            confirm: t("plugins.runtimeTrustConfirm"),
-            danger: true,
-          },
-          resolve,
-        );
-      });
-      if (!confirmed || selection.signal.aborted) return;
+    const signal = selection.signal;
+    for (const [target, change] of changed) {
+      if (change.enabled && requiresExternalRuntime(target.leaf, change.plugin)) {
+        if (!await confirmExternalRuntime(doc, signal)) return;
+        break;
+      }
     }
     leaves.disabled = select.disabled = save.disabled = true;
     tell(() => t("pluginSettings.saving"));
-    const signal = selection.signal;
     try {
       let synced = true;
       let application = "";
-      for (const [target, { enabled }] of changed) {
-        const outcome = await setProfileLeaf(mux, target, enabled, signal);
+      for (const [target, change] of changed) {
+        const outcome = await setProfileLeaf(mux, target, change, signal);
         if (signal.aborted) return;
         if (outcome.state !== "saved") {
           tell(() => t(outcome.state === "failed" ? "plugins.saveRejected" : "plugins.saveUnconfirmed"));

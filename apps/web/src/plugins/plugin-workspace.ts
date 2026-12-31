@@ -576,7 +576,8 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
 
   function syncHeaderRefresh() {
     const local = activeSubView && sectionRefresh[activeSubView];
-    const busy = !local && inventoryMessage === "plugin.state.loading";
+    const busy = activeSubView === "enhancements" ? enhancements?.busy :
+      !local && inventoryMessage === "plugin.state.loading";
     topRefresh.title = topRefresh.ariaLabel = t(local ? "tasks.refresh" : "plugins.refreshHostStatus");
     topRefresh.ariaBusy = topRefresh.ariaDisabled = busy ? "true" : null;
   }
@@ -690,6 +691,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
           "rsi-btn-ghost rsi-plugin-back");
         back.prepend(icon(doc,"chevron-right"));
         enhancements = mountPluginEnhancements(panel, controller.mux, {
+          syncHeaderRefresh,
           openProfile: () => {
             clearUnmatchedFilter(profileAux.button);
             openSubView("profile", profileAux.button, true);

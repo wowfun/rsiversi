@@ -3,7 +3,7 @@ import test from "node:test";
 import { setLocale } from "../src/kernel/i18n.ts";
 import { MuxCallError } from "../src/kernel/mux-client.ts";
 import { CONFIG_API } from "../src/kernel/wire-contracts.ts";
-import { previewProfileLeaf } from "../src/models/plugin-catalog.ts";
+import { previewProfileLeaf, setProfileLeaf } from "../src/models/plugin-catalog.ts";
 import { mountPluginEnhancements } from "../src/plugins/plugin-enhancements.ts";
 
 class FakeElement {
@@ -69,6 +69,14 @@ class FakeElement {
     if (!this.listeners.has(type)) this.listeners.set(type, new Set());
     this.listeners.get(type).add(fn);
   }
+  showModal() {
+    this.open = true;
+  }
+  close(value) {
+    this.open = false;
+    this.returnValue = value;
+    for (const fn of this.listeners.get("close") ?? []) fn();
+  }
   focus() {
     this.ownerDocument.activeElement = this;
   }
@@ -81,6 +89,7 @@ class FakeElement {
   querySelector(selector) {
     const actionMatch = /^\[data-action="([^"]+)"\]$/.exec(selector);
     if (actionMatch) return this.find(el => el.dataset.action === actionMatch[1]);
+    if (selector === ".rsi-enhancement-local-status") return this.find(el => el.className === selector.slice(1));
     if (selector === "footer.rsi-enhancement-actions") {
       return this.find(el => el.tagName === "FOOTER" && el.className.includes("rsi-enhancement-actions"));
     }
@@ -110,6 +119,8 @@ function makeDoc() {
   doc.body = new FakeElement("body", doc);
   return doc;
 }
+
+const navigation = {syncHeaderRefresh() {}, openProfile() {}, openDiscover() {}};
 
 const flush = () => new Promise(resolve => setTimeout(resolve, 15));
 
@@ -269,6 +280,7 @@ test("Official Enhancements UI separates 4 dimensions, fixes copy command, conso
   let openedProfile = 0;
   let openedDiscover = 0;
   const view = mountPluginEnhancements(panel, mux, {
+    syncHeaderRefresh() {},
     openProfile: () => { openedProfile += 1; },
     openDiscover: () => { openedDiscover += 1; },
   });
@@ -287,14 +299,18 @@ test("Official Enhancements UI separates 4 dimensions, fixes copy command, conso
   const nodeCard = panel.find(el => el.dataset.enhancementId === "node-runtime");
   assert.match(nodeCard.find(el=>el.tagName==="H3").textContent,/Shared Node/);
   assert.equal(nodeCard.find(el=>el.textContent.includes("PATH")),null);
-  assert.equal(nodeCard.findAll(el=>el.textContent.includes("rsi profile host copy")).length,1);
-  const copyCode = nodeCard.find(el => el.tagName === "CODE");
+  const guide = panel.find(el => el.dataset.banner === "copy-profile");
+  assert.ok(guide && !guide.hidden);
+  assert.equal(panel.findAll(el=>el.textContent.includes("rsi profile host copy")).length, 1);
+  const copyCode = guide.find(el => el.tagName === "CODE");
+  assert.ok(!nodeCard.find(el => el.textContent.startsWith("Desired")));
   assert.equal(copyCode.textContent, "rsi profile host copy standard my-profile");
   nodeCard.find(el => el.dataset.action === "open-profile-node-runtime").click();
   assert.equal(openedProfile, 1);
 
   // Local `web` package shows `local` provenance + `staleLease` (never `signed` or `install_package_cli` when already selected).
   const webCard = panel.find(el => el.dataset.enhancementId === "web");
+  assert.ok(webCard.find(el => el.textContent === "Desired: enabled"));
   assert.ok(webCard.find(el => el.dataset.provenance === "local"));
   assert.equal(webCard.find(el => el.dataset.provenance === "signed"), null);
   assert.ok(webCard.find(el => el.dataset.staleLease === "true"));
@@ -344,12 +360,218 @@ test("Package store unavailable renders coherent notice without claiming Not ins
     },
   };
 
-  const view = mountPluginEnhancements(panel, mux, { openProfile() {}, openDiscover() {} });
+  const view = mountPluginEnhancements(panel, mux, navigation);
   await flush();
   const unavailableBanner = panel.find(el => el.dataset.fence === "package-store-unavailable");
   assert.ok(unavailableBanner && !unavailableBanner.hidden);
   assert.equal(panel.find(el => el.textContent === "Not installed"), null);
   view.dispose();
+});
+
+async function readyPanel(t, intercept) {
+  setLocale("en");
+  const doc = makeDoc();
+  const panel = doc.createElement("section");
+  doc.body.append(panel);
+  const catalog = {
+    host_epoch:"1".repeat(32), edition:"full", selected_profile:"custom",
+    profile_writable:true, package_authority:"owner", restart_required:false,
+    items: ["deploy-check", "ssh"].map(leaf =>
+      readyItem(leaf, {root:"a".repeat(64),profile:"custom",leaf})),
+  };
+  const view = mountPluginEnhancements(panel, {
+    async call(path, input, signal) {
+      const reply = intercept(path, input, signal);
+      if (reply !== undefined) return reply;
+      if (path.endsWith("/enhancements/catalog/1/read")) return catalog;
+      if (path.endsWith("/profile-leaves/preview/4/read")) {
+        return validPreview(input.target,input.change.enabled,catalog.host_epoch);
+      }
+      throw new Error("unexpected " + path);
+    },
+  }, navigation);
+  t.after(() => view.dispose());
+  await flush();
+  const action = name => panel.find(el => el.dataset.action === name);
+  return {doc,panel,catalog,action,view};
+}
+
+test("Replacing a pending preview clears its loading state and ignores the late reply", async t => {
+  const first = Promise.withResolvers();
+  const {action,panel,catalog} = await readyPanel(t, (path, input) => {
+    if (input.target?.leaf === "ssh") return first.promise;
+  });
+  action("preview-enhancement-ssh").click();
+  action("preview-enhancement-deploy-check").click();
+  await flush();
+  first.resolve(validPreview(catalog.items[1].configuration.target, true));
+  await flush();
+  const old = panel.find(el => el.dataset.enhancementId === "ssh");
+  assert.ok(!old.find(el => el.className === "rsi-enhancement-local-status"),"superseded preview still loading");
+  assert.equal(action("preview-enhancement-ssh").disabled, false);
+  assert.ok(action("commit-enhancement-deploy-check"));
+  const review = panel.find(el => el.dataset.reviewItem === "deploy-check");
+  assert.ok(review.find(el => el.textContent.includes("Enable deploy-check in custom")));
+  assert.ok(review.find(el => el.textContent === "rsi.deploy-check"));
+});
+
+test("A delayed preview leaves focus where the user moved it", async t => {
+  const response = Promise.withResolvers();
+  const {action, doc, catalog} = await readyPanel(t, path => {
+    if (path.endsWith("/preview/4/read")) return response.promise;
+  });
+  action("preview-enhancement-ssh").click();
+  const other = action("preview-enhancement-deploy-check");
+  other.focus();
+  response.resolve(validPreview(catalog.items[1].configuration.target, true));
+  await flush();
+  assert.ok(doc.activeElement === other, "delayed preview stole focus");
+});
+
+test("A save that removes the edit action focuses its receipt", async t => {
+  const {action, doc, catalog} = await readyPanel(t, (path, input) => {
+    if (path.endsWith("/commit/4/mutation")) {
+      catalog.items[1].configuration.status = "blocked";
+      return {
+        preview: validPreview(input.target, true, input.host_epoch, input.digest),
+        outcome: {state:"saved",version:"v2",directory_synced:true,application:"pending"},
+      };
+    }
+  });
+  action("preview-enhancement-ssh").click();
+  await flush();
+  action("commit-enhancement-ssh").click();
+  await flush();
+  assert.ok(!action("preview-enhancement-ssh"));
+  assert.equal(doc.activeElement?.getAttribute("role"), "status");
+  assert.ok(doc.activeElement.isConnected);
+});
+
+test("A pending preview cannot follow a different Host through Refresh", async t => {
+  const response = Promise.withResolvers();
+  const {action,catalog,view} = await readyPanel(t, path => {
+    if (path.endsWith("/preview/4/read")) return response.promise;
+  });
+  action("preview-enhancement-ssh").click();
+  catalog.host_epoch = "2".repeat(32);
+  view.refresh();
+  await flush();
+  response.resolve(validPreview(catalog.items[1].configuration.target, true));
+  await flush();
+  assert.ok(!action("commit-enhancement-ssh"),"review for an old Host");
+  assert.equal(action("preview-enhancement-ssh").disabled,false);
+});
+
+test("A retired review dismisses its external runtime confirmation without writing", async t => {
+  const pending = Promise.withResolvers();
+  let hold = false;
+  let commits = 0;
+  const {action, doc, catalog, view} = await readyPanel(t, (path, input) => {
+    if (hold && path.endsWith("/catalog/1/read")) return pending.promise;
+    if (path.endsWith("/preview/4/read")) return {
+      ...validPreview(input.target, true), plugin:"rsi.plugin.host",
+    };
+    if (path.endsWith("/commit/4/mutation")) commits++;
+  });
+  action("preview-enhancement-ssh").click();
+  await flush();
+  hold = true;
+  view.refresh();
+  action("commit-enhancement-ssh").click();
+  const dialog = doc.body.find(el => el.tagName === "DIALOG");
+  assert.ok(dialog?.open);
+  pending.resolve({...catalog, host_epoch:"2".repeat(32)});
+  await flush();
+  assert.equal(dialog.open, false);
+  assert.equal(commits, 0);
+  assert.equal(action("preview-enhancement-ssh").disabled, false);
+});
+
+test("Refresh started before the commit cannot settle an uncertain outcome", async t => {
+  const stale = Promise.withResolvers();
+  let hold = false;
+  const {action,catalog,view} = await readyPanel(t, path => {
+    if (hold && path.endsWith("/catalog/1/read")) return stale.promise;
+    if (path.endsWith("/commit/4/mutation")) return {};
+  });
+  action("preview-enhancement-ssh").click();
+  await flush();
+  hold = true;
+  view.refresh();
+  action("commit-enhancement-ssh").click();
+  await flush();
+  stale.resolve(catalog);
+  await flush();
+  assert.ok(action("reconcile-enhancement-ssh"));
+  assert.equal(action("preview-enhancement-deploy-check").disabled,true);
+  hold = false;
+  action("reconcile-enhancement-ssh").click();
+  await flush();
+  assert.equal(action("preview-enhancement-deploy-check").disabled,false);
+});
+
+test("Missing permission names the next edit instead of implying an earlier save failed", async t => {
+  const {panel, catalog, view} = await readyPanel(t, () => {});
+  for (const item of catalog.items) {
+    item.configuration.status = "blocked";
+    item.configuration.blocking_reasons = ["auth.missing_grant"];
+    item.configuration.next_action = "request_grant";
+  }
+  catalog.items[1].configuration.proposed_enabled = false;
+  view.refresh();
+  await flush();
+  const grants = panel.findAll(el => el.dataset.blockingReason === "auth.missing_grant");
+  assert.match(grants[0].textContent, /enable/);
+  assert.match(grants[1].textContent, /disable/);
+});
+
+test("A pending receipt leaves the change unconfirmed until it is reread", async t => {
+  const { action } = await readyPanel(t, (path, input) => {
+    if (path.endsWith("/commit/4/mutation")) return {
+      preview: validPreview(input.target,true,input.host_epoch,input.digest),
+      outcome: {state:"pending"},
+    };
+  });
+  action("preview-enhancement-ssh").click();
+  await flush();
+  action("commit-enhancement-ssh").click();
+  await flush();
+  assert.ok(action("reconcile-enhancement-ssh"));
+});
+
+test("A receipt for a different plugin cannot confirm a profile edit", async t => {
+  const {action} = await readyPanel(t, (path, input) => {
+    if (path.endsWith("/commit/4/mutation")) return {
+      preview: {...validPreview(input.target,true,input.host_epoch,input.digest), plugin:"rsi.other"},
+      outcome: {state:"saved",version:"v2",directory_synced:true,application:"applied"},
+    };
+  });
+  action("preview-enhancement-ssh").click();
+  await flush();
+  action("commit-enhancement-ssh").click();
+  await flush();
+  assert.ok(action("reconcile-enhancement-ssh"));
+});
+
+test("A failed read after a saved change releases the old commit controls", async t => {
+  let saved = false;
+  const { action, view } = await readyPanel(t, (path, input) => {
+    if (path.endsWith("/commit/4/mutation")) {
+      saved = true;
+      return {
+        preview: validPreview(input.target,true,input.host_epoch,input.digest),
+        outcome: {state:"saved",version:"v2",directory_synced:true,application:"applied"},
+      };
+    }
+    if (saved && path.endsWith("/catalog/1/read")) throw new MuxCallError("api","offline");
+  });
+  action("preview-enhancement-ssh").click();
+  await flush();
+  action("commit-enhancement-ssh").click();
+  await flush();
+  assert.ok(!action("commit-enhancement-ssh"));
+  assert.equal(action("preview-enhancement-deploy-check").disabled,false);
+  assert.equal(view.busy, false);
 });
 
 test("Preview during a delayed manual Refresh never permanently disables Refresh (#18) and moves/restores focus (#23)", async () => {
@@ -390,19 +612,18 @@ test("Preview during a delayed manual Refresh never permanently disables Refresh
     },
   };
 
-  const view = mountPluginEnhancements(panel, mux, { openProfile() {}, openDiscover() {} });
+  const view = mountPluginEnhancements(panel, mux, navigation);
   await flush();
 
   const cardBefore = panel.find(el => el.dataset.enhancementId === "deploy-check");
-  const refreshBtn = panel.find(el => el.dataset.action === "refresh-enhancements");
-  assert.equal(refreshBtn.disabled, false);
+  assert.equal(view.busy, false);
 
   // Ready row still surfaces post-toggle guidance under collapsible details (#22).
   assert.ok(cardBefore.find(el => el.dataset.guidanceStep === "select_preset:deploy-check"));
 
   // Start delayed manual refresh, then click Preview while refresh is still in flight.
-  refreshBtn.click();
-  assert.equal(refreshBtn.disabled, true);
+  view.refresh();
+  assert.equal(view.busy, true);
   cardBefore.find(el => el.dataset.action === "preview-enhancement-deploy-check").click();
   await flush();
 
@@ -415,7 +636,9 @@ test("Preview during a delayed manual Refresh never permanently disables Refresh
   // Delayed refresh settles cleanly without stranding Refresh disabled!
   releaseSecondCatalog();
   await flush();
-  assert.equal(refreshBtn.disabled, false);
+  assert.equal(view.busy, false);
+
+  assert.ok(doc.activeElement === cardBefore.find(el => el.dataset.action === "commit-enhancement-deploy-check"), "refresh dropped focus");
 
   // Cancelling review returns focus to Preview button (#23).
   cardBefore.find(el => el.dataset.action === "cancel-enhancement-deploy-check").click();
@@ -465,7 +688,7 @@ test("In-flight commit disables competing previews, and refresh with changed epo
     },
   };
 
-  const view = mountPluginEnhancements(panel, mux, { openProfile() {}, openDiscover() {} });
+  const view = mountPluginEnhancements(panel, mux, navigation);
   await flush();
 
   // Open SSH preview, then change Host epoch and refresh -> stale SSH review MUST be invalidated!
@@ -474,15 +697,17 @@ test("In-flight commit disables competing previews, and refresh with changed epo
   assert.ok(panel.find(el => el.dataset.reviewItem === "ssh"));
 
   epoch = "2".repeat(32);
-  panel.find(el => el.dataset.action === "refresh-enhancements").click();
+  view.refresh();
   await flush();
   assert.equal(panel.find(el => el.dataset.reviewItem === "ssh"), null);
 
   // Open Deploy Check preview, click Save, verify SSH preview is disabled while Deploy Check commits.
   panel.find(el => el.dataset.action === "preview-enhancement-deploy-check").click();
   await flush();
+  const otherPreview = panel.find(el => el.dataset.action === "preview-enhancement-ssh");
   panel.find(el => el.dataset.action === "commit-enhancement-deploy-check").click();
-  assert.equal(panel.find(el => el.dataset.action === "preview-enhancement-ssh").disabled, true);
+  assert.ok(panel.find(el => el.dataset.action === "preview-enhancement-ssh") === otherPreview, "competing preview was replaced");
+  assert.equal(otherPreview.disabled, true);
 
   releaseCommit();
   await flush();
@@ -539,7 +764,7 @@ test("Uncertain write (lost reply or missing receipt) blocks retry across failed
     },
   };
 
-  const view = mountPluginEnhancements(panel, mux, { openProfile() {}, openDiscover() {} });
+  const view = mountPluginEnhancements(panel, mux, navigation);
   await flush();
 
   // 1. Missing echoed preview -> treated as unknown, reconciliation locks Preview button!
@@ -570,8 +795,9 @@ test("Uncertain write (lost reply or missing receipt) blocks retry across failed
   await flush();
   panel.find(el => el.dataset.action === "commit-enhancement-deploy-check").click();
   await flush();
-  const notice = panel.find(el => el.className === "rsi-enhancements-notice");
-  assert.match(notice.textContent, /Profile source changed after preview/);
+  const notices = panel.findAll(el => el.textContent.includes("Profile source changed after preview"));
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].className, "rsi-enhancement-local-status");
   const readsAfterConflict = calls.filter(([p]) => p.endsWith("/enhancements/catalog/1/read")).length;
   assert.equal(readsAfterConflict, readsBeforeConflict + 1);
 
@@ -594,4 +820,21 @@ test("previewProfileLeaf rejects mismatched target, enabled, epoch, or digest (#
       /did not match/,
     );
   }
+});
+
+test("Host profile refuses a preview that changed the plugin behind a selected leaf", async () => {
+  setLocale("en");
+  const target = {root:"a".repeat(64), profile:"custom", leaf:"helper"};
+  let commits = 0;
+  const mux = {
+    async call(path, input) {
+      if (path.endsWith("/commit/4/mutation")) commits++;
+      return {...validPreview(target, input.change.enabled), plugin:"rsi.plugin.host"};
+    },
+  };
+  await assert.rejects(
+    setProfileLeaf(mux, target, {enabled:true, plugin:"rsi.fixture"}, new AbortController().signal),
+    /did not match/,
+  );
+  assert.equal(commits, 0);
 });

@@ -4080,10 +4080,29 @@ the Host owner. Manual searches stay available. Use the actual hidden
 count for Show more and reveal matching rows while filtering. Keep the Connectors shortcut visible in the initial phone
 view of a clean profile. Use the sparkle icon for official enhancements.
 Distinguish [running capabilities from permission to change the profile](../../../crates/rsi/configuration-api/README.md#enhancements-catalog).
-Show the copy command once. Explain automatic Local discovery on Program
-and the explicit path on Shared Node.js. A configuration check does not
-establish that a binary was found. Show actionable missing prerequisites
-with the Host's guidance.
+One expandable guide above the cards contains the command for copying a
+read-only Host profile. Each affected card links to the profile. Explain
+automatic Local discovery on Program and the explicit path on Shared
+Node.js. A configuration check does not establish that a binary was found.
+Present each missing prerequisite once. Name the exact operation for a
+missing grant, including a change in the opposite direction after a save.
+Show the desired state alongside the observed one only when the
+distinction matters.
+
+A single profile edit has one preview. Starting another replaces its
+pending or displayed predecessor. Refresh can retain a preview only while
+the Host epoch, target, proposed change and edit permission still match.
+Starting a write retires earlier reads. A pending or unconfirmed receipt
+requires a successful read started after the reply before another preview.
+A failed reload cannot leave controls in the saving state. Preserve
+focus across a matching refresh. Changing a preview or saving one item
+keeps unrelated controls and disclosures mounted. The Plugins header
+owns Refresh for this catalog. Keep keyboard focus there while reading,
+expose busy state and coalesce repeated requests. Show each outcome
+once beside its action and reserve panel-wide status for catalog reads.
+If saving removes the edit action, focus the result. Leave focus alone
+when the user moves on before the response arrives.
+
 Filtering inside the left rail matches names, summaries, package IDs, and English setting keys locally without
 fetching Host data. The padded search label focuses the field. A nonempty
 query puts Clear search next in the tab order. Clearing restores the
@@ -4455,8 +4474,14 @@ read-only access. Each row distinguishes its instance from the owning plugin
 and provides at least 44 CSS pixels of hit height. Keep the selector and
 Save in view while the list scrolls. If the controls and one row cannot fit
 together, the panel also scrolls so each remains reachable. Saving uses each
-selected leaf's exact target and the Host epoch
-from its preview. Feedback beside Save distinguishes source publication from
+selected leaf's exact target and plugin. Commit with the Host epoch and
+digest from the corresponding preview. Both editing surfaces ask before
+enabling a shared Node.js runtime or external plugin host. Explain
+[the access granted to that runtime](../../../SAFETY.md) in terms of
+the user's account and data. Show the proposed action, profile, entry
+and plugin in the review. Keep the Host epoch and digest on the wire.
+A retired selection or preview dismisses its confirmation without saving.
+Feedback beside Save distinguishes source publication from
 activation on the Host and warns when directory sync is unconfirmed. The
 editor reads the source again after saving, including partial or uncertain
 results. A new edit clears the previous result.

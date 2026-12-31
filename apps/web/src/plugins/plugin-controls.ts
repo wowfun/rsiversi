@@ -1,3 +1,4 @@
+import { showConfirmation } from "../features/composer/confirmation.ts";
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { marketCall, type Listing, type Package, type Review } from "../models/package-market.ts";
@@ -42,6 +43,33 @@ export function pluginControls(doc: Document) {
     return {row, input};
   }
   return {element, button, requestButton, field};
+}
+
+export function requiresExternalRuntime(leaf: string, plugin: string) {
+  return plugin === "rsi.plugin.host" || plugin === "rsi.node.runtime" ||
+    leaf === "rsi-plugin-host" || leaf === "node-runtime";
+}
+
+export function confirmExternalRuntime(doc: Document, signal: AbortSignal) {
+  return new Promise<boolean>(resolve => {
+    const dialog = showConfirmation(doc, {
+      action: "confirm-external-runtime",
+      title: t("plugins.runtimeTrustTitle"),
+      message: t("plugins.runtimeTrustMessage"),
+      items: [
+        t("plugins.runtimeTrustCreds"),
+        t("plugins.runtimeTrustFs"),
+        t("plugins.runtimeTrustExec"),
+      ],
+      confirm: t("plugins.runtimeTrustConfirm"),
+      danger: true,
+    }, confirmed => {
+      signal.removeEventListener("abort", close);
+      resolve(confirmed && !signal.aborted);
+    });
+    const close = () => dialog.close("cancel");
+    signal.addEventListener("abort", close, {once:true});
+  });
 }
 
 export async function reviewPackage(panel:HTMLElement, mux:MuxClient, signal:AbortSignal,

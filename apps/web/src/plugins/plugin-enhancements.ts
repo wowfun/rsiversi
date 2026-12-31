@@ -1,5 +1,4 @@
-import { showConfirmation } from "../features/composer/confirmation.ts";
-import { pluginControls } from "./plugin-controls.ts";
+import { confirmExternalRuntime, pluginControls, requiresExternalRuntime } from "./plugin-controls.ts";
 import { localeStore, profileApplication, t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import {
@@ -9,10 +8,11 @@ import {
   type EnhancementCatalogWire,
   type EnhancementItemWire,
   type LeafPreview,
-  type ProfileTarget,
+  sameProfileTarget,
 } from "../models/plugin-catalog.ts";
 
 export interface EnhancementNavCallbacks {
+  syncHeaderRefresh(): void;
   openProfile(): void;
   openDiscover(): void;
 }
@@ -26,64 +26,21 @@ export const capabilityCards = [
   "ssh",
 ] as const;
 
-export const KNOWN_ITEMS = new Set([
-  "node-runtime",
-  ...capabilityCards,
-  "web",
-  "desktop",
-  "ssh-helper",
-]);
-
-const KNOWN_REASONS = new Set([
-  "profile.read_only",
-  "profile.no_user_root",
-  "profile.conflict",
-  "auth.missing_grant",
-  "edition.not_compiled",
-  "platform.unsupported",
-  "runtime.missing_node_config",
-  "leaf.not_in_profile",
-  "leaf.disabled_ancestor",
-  "leaf.preparation_failed",
-  "leaf.source_unavailable",
-  "package_market.owner_only",
-  "package_store.busy",
-  "package_store.unreadable",
-]);
-
 const COPY_PROFILE_CMD = "rsi profile host copy standard my-profile";
 const FULL_UPGRADE_CMD =
   "node apps/devtools/build.mjs core <dir> --edition full && rsi core upgrade --local <dir>";
 
-interface ActiveReview {
-  opId: number;
+type ActiveReview = {
   itemId: string;
-  target: ProfileTarget;
-  proposedEnabled: boolean;
-  hostEpoch: string;
-  preview: LeafPreview;
-  phase: "reviewing" | "confirming" | "committing";
-}
+  call: AbortController;
+} & (
+  | { phase: "loading"; preview: Pick<LeafPreview, "target" | "host_epoch" | "enabled"> }
+  | { phase: "reviewing" | "confirming" | "committing"; preview: LeafPreview }
+);
 
-interface PendingReconciliation {
-  itemId: string;
-  reason: "unknown" | "conflict";
-}
-
-function sameTarget(a: ProfileTarget | null | undefined, b: ProfileTarget): boolean {
-  return Boolean(a && a.root === b.root && a.profile === b.profile && a.leaf === b.leaf);
-}
-
-function itemTitle(id: string): string {
-  return KNOWN_ITEMS.has(id) ? t(`enhancements.item.${id}.title`) : id;
-}
-
-function itemSummary(id: string): string {
-  return KNOWN_ITEMS.has(id) ? t(`enhancements.item.${id}.summary`) : "";
-}
-
-function reasonText(code: string): string {
-  return KNOWN_REASONS.has(code) ? t(`enhancements.reason.${code}`) : code;
+function enhancementText(key: string, fallback: string): string {
+  const translated = t(key);
+  return translated === key ? fallback : translated;
 }
 
 function stepText(step: string): string {
@@ -103,21 +60,11 @@ function stepText(step: string): string {
       name: step.slice("stale_package_lease:".length),
     });
   }
-  const key = `enhancements.step.${step}`;
-  const translated = t(key);
-  return translated === key ? step : translated;
+  return enhancementText(`enhancements.step.${step}`, step);
 }
 
 function shortDigest(digest: string): string {
   return `sha256:${digest.slice(0, 12)}`;
-}
-
-function requiresOsRuntimeDisclosure(id: string, plugin: string): boolean {
-  return (
-    id === "node-runtime" ||
-    plugin === "rsi.node.runtime" ||
-    plugin === "rsi.plugin.host"
-  );
 }
 
 export function mountPluginEnhancements(
@@ -127,36 +74,23 @@ export function mountPluginEnhancements(
 ) {
   const doc = panel.ownerDocument;
   const { element, button } = pluginControls(doc);
-  const lifetime = new AbortController();
 
-  // Separate request lifecycles so preview never strands refresh loading state (#18).
   let catalogAbort: AbortController | undefined;
-  let catalogReqId = 0;
-  let previewAbort: AbortController | undefined;
-  let previewReqId = 0;
-  let opSeq = 0;
-
   let catalog: EnhancementCatalogWire | null = null;
-  let statusMessage: (() => string) | null = null;
-  let statusKind: "info" | "error" | "unknown" = "info";
-  let localStatuses = new Map<string, { kind: "info" | "error" | "unknown"; message: () => string }>();
+  let catalogError: string | undefined;
+  const localStatuses = new Map<string, () => string>();
   let activeReview: ActiveReview | null = null;
-  let reconciliation: PendingReconciliation | null = null;
-  const cardNodes = new Map<string, HTMLElement>();
+  let reconcileId: string | null = null;
+  let cardNodes = new Map<string, HTMLElement>();
 
   const root = element("div", "", "rsi-enhancements");
   root.dataset.section = "official-enhancements";
 
-  const header = element("div", "", "rsi-enhancements-header");
-  const titleWrap = element("div", "", "rsi-enhancements-heading");
+  const header = element("div", "", "rsi-enhancements-heading");
   const title = element("h2");
   const badges = element("div", "", "rsi-composer-group");
-  titleWrap.append(title, badges);
-  const refresh = button("", () => void loadCatalog());
-  refresh.dataset.action = "refresh-enhancements";
-  header.append(titleWrap, refresh);
+  header.append(title, badges);
 
-  const intro = element("p", "", "rsi-muted-note");
   const notice = element("p", "", "rsi-enhancements-notice");
   notice.setAttribute("role", "status");
   notice.hidden = true;
@@ -171,47 +105,29 @@ export function mountPluginEnhancements(
   unavailableNotice.setAttribute("role", "status");
   unavailableNotice.hidden = true;
 
-  const coreBanner = element("details", "", "rsi-enhancements-banner");
-  coreBanner.dataset.banner = "core-upgrade";
-  const coreBannerSummary = element("summary");
-  const coreBannerBody = element("p");
-  const coreBannerCode = element("code", FULL_UPGRADE_CMD);
-  coreBanner.append(coreBannerSummary, coreBannerBody, coreBannerCode);
-  coreBanner.hidden = true;
+  function guide(id: string, command: string) {
+    const details = element("details", "", "rsi-enhancements-banner");
+    details.dataset.banner = id;
+    const summary = element("summary");
+    const body = element("p");
+    details.append(summary, body, element("code", command));
+    return { details, summary, body };
+  }
+  const core = guide("core-upgrade", FULL_UPGRADE_CMD);
+  const copy = guide("copy-profile", COPY_PROFILE_CMD);
 
   const list = element("div", "", "rsi-enhancements-list");
-  root.append(header, intro, notice, ownerNotice, unavailableNotice, coreBanner, list);
+  root.append(header, notice, ownerNotice, unavailableNotice, core.details, copy.details, list);
   panel.replaceChildren(root);
 
   function isMutationBusy(): boolean {
     return activeReview?.phase === "confirming" || activeReview?.phase === "committing";
   }
 
-  function setStatus(kind: "info" | "error" | "unknown", message: (() => string) | null) {
-    statusKind = kind;
-    statusMessage = message;
-    renderStatus();
-  }
-
-  function setCardStatus(
-    itemId: string,
-    kind: "info" | "error" | "unknown",
-    message: (() => string) | null,
-  ) {
-    if (!message) localStatuses.delete(itemId);
-    else localStatuses.set(itemId, { kind, message });
-  }
-
   function renderStatus() {
-    if (!statusMessage) {
-      notice.hidden = true;
-      notice.textContent = "";
-      delete notice.dataset.state;
-      return;
-    }
-    notice.hidden = false;
-    notice.dataset.state = statusKind;
-    notice.textContent = statusMessage();
+    notice.hidden = !!catalog && !catalogError;
+    notice.dataset.state = catalogError ? "error" : "info";
+    notice.textContent = notice.hidden ? "" : t(catalogError ?? "plugin.state.loading");
   }
 
   function renderBanners() {
@@ -219,7 +135,7 @@ export function mountPluginEnhancements(
     if (!catalog) {
       ownerNotice.hidden = true;
       unavailableNotice.hidden = true;
-      coreBanner.hidden = true;
+      core.details.hidden = copy.details.hidden = true;
       return;
     }
     badges.append(
@@ -243,7 +159,7 @@ export function mountPluginEnhancements(
     ownerNotice.hidden = catalog.package_authority !== "owner_only";
     if (catalog.package_authority === "unavailable") {
       const reason = catalog.package_unavailable_reason
-        ? reasonText(catalog.package_unavailable_reason)
+        ? enhancementText(`enhancements.reason.${catalog.package_unavailable_reason}`, catalog.package_unavailable_reason)
         : t("enhancements.pkg.unavailable");
       unavailableNotice.textContent = t("enhancements.packageUnavailableNotice", { reason });
       unavailableNotice.hidden = false;
@@ -252,12 +168,8 @@ export function mountPluginEnhancements(
       unavailableNotice.textContent = "";
     }
 
-    const hasNotCompiled =
-      catalog.edition === "core" &&
-      catalog.items.some(item => item.availability.platform_supported && !item.availability.compiled);
-    coreBanner.hidden = !hasNotCompiled;
-    coreBannerSummary.textContent = t("enhancements.coreEditionBannerTitle");
-    coreBannerBody.textContent = t("enhancements.coreEditionBannerBody");
+    core.details.hidden = !catalog.items.some(item => item.configuration.next_action === "upgrade_to_full");
+    copy.details.hidden = !catalog.items.some(item => item.configuration.next_action === "copy_profile");
   }
 
   function renderAvailability(item: EnhancementItemWire): HTMLElement {
@@ -267,11 +179,10 @@ export function mountPluginEnhancements(
       cell.append(element("span", t("enhancements.avail.platformUnsupported"), "rsi-pill"));
     } else if (!availability.compiled) {
       cell.append(element("span", t("enhancements.avail.notCompiled"), "rsi-pill"));
+    } else if (availability.missing_runtime_config) {
+      cell.append(element("span", t("enhancements.avail.nodeMissing"), "rsi-pill"));
     } else {
       cell.append(element("span", t("enhancements.avail.compiled"), "rsi-pill is-ok"));
-    }
-    if (availability.missing_runtime_config) {
-      cell.append(element("span", t("enhancements.avail.nodeMissing"), "rsi-pill is-warn"));
     }
     return cell;
   }
@@ -288,7 +199,7 @@ export function mountPluginEnhancements(
     }
     const pkg = item.package;
     if (!pkg) {
-      cell.append(element("span", t("enhancements.pkg.notPackaged"), "rsi-muted-note"));
+      cell.append(element("span", t("enhancements.pkg.unavailable"), "rsi-muted-note"));
       return cell;
     }
     const selectedRow = element("div", "", "rsi-composer-group");
@@ -352,30 +263,37 @@ export function mountPluginEnhancements(
         t(`enhancements.config.${cfg.status}`),
         cfg.status === "ready" ? "rsi-pill is-ok" : "rsi-pill",
       ),
-      element("span", t(`enhancements.mode.${cfg.editable_leaf_mode}`), "rsi-surface-badge"),
     );
+    if (cfg.editable_leaf_mode === "multi_step" || cfg.editable_leaf_mode === "agent_preset" ||
+        cfg.editable_leaf_mode === "package_only") {
+      head.append(element("span", t(`enhancements.mode.${cfg.editable_leaf_mode}`), "rsi-surface-badge"));
+    }
     cell.append(head);
 
     if (cfg.blocking_reasons.length) {
       const reasons = element("ul", "", "rsi-enhancement-reasons");
       for (const code of cfg.blocking_reasons) {
-        const li = element("li", reasonText(code));
+        if (code === "runtime.missing_node_config" && item.availability.missing_runtime_config) continue;
+        const reason = code === "auth.missing_grant"
+          ? t(cfg.proposed_enabled ? "enhancements.grantEnable" : "enhancements.grantDisable")
+          : enhancementText(`enhancements.reason.${code}`, code);
+        const li = element("li", reason);
         li.dataset.blockingReason = code;
         reasons.append(li);
       }
-      cell.append(reasons);
+      if (reasons.children.length) cell.append(reasons);
     }
 
-    const filteredSteps = cfg.guidance_steps.filter(step => step !== "rebuild_full_edition");
-    if (filteredSteps.length) {
+    if (cfg.guidance_steps.length) {
       const listEl = element("ol", "", "rsi-enhancement-steps");
-      for (const step of filteredSteps) {
+      for (const step of cfg.guidance_steps) {
+        if (step === "rebuild_full_edition") continue;
         const li = element("li", stepText(step));
         li.dataset.guidanceStep = step;
         listEl.append(li);
       }
+      if (!listEl.children.length) return cell;
       if (cfg.status === "ready") {
-        // Preserve post-toggle prerequisites (e.g. preset/helper/shared Node) even on Ready rows (#22).
         const details = element("details", "", "rsi-enhancement-steps-details");
         details.append(element("summary", t("enhancements.additionalSteps")), listEl);
         cell.append(details);
@@ -390,7 +308,7 @@ export function mountPluginEnhancements(
     const cell = element("dd", "", "rsi-enhancement-runtime");
     const rt = item.runtime;
     const row = element("div", "", "rsi-composer-group");
-    if (rt.desired_enabled !== null) {
+    if (rt.desired_enabled !== null && rt.observed_state !== (rt.desired_enabled ? "active" : "disabled")) {
       row.append(
         element(
           "span",
@@ -420,158 +338,122 @@ export function mountPluginEnhancements(
     return cell;
   }
 
-  function focusSelectorInCard(itemId: string, selector: string) {
-    const card = cardNodes.get(itemId);
-    const el = card?.querySelector?.<HTMLElement>(selector);
-    el?.focus?.();
+  function focusAction(id: string, action: "preview" | "commit" | "reconcile") {
+    const focused = doc.activeElement;
+    if (focused?.isConnected && focused !== doc.body) return;
+    const card = cardNodes.get(id);
+    const button = card?.querySelector<HTMLElement>(`[data-action="${action}-enhancement-${id}"]`);
+    (button ?? card?.querySelector<HTMLElement>(".rsi-enhancement-local-status"))?.focus();
+  }
+
+  function clearReview() {
+    activeReview?.call.abort();
+    activeReview = null;
   }
 
   async function beginPreview(item: EnhancementItemWire) {
-    if (reconciliation || isMutationBusy()) return;
-    const { target, proposed_enabled } = item.configuration;
-    if (!target || proposed_enabled === null || !catalog) return;
+    if (reconcileId || isMutationBusy()) return;
+    const { target, proposed_enabled: enabled } = item.configuration;
+    if (!target || enabled === null || !catalog) return;
 
-    const expectedEpoch = catalog.host_epoch;
-    previewAbort?.abort();
+    const previous = activeReview?.itemId;
+    clearReview();
     const call = new AbortController();
-    previewAbort = call;
-    const reqId = ++previewReqId;
-
-    setCardStatus(item.id, "info", () => t("plugin.state.loading"));
+    const epoch = catalog.host_epoch;
+    activeReview = {
+      itemId: item.id, phase: "loading", call,
+      preview: { target, enabled, host_epoch: epoch },
+    };
+    localStatuses.delete(item.id);
+    if (previous && previous !== item.id) updateCardInPlace(previous);
     updateCardInPlace(item.id);
     try {
-      const preview = await previewProfileLeaf(
-        mux,
-        target,
-        proposed_enabled,
-        call.signal,
-        expectedEpoch,
-      );
-      if (lifetime.signal.aborted || call.signal.aborted || reqId !== previewReqId) return;
-      if (reconciliation || isMutationBusy()) return;
-      const previousItemId = activeReview?.itemId;
-      activeReview = {
-        opId: ++opSeq,
-        itemId: item.id,
-        target,
-        proposedEnabled: proposed_enabled,
-        hostEpoch: expectedEpoch,
-        preview,
-        phase: "reviewing",
-      };
-      setCardStatus(item.id, "info", null);
-      if (previousItemId && previousItemId !== item.id) {
-        updateCardInPlace(previousItemId);
-      }
+      const preview = await previewProfileLeaf(mux, target, enabled, call.signal, epoch);
+      if (call.signal.aborted) return;
+      activeReview = { itemId: item.id, call, preview, phase: "reviewing" };
       updateCardInPlace(item.id);
-      focusSelectorInCard(item.id, `[data-action="commit-enhancement-${item.id}"]`);
+      focusAction(item.id, "commit");
     } catch (error) {
-      if (lifetime.signal.aborted || call.signal.aborted || reqId !== previewReqId) return;
-      if (activeReview?.itemId === item.id) {
-        activeReview = null;
-      }
+      if (call.signal.aborted) return;
+      activeReview = null;
       const detail = error instanceof Error ? error.message : String(error);
-      setCardStatus(item.id, "error", () => detail);
-      setStatus("error", () => detail);
+      localStatuses.set(item.id, () => detail);
       updateCardInPlace(item.id);
+      focusAction(item.id, "preview");
     }
+  }
+
+  function unknownCommit(id: string) {
+    reconcileId = id;
+    localStatuses.set(id, () => t("enhancements.commitUnknown"));
+    refreshActions(id);
+    focusAction(id, "reconcile");
   }
 
   async function confirmCommit(item: EnhancementItemWire) {
     const op = activeReview;
-    if (!op || op.itemId !== item.id || op.phase !== "reviewing" || reconciliation) return;
+    if (!op || op.itemId !== item.id || op.phase !== "reviewing" || reconcileId) return;
     const { preview } = op;
 
-    if (preview.enabled && requiresOsRuntimeDisclosure(item.id, preview.plugin)) {
+    if (preview.enabled && requiresExternalRuntime(preview.target.leaf, preview.plugin)) {
       op.phase = "confirming";
-      refreshAllActionStates();
-      const confirmed = await new Promise<boolean>(resolve => {
-        showConfirmation(
-          doc,
-          {
-            action: "confirm-external-runtime",
-            title: t("plugins.runtimeTrustTitle"),
-            message: t("plugins.runtimeTrustMessage"),
-            items: [
-              t("plugins.runtimeTrustCreds"),
-              t("plugins.runtimeTrustFs"),
-              t("plugins.runtimeTrustExec"),
-            ],
-            confirm: t("plugins.runtimeTrustConfirm"),
-            danger: true,
-          },
-          resolve,
-        );
-      });
-      if (lifetime.signal.aborted || activeReview !== op) return;
+      refreshActions(item.id);
+      const confirmed = await confirmExternalRuntime(doc, op.call.signal);
+      if (activeReview !== op) return;
       if (!confirmed) {
         op.phase = "reviewing";
-        refreshAllActionStates();
-        focusSelectorInCard(item.id, `[data-action="commit-enhancement-${item.id}"]`);
+        refreshActions(item.id);
+        focusAction(item.id, "commit");
         return;
       }
     }
 
+    // Reads begun before a write cannot resolve a lost commit reply.
+    catalogAbort?.abort();
+    catalogAbort = undefined;
     op.phase = "committing";
-    setCardStatus(item.id, "info", () => t("pluginSettings.saving"));
-    refreshAllActionStates();
-    setStatus("info", () => t("pluginSettings.saving"));
+    localStatuses.set(item.id, () => t("pluginSettings.saving"));
+    refreshActions(item.id);
 
     try {
-      const outcome = await commitProfileLeaf(mux, preview, lifetime.signal);
-      if (lifetime.signal.aborted) return;
-      // Only settle state owned by this exact operation (#19).
-      if (activeReview === op) activeReview = null;
+      const outcome = await commitProfileLeaf(mux, preview, op.call.signal);
+      if (op.call.signal.aborted) return;
+      activeReview = null;
 
       if (outcome.state === "saved") {
-        reconciliation = null;
-        const msg = () =>
-          `${t("plugins.profileSaved")} ${profileApplication(outcome.application, outcome.directory_synced)}`;
-        setCardStatus(item.id, "info", msg);
-        setStatus("info", msg);
-        await loadCatalog(true);
-        focusSelectorInCard(item.id, `[data-action="preview-enhancement-${item.id}"]`);
+        localStatuses.set(item.id, () =>
+          `${t("plugins.profileSaved")} ${profileApplication(outcome.application, outcome.directory_synced)}`);
+        await loadCatalog(item.id);
+        focusAction(item.id, "preview");
         return;
       }
 
-      if (outcome.state === "unknown") {
-        // Lock retries behind an explicit successful Refresh (#20).
-        reconciliation = { itemId: op.itemId, reason: "unknown" };
-        setCardStatus(item.id, "unknown", () => t("enhancements.commitUnknown"));
-        setStatus("unknown", () => t("enhancements.commitUnknown"));
-        refreshAllActionStates();
-        focusSelectorInCard(item.id, `[data-action="reconcile-enhancement-${item.id}"]`);
+      if (outcome.state === "unknown" || outcome.state === "pending") {
+        unknownCommit(item.id);
         return;
       }
 
       if (outcome.state === "failed" && outcome.failure?.kind === "conflict") {
-        reconciliation = { itemId: op.itemId, reason: "conflict" };
-        setCardStatus(item.id, "error", () => t("enhancements.commitConflict"));
-        setStatus("error", () => t("enhancements.commitConflict"));
-        refreshAllActionStates();
-        await loadCatalog(true);
-        return;
+        reconcileId = item.id;
+        localStatuses.set(item.id, () => t("enhancements.commitConflict"));
+        refreshActions(item.id);
+      } else {
+        localStatuses.set(item.id, () => t("plugins.saveRejected"));
       }
-
-      setCardStatus(item.id, "error", () => t("plugins.saveRejected"));
-      setStatus("error", () => t("plugins.saveRejected"));
-      await loadCatalog(true);
+      await loadCatalog(item.id);
+      focusAction(item.id, "preview");
     } catch (error) {
-      if (lifetime.signal.aborted) return;
-      if (activeReview === op) activeReview = null;
+      if (op.call.signal.aborted) return;
+      activeReview = null;
 
       if (error instanceof MuxCallError && error.kind === "outcome_unknown") {
-        reconciliation = { itemId: op.itemId, reason: "unknown" };
-        setCardStatus(item.id, "unknown", () => t("enhancements.commitUnknown"));
-        setStatus("unknown", () => t("enhancements.commitUnknown"));
-        refreshAllActionStates();
-        focusSelectorInCard(item.id, `[data-action="reconcile-enhancement-${item.id}"]`);
+        unknownCommit(item.id);
         return;
       }
       const detail = error instanceof Error ? error.message : String(error);
-      setCardStatus(item.id, "error", () => detail);
-      setStatus("error", () => detail);
-      refreshAllActionStates();
+      localStatuses.set(item.id, () => detail);
+      refreshActions(item.id);
+      focusAction(item.id, "preview");
     }
   }
 
@@ -580,9 +462,9 @@ export function mountPluginEnhancements(
     const footer = element("footer", "", "rsi-enhancement-actions");
     const local = localStatuses.get(item.id);
     if (local) {
-      const localNote = element("p", local.message(), "rsi-enhancement-local-status");
+      const localNote = element("p", local(), "rsi-enhancement-local-status");
       localNote.setAttribute("role", "status");
-      localNote.dataset.state = local.kind;
+      localNote.tabIndex = -1;
       footer.append(localNote);
     }
 
@@ -592,7 +474,7 @@ export function mountPluginEnhancements(
       cfg.target &&
       cfg.proposed_enabled !== null
     ) {
-      if (reconciliation && reconciliation.itemId === item.id) {
+      if (reconcileId === item.id) {
         const reconcileBtn = button(
           t("enhancements.reconcileAction"),
           () => void loadCatalog(),
@@ -603,37 +485,18 @@ export function mountPluginEnhancements(
         return footer;
       }
 
-      if (activeReview && activeReview.itemId === item.id) {
+      if (activeReview?.itemId === item.id && activeReview.phase !== "loading") {
         const { preview, phase } = activeReview;
         const busy = phase !== "reviewing";
         const review = element("div", "", "rsi-enhancement-review");
         review.dataset.reviewItem = item.id;
         review.append(
-          element(
-            "p",
-            t("enhancements.reviewSummary", {
-              profile: preview.target.profile,
-              leaf: preview.target.leaf,
-              state: t(
-                preview.enabled
-                  ? "enhancements.runtime.desiredOn"
-                  : "enhancements.runtime.desiredOff",
-              ),
-            }),
-          ),
+          element("p", t(preview.enabled ? "enhancements.reviewEnable" : "enhancements.reviewDisable", {
+            profile: preview.target.profile,
+            leaf: preview.target.leaf,
+          })),
+          element("small", preview.plugin, "rsi-muted-note"),
         );
-        const details = element("details");
-        details.append(
-          element("summary", t("enhancements.reviewDetails")),
-          element(
-            "code",
-            t("enhancements.reviewDetailsNote", {
-              digest: preview.digest.slice(0, 16),
-              epoch: preview.host_epoch.slice(0, 12),
-            }),
-          ),
-        );
-        review.append(details);
 
         const buttons = element("div", "", "rsi-inline-row");
         const commitBtn = button(
@@ -642,15 +505,15 @@ export function mountPluginEnhancements(
           "rsi-btn rsi-btn-primary",
         );
         commitBtn.dataset.action = `commit-enhancement-${item.id}`;
-        commitBtn.disabled = busy || reconciliation !== null;
+        commitBtn.disabled = busy || reconcileId !== null;
         const cancelBtn = button(
           t("common.cancel"),
           () => {
             if (activeReview?.itemId === item.id && activeReview.phase === "reviewing") {
               activeReview = null;
-              setCardStatus(item.id, "info", null);
+              localStatuses.delete(item.id);
               updateCardInPlace(item.id);
-              focusSelectorInCard(item.id, `[data-action="preview-enhancement-${item.id}"]`);
+              focusAction(item.id, "preview");
             }
           },
           "rsi-btn-ghost",
@@ -663,13 +526,15 @@ export function mountPluginEnhancements(
         return footer;
       }
 
+      const loading = activeReview?.itemId === item.id && activeReview.phase === "loading";
       const previewBtn = button(
-        t(cfg.proposed_enabled ? "enhancements.previewEnable" : "enhancements.previewDisable"),
+        loading ? t("plugin.state.loading") : t(cfg.proposed_enabled ? "enhancements.previewEnable" : "enhancements.previewDisable"),
         () => void beginPreview(item),
         "rsi-btn rsi-btn-primary",
       );
       previewBtn.dataset.action = `preview-enhancement-${item.id}`;
-      previewBtn.disabled = isMutationBusy() || reconciliation !== null;
+      if (loading) previewBtn.setAttribute("aria-busy", "true");
+      previewBtn.disabled = loading || isMutationBusy() || reconcileId !== null;
       footer.append(previewBtn);
       return footer;
     }
@@ -678,17 +543,6 @@ export function mountPluginEnhancements(
       const openProfileBtn = button(t("enhancements.openProfileTab"), nav.openProfile);
       openProfileBtn.dataset.action = `open-profile-${item.id}`;
       footer.append(openProfileBtn);
-      if (cfg.next_action === "copy_profile") {
-        footer.append(
-          element("p", t("enhancements.copyProfileHint"), "rsi-muted-note"),
-          element("code", COPY_PROFILE_CMD),
-        );
-      }
-      return footer;
-    }
-
-    if (cfg.next_action === "request_grant") {
-      footer.append(element("p", t("enhancements.requestGrantHint"), "rsi-muted-note"));
       return footer;
     }
 
@@ -696,9 +550,6 @@ export function mountPluginEnhancements(
       const openMarketBtn = button(t("enhancements.openMarketTab"), nav.openDiscover);
       openMarketBtn.dataset.action = `open-market-${item.id}`;
       footer.append(openMarketBtn);
-      if (!item.package?.selected_digest) {
-        footer.append(element("code", "rsi plugin install --local <dir>"));
-      }
       return footer;
     }
 
@@ -716,8 +567,8 @@ export function mountPluginEnhancements(
 
     const cardHead = element("div", "", "rsi-card-header");
     const nameBlock = element("div", "", "rsi-enhancement-title");
-    nameBlock.append(element("h3", itemTitle(item.id)));
-    const summary = itemSummary(item.id);
+    nameBlock.append(element("h3", enhancementText(`enhancements.item.${item.id}.title`, item.id)));
+    const summary = enhancementText(`enhancements.item.${item.id}.summary`, "");
     if (summary) nameBlock.append(element("p", summary, "rsi-muted-note"));
     cardHead.append(
       nameBlock,
@@ -726,7 +577,7 @@ export function mountPluginEnhancements(
 
     const dims = element("dl", "", "rsi-enhancement-dims");
     dims.append(element("dt", t("enhancements.dim.availability")), renderAvailability(item));
-    if (item.category === "package" || item.package !== null) {
+    if (item.category === "package" && item.availability.compiled && item.availability.platform_supported) {
       dims.append(element("dt", t("enhancements.dim.package")), renderPackage(item));
     }
     dims.append(
@@ -747,23 +598,21 @@ export function mountPluginEnhancements(
     const item = catalog.items.find(candidate => candidate.id === itemId);
     const card = cardNodes.get(itemId);
     if (!item || !card) return;
-    const existingFooter = card.querySelector?.<HTMLElement>("footer.rsi-enhancement-actions");
+    const existingFooter = card.querySelector("footer.rsi-enhancement-actions");
     const nextFooter = renderActions(item);
-    if (existingFooter && nextFooter) {
-      existingFooter.replaceWith?.(nextFooter);
-      if (!existingFooter.replaceWith) {
-        // Fallback for minimal fake DOM in unit tests.
-        populateCard(card, item);
-      }
-    } else {
-      populateCard(card, item);
-    }
+    if (existingFooter && nextFooter) existingFooter.replaceWith(nextFooter);
+    else if (nextFooter) card.append(nextFooter);
+    else existingFooter?.remove();
   }
 
-  function refreshAllActionStates() {
-    if (!catalog) return;
-    for (const item of catalog.items) {
-      updateCardInPlace(item.id);
+  function refreshActions(changed: string) {
+    const busy = isMutationBusy();
+    nav.syncHeaderRefresh();
+    updateCardInPlace(changed);
+    for (const [id, card] of cardNodes) {
+      if (id === changed) continue;
+      const preview = card.querySelector<HTMLButtonElement>(`[data-action="preview-enhancement-${id}"]`);
+      if (preview) preview.disabled = busy || reconcileId !== null;
     }
   }
 
@@ -787,90 +636,76 @@ export function mountPluginEnhancements(
       return;
     }
 
-    // The Plugins rail owns live Settings switches and their state.
-    const enhancements = catalog.items.filter(item => item.configuration.editable_leaf_mode !== "live_setting");
-    const nextIds = new Set(enhancements.map(item => item.id));
-    for (const [id, node] of [...cardNodes.entries()]) {
-      if (!nextIds.has(id)) {
-        node.remove();
-        cardNodes.delete(id);
-      }
-    }
-
-    const ordered: HTMLElement[] = [];
-    for (const item of enhancements) {
-      let card = cardNodes.get(item.id);
-      if (!card) {
-        card = element("article", "", "rsi-enhancement-card");
-        cardNodes.set(item.id, card);
-      }
+    const focused = doc.activeElement as HTMLElement | null;
+    const previous = cardNodes;
+    cardNodes = new Map();
+    for (const item of catalog.items) {
+      // The Plugins rail owns live Settings switches and their state.
+      if (item.configuration.editable_leaf_mode === "live_setting") continue;
+      const card = previous.get(item.id) ?? element("article", "", "rsi-enhancement-card");
       populateCard(card, item);
-      ordered.push(card);
+      cardNodes.set(item.id, card);
     }
-    list.replaceChildren(...ordered);
+    list.replaceChildren(...cardNodes.values());
     if (revealId) reveal(revealId);
+    else if (focused?.dataset.action && !focused.isConnected) {
+      list.querySelector<HTMLElement>(`[data-action="${focused.dataset.action}"]`)?.focus({preventScroll:true});
+    }
   }
 
   function reconcileActiveReview(next: EnhancementCatalogWire) {
-    if (!activeReview || activeReview.phase !== "reviewing") return;
-    const match = next.items.find(item => item.id === activeReview!.itemId);
-    const stillValid =
-      next.host_epoch === activeReview.hostEpoch &&
-      match &&
-      match.configuration.status === "ready" &&
-      match.configuration.editable_leaf_mode === "single_leaf" &&
-      sameTarget(match.configuration.target, activeReview.target) &&
-      match.configuration.proposed_enabled === activeReview.proposedEnabled;
-    if (!stillValid) {
-      activeReview = null;
+    if (!activeReview) return;
+    const { itemId, preview } = activeReview;
+    const cfg = next.items.find(item => item.id === itemId)?.configuration;
+    if (next.host_epoch !== preview.host_epoch ||
+        cfg?.status !== "ready" || cfg.editable_leaf_mode !== "single_leaf" ||
+        !sameProfileTarget(cfg.target, preview.target) ||
+        cfg.proposed_enabled !== preview.enabled) {
+      clearReview();
     }
   }
 
-  async function loadCatalog(preserveNotice = false) {
-    catalogAbort?.abort();
+  async function loadCatalog(changed?: string) {
+    if (catalogAbort) return;
     const call = new AbortController();
     catalogAbort = call;
-    const reqId = ++catalogReqId;
-
-    refresh.disabled = true;
-    if (!preserveNotice) {
-      setStatus("info", () => t("plugin.state.loading"));
-    }
+    nav.syncHeaderRefresh();
     try {
       const next = await readEnhancementsCatalog(mux, call.signal);
-      if (lifetime.signal.aborted || call.signal.aborted || reqId !== catalogReqId) return;
+      if (call.signal.aborted) return;
       reconcileActiveReview(next);
       catalog = next;
-      // A fresh, successful catalog read resolves pending reconciliation uncertainty (#20).
-      reconciliation = null;
-      if (!preserveNotice) {
-        localStatuses.clear();
-        setStatus("info", null);
-      }
+      reconcileId = null;
+      catalogError = undefined;
+      if (!changed) localStatuses.clear();
       renderList();
     } catch (error) {
-      if (lifetime.signal.aborted || call.signal.aborted || reqId !== catalogReqId) return;
-      // Preserve `reconciliation` across a failed refresh (#20).
+      if (call.signal.aborted) return;
       const rejection = error instanceof MuxCallError ? error : undefined;
       if (rejection?.kind === "unauthorized") {
-        activeReview = null;
+        clearReview();
         catalog = null;
+        catalogError = "enhancements.unauthorized";
         renderList();
-        setStatus("error", () => t("enhancements.unauthorized"));
       } else {
-        setStatus("error", () => t("enhancements.readFailed"));
+        catalogError = "enhancements.readFailed";
+        if (changed) refreshActions(changed);
       }
     } finally {
-      if (!lifetime.signal.aborted && reqId === catalogReqId) {
-        refresh.disabled = false;
+      if (!call.signal.aborted) {
+        catalogAbort = undefined;
+        renderStatus();
+        nav.syncHeaderRefresh();
       }
     }
   }
 
   function labels() {
     title.textContent = t("enhancements.title");
-    intro.textContent = t("enhancements.intro");
-    refresh.textContent = t("tasks.refresh");
+    core.summary.textContent = t("enhancements.coreEditionBannerTitle");
+    core.body.textContent = t("enhancements.coreEditionBannerBody");
+    copy.summary.textContent = t("enhancements.copyProfileTitle");
+    copy.body.textContent = t("enhancements.copyProfileHint");
     ownerNotice.textContent = t("enhancements.ownerFenceNotice");
     renderStatus();
     renderList();
@@ -882,13 +717,13 @@ export function mountPluginEnhancements(
 
   return {
     reveal,
+    get busy() { return !!catalogAbort || isMutationBusy(); },
     refresh: () => {
-      if (!isMutationBusy()) void loadCatalog(reconciliation !== null);
+      if (!isMutationBusy()) void loadCatalog();
     },
     dispose() {
-      lifetime.abort();
       catalogAbort?.abort();
-      previewAbort?.abort();
+      clearReview();
       stopLocale();
       panel.replaceChildren();
     },

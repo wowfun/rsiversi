@@ -219,8 +219,11 @@ export async function commitProfileLeaf(mux: MuxClient, submitted: LeafPreview, 
   return validateLeafCommitReply(raw, submitted);
 }
 
-export async function setProfileLeaf(mux: MuxClient, target: ProfileTarget, enabled: boolean, signal: AbortSignal) {
-  const preview = await previewProfileLeaf(mux, target, enabled, signal);
+export type ProfileEdit = Pick<LeafPreview, "enabled" | "plugin">;
+
+export async function setProfileLeaf(mux: MuxClient, target: ProfileTarget, edit: ProfileEdit, signal: AbortSignal) {
+  const preview = await previewProfileLeaf(mux, target, edit.enabled, signal);
+  if (preview.plugin !== edit.plugin) throw new MuxCallError("api", t("enhancements.previewInvalid"));
   return commitProfileLeaf(mux, preview, signal);
 }
 
@@ -235,7 +238,7 @@ const LEAF_FAILURE_KINDS = new Set([
   "invalid",
 ]);
 
-function sameProfileTarget(candidate: unknown, expected: ProfileTarget): boolean {
+export function sameProfileTarget(candidate: unknown, expected: ProfileTarget): boolean {
   if (!candidate || typeof candidate !== "object") return false;
   const value = candidate as Partial<ProfileTarget>;
   return (
@@ -296,13 +299,11 @@ function validateLeafCommitReply(raw: unknown, submitted: LeafPreview): LeafOutc
   if (!raw || typeof raw !== "object") return { state: "unknown" };
   const reply = raw as { preview?: unknown; outcome?: unknown };
   const echoed = reply.preview as Partial<LeafPreview> | undefined;
-  const previewMatches =
-    Boolean(echoed && typeof echoed === "object") &&
-    sameProfileTarget(echoed?.target, submitted.target) &&
-    echoed?.enabled === submitted.enabled &&
-    echoed?.host_epoch === submitted.host_epoch &&
-    echoed?.digest === submitted.digest;
-  if (!previewMatches) {
+  if (!sameProfileTarget(echoed?.target, submitted.target) ||
+      echoed?.plugin !== submitted.plugin ||
+      echoed.enabled !== submitted.enabled ||
+      echoed.host_epoch !== submitted.host_epoch ||
+      echoed.digest !== submitted.digest) {
     return { state: "unknown" };
   }
   const outcome = reply.outcome as Partial<LeafOutcome> | undefined;

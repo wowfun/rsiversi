@@ -3160,6 +3160,9 @@ const mockMux = {
           : resolve({target:req.target, body:accepted});
       });
     }
+    if (path.endsWith("/enhancements/catalog/1/read") && window.__E2E__.holdEnhancements) {
+      await new Promise(resolve => { window.__E2E__.releaseEnhancements = resolve; });
+    }
     if (path.endsWith("/enhancements/catalog/1/read")) return {
       host_epoch: "fixture", edition: "full", compiled_capabilities: [], selected_profile: null,
       profile_writable: false, package_authority: "owner", package_unavailable_reason: null, restart_required: false,
@@ -24361,8 +24364,28 @@ async function checkPlugins(page, locale, compact) {
     await program.waitFor();
     assert.match(await program.innerText(), /PATH/);
     assert.equal(await program.locator("[data-guidance-step]").count(), 0);
-    assert.equal((await program.innerText()).match(/rsi profile host copy/g)?.length, 1);
+    assert.doesNotMatch(await program.innerText(), /rsi profile host copy|Desired:|目标：/);
+    const guide = main.locator('[data-banner="copy-profile"] summary');
+    if (compact) assert((await guide.boundingBox()).height >= 44);
+    await guide.click();
+    assert.equal((await main.innerText()).match(/rsi profile host copy/g)?.length, 1);
     assert.doesNotMatch(await main.locator('[data-enhancement-id="node-runtime"]').innerText(), /PATH/);
+    assert.equal(await main.locator('[data-action="refresh-enhancements"]').count(), 0);
+    const enhancementReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c=>c.path.includes('/enhancements/catalog/')).length);
+    const beforeRefresh = await enhancementReads();
+    await page.evaluate(() => { window.__E2E__.holdEnhancements = true; });
+    await headerRefresh.press("Enter");
+    await page.waitForFunction(() => window.__E2E__.releaseEnhancements !== undefined);
+    assert(await headerRefresh.isDisabled());
+    assert.equal(await headerRefresh.getAttribute("aria-busy"), "true");
+    await headerRefresh.evaluate(el => el.click());
+    await page.evaluate(() => {
+      window.__E2E__.holdEnhancements = false;
+      window.__E2E__.releaseEnhancements();
+    });
+    await main.locator('[data-action="refresh-plugins"]:focus:not([aria-busy])').waitFor();
+    assert.equal(await enhancementReads(), beforeRefresh + 1);
+    assert(await guide.evaluate(el => el.parentElement.open));
     await main.locator('[data-action="open-profile-node-runtime"]').click();
     await main.locator("#rsi-plugins-profile h2:focus").waitFor();
     if (!compact) {
