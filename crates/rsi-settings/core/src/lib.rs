@@ -632,7 +632,8 @@ impl Scope {
                     .upgrade()
                     .ok_or_else(|| SettingsError::StaleRegistration(self.namespace.clone()))?;
                 let mut inner = state.lock();
-                let entry = active_entry_mut(&mut inner, &self.namespace, self.registration)?;
+                require_reconciled(&inner, &self.namespace)?;
+                let entry = registered_entry_mut(&mut inner, &self.namespace, self.registration)?;
                 if after != Some(entry.revision) {
                     return Ok(entry.snapshot());
                 }
@@ -655,11 +656,11 @@ impl SettingsScope for Scope {
             .upgrade()
             .ok_or_else(|| SettingsError::StaleRegistration(self.namespace.clone()))?;
         let mut inner = state.lock();
-        let entry = active_entry_mut(&mut inner, &self.namespace, self.registration)?;
-        let flag = entry
-            .flags
-            .entry(field)
-            .or_insert_with(|| tokio::sync::watch::channel(entry.resolved[field] == true).0);
+        let resolved = !inner.pending.contains_key(&self.namespace);
+        let entry = registered_entry_mut(&mut inner, &self.namespace, self.registration)?;
+        let flag = entry.flags.entry(field).or_insert_with(|| {
+            tokio::sync::watch::channel(resolved && entry.resolved[field] == true).0
+        });
         Ok(flag.subscribe())
     }
 
@@ -743,8 +744,8 @@ impl Scope {
         let resolved = resolve(&spec, replacement.as_ref())?;
         {
             let mut inner = state.lock();
-            let entry = active_entry_mut(&mut inner, &self.namespace, self.registration)?;
-            entry.writing = true;
+            // The write lock preserves the reconciliation check, but the lease can retire.
+            registered_entry_mut(&mut inner, &self.namespace, self.registration)?.writing = true;
         }
         let mut publication = PublicationGuard {
             state,
@@ -800,12 +801,11 @@ fn active_entry<'a>(
         .ok_or_else(|| SettingsError::StaleRegistration(namespace.to_owned()))
 }
 
-fn active_entry_mut<'a>(
+fn registered_entry_mut<'a>(
     inner: &'a mut ServiceInner,
     namespace: &str,
     registration: u64,
 ) -> Result<&'a mut NamespaceState> {
-    require_reconciled(inner, namespace)?;
     observe!(Verification);
     inner
         .namespaces

@@ -384,7 +384,7 @@ impl LocalContract for SettingsAccessContract {
 pub trait SettingsScope: fmt::Debug + Send + Sync + 'static {
     /// Returns the current resolved value.
     fn get(&self) -> Result<SettingsSnapshot>;
-    /// Observes transitions of one declared top-level flag. Missing flags are disabled.
+    /// Observes one top-level flag. Missing flags and unreconciled values are disabled.
     /// Release all borrowed values before calling the registry or waiting.
     fn watch_flag(&self, field: &'static str) -> Result<tokio::sync::watch::Receiver<bool>>;
     /// Returns a snapshot, waiting while its revision matches the supplied one.

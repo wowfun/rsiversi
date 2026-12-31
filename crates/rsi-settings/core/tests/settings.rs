@@ -507,7 +507,7 @@ fn executor_shutdown_after_provider_commit_requires_reconciliation() {
     let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
     let registration = settings
         .register(SettingsSpec {
-            defaults: json!({"model":"default","enabled":true}),
+            defaults: json!({"model":"default","enabled":true,"other":true}),
             ..spec()
         })
         .unwrap();
@@ -519,6 +519,9 @@ fn executor_shutdown_after_provider_commit_requires_reconciliation() {
         provider.committed.notified().await;
     });
     assert!(active.has_changed().unwrap() && !*active.borrow_and_update());
+    let late = registration.scope.watch_flag("enabled").unwrap();
+    let new_flag = registration.scope.watch_flag("other").unwrap();
+    assert!(!*late.borrow() && !*new_flag.borrow());
     assert!(matches!(
         registration.scope.get(),
         Err(SettingsError::RecoveryRequired(_))
@@ -533,6 +536,8 @@ fn executor_shutdown_after_provider_commit_requires_reconciliation() {
         assert_eq!(recovered.value["model"], "committed");
         assert_eq!(registration.scope.get().unwrap(), recovered);
         assert!(active.has_changed().unwrap() && *active.borrow_and_update());
+        assert!(late.has_changed().unwrap() && *late.borrow());
+        assert!(new_flag.has_changed().unwrap() && *new_flag.borrow());
         provider.release.notify_one();
         registration
             .scope
@@ -541,6 +546,7 @@ fn executor_shutdown_after_provider_commit_requires_reconciliation() {
             .unwrap();
         assert!(active.has_changed().unwrap() && !*active.borrow_and_update());
         drop(registration);
+        assert!(late.has_changed().is_err() && new_flag.has_changed().is_err());
         assert!(runtime.shutdown().await.is_clean());
     });
 }
