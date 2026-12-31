@@ -74,6 +74,18 @@ pub struct JsonRequestBody {
 }
 
 impl JsonRequestBody {
+    /// Encodes a borrowed JSON request directly into a bounded HTTP body.
+    pub fn encode(
+        value: &impl serde::Serialize,
+        maximum_body_bytes: usize,
+    ) -> Result<Self, TransportError> {
+        let body = serde_json::to_vec(value).map_err(|error| {
+            TransportError::new("http.invalid_body_template", error.to_string())
+        })?;
+        ensure_projected_body_size(body.len(), maximum_body_bytes)?;
+        Ok(Self::buffered(body))
+    }
+
     /// Wraps already encoded JSON bytes as one buffered request body.
     pub fn buffered(bytes: impl Into<Bytes>) -> Self {
         Self {
@@ -160,11 +172,7 @@ pub fn json_base64_body(
         ));
     }
     if replacements.is_empty() {
-        let body = serde_json::to_vec(template).map_err(|error| {
-            TransportError::new("http.invalid_body_template", error.to_string())
-        })?;
-        ensure_projected_body_size(body.len(), maximum_body_bytes)?;
-        return Ok(JsonRequestBody::buffered(body));
+        return JsonRequestBody::encode(template, maximum_body_bytes);
     }
 
     // Each address identifies a distinct node of this borrowed, immutable tree.

@@ -3,7 +3,9 @@
 #![deny(unsafe_code)]
 #![allow(clippy::missing_errors_doc)] // AiError carries the public failure taxonomy.
 
+mod request;
 mod usage;
+use request::build_request_body;
 pub use usage::UsageAccounting;
 
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -13,9 +15,8 @@ use futures_util::StreamExt as _;
 use http::{HeaderName, HeaderValue, Method};
 use rsi_ai_protocol::{
     AiError, ContentDelta, ContentStart, DispatchStatus, ErrorKind, ErrorPhase, FinishReason,
-    HostedTool, ImageToolResultCapability, ImageToolResultMode, LanguageEvent, LanguageModelLimits,
-    LanguageProfile, LanguageRequest, Message, MessageContent, MessageRole, ResponseFormat,
-    ToolCallKind, ToolChoice, ToolDialect,
+    ImageToolResultCapability, ImageToolResultMode, LanguageEvent, LanguageModelLimits,
+    LanguageProfile, LanguageRequest, MessageContent, MessageRole, ToolCallKind, ToolDialect,
 };
 use rsi_ai_provider::{
     AdapterFuture, LanguageAdapter, LanguageAdapterStream, LanguageRegistrarContract,
@@ -23,9 +24,8 @@ use rsi_ai_provider::{
 };
 use rsi_ai_provider::{EffortValues, ModelCatalog};
 use rsi_ai_transport::{
-    ChatCompletionsChunk, HttpRequest, HttpTransport, JsonBase64Replacement, JsonRequestBody,
-    MAX_PROVIDER_REQUEST_BODY_BYTES, SseTermination, decode_sse_with_idle, invalid_request_error,
-    json_base64_body, language_response, provider_error as ai_error, transport_connect_error,
+    ChatCompletionsChunk, HttpRequest, HttpTransport, SseTermination, decode_sse_with_idle,
+    invalid_request_error, language_response, provider_error as ai_error, transport_connect_error,
     transport_stream_error,
 };
 use serde::Deserialize;
@@ -37,7 +37,7 @@ pub async fn discover_models(
 ) -> Result<Vec<rsi_ai_protocol::DiscoveredModel>, AiError> {
     rsi_ai_openai::discovery::list(transport, endpoint, "/v1/models", secret).await
 }
-use serde_json::{Map, Value, json};
+
 use sha2::{Digest as _, Sha256};
 
 /// Endpoint-owned wire representation of semantic Developer messages.
@@ -265,23 +265,13 @@ impl LanguageAdapter for ChatCompletionsAdapter {
         self.config
             .catalog
             .validate(model, request, self.config.allow_image_input)?;
-        if request
-            .hosted_tools()
-            .iter()
-            .any(|tool| matches!(tool, HostedTool::WebSearch { .. }))
-        {
-            return Err(ai_error(
-                ErrorKind::Unsupported,
-                ErrorPhase::Prepare,
-                DispatchStatus::NotStarted,
+        if !request.hosted_tools().is_empty() {
+            return Err(unsupported(
                 "Chat Completions does not support provider-hosted tools",
             ));
         }
         if request.tools().iter().any(|tool| tool.freeform().is_some()) {
-            return Err(ai_error(
-                ErrorKind::Unsupported,
-                ErrorPhase::Prepare,
-                DispatchStatus::NotStarted,
+            return Err(unsupported(
                 "Chat Completions cannot preserve freeform custom-tool semantics",
             ));
         }
@@ -301,8 +291,7 @@ impl LanguageAdapter for ChatCompletionsAdapter {
             Ok(Prepared::new(snapshot, move |abort| {
                 Box::pin(async move {
                     let body =
-                        build_request_body(&context, &model, &request, abort.clone(), &config)
-                            .await?;
+                        build_request_body(&context, &model, &request, &abort, &config).await?;
                     let credential = context.credential().ok_or_else(|| {
                         ai_error(
                             ErrorKind::Authentication,
@@ -504,6 +493,15 @@ impl rsi_meta::PluginFactory for OpenAiCompatibleFactory {
     }
 }
 
+fn unsupported(message: &'static str) -> AiError {
+    ai_error(
+        ErrorKind::Unsupported,
+        ErrorPhase::Prepare,
+        DispatchStatus::NotStarted,
+        message,
+    )
+}
+
 fn invalid_profile(message: impl AsRef<str>) -> AiError {
     ai_error(
         ErrorKind::InvalidRequest,
@@ -527,10 +525,7 @@ fn validate_chat_history(request: &LanguageRequest) -> Result<(), AiError> {
                 continue;
             };
             if call.kind == ToolCallKind::Freeform {
-                return Err(ai_error(
-                    ErrorKind::Unsupported,
-                    ErrorPhase::Prepare,
-                    DispatchStatus::NotStarted,
+                return Err(unsupported(
                     "Chat Completions cannot preserve freeform custom-tool history",
                 ));
             }
@@ -545,333 +540,6 @@ fn validate_chat_history(request: &LanguageRequest) -> Result<(), AiError> {
         ));
     }
     Ok(())
-}
-
-async fn build_request_body(
-    context: &PrepareContext,
-    model: &str,
-    request: &LanguageRequest,
-    abort: rsi_ai_provider::AbortSignal,
-    config: &ChatCompletionsConfig,
-) -> Result<JsonRequestBody, AiError> {
-    let (messages, media) =
-        serialize_messages(context, request, abort, config.developer_role).await?;
-    let tools = request
-        .tools()
-        .iter()
-        .map(|tool| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": tool.name(),
-                    "description": tool.description(),
-                    "parameters": tool.input_schema(),
-                }
-            })
-        })
-        .collect::<Vec<_>>();
-    let mut body = Map::new();
-    body.insert("model".to_owned(), Value::String(model.to_owned()));
-    body.insert("messages".to_owned(), Value::Array(messages));
-    body.insert("stream".to_owned(), Value::Bool(true));
-    body.insert("stream_options".to_owned(), json!({"include_usage": true}));
-    let settings = request.settings();
-    if let Some(value) = context.language_output_tokens(request) {
-        body.insert("max_tokens".to_owned(), Value::from(value));
-    }
-    if let Some(value) = settings.temperature() {
-        body.insert("temperature".to_owned(), json!(value));
-    }
-    if let Some(value) = settings.top_p() {
-        body.insert("top_p".to_owned(), json!(value));
-    }
-    if let Some(value) = settings.seed() {
-        body.insert("seed".to_owned(), Value::from(value));
-    }
-    if !settings.stop().is_empty() {
-        body.insert("stop".to_owned(), json!(settings.stop()));
-    }
-    if let Some(level) = config.catalog.selected(model, request) {
-        if let Some(disabled) = &config.disabled_reasoning_alias {
-            body.insert(
-                "thinking".into(),
-                json!({"type": if level == disabled { "disabled" } else { "enabled" }}),
-            );
-        }
-        if config.disabled_reasoning_alias.as_ref() != Some(level)
-            && let Some(value) = config.catalog.api_value(model, level)
-        {
-            body.insert("reasoning_effort".to_owned(), json!(value));
-        }
-    }
-    if !tools.is_empty() {
-        body.insert("tools".to_owned(), Value::Array(tools));
-        body.insert(
-            "tool_choice".to_owned(),
-            serialize_tool_choice(request.tool_choice()),
-        );
-    }
-    match request.response_format() {
-        ResponseFormat::Text => {}
-        ResponseFormat::JsonSchema {
-            name,
-            description,
-            schema,
-            strict,
-        } => {
-            body.insert(
-                "response_format".to_owned(),
-                json!({
-                    "type": "json_schema",
-                    "json_schema": {
-                        "name": name,
-                        "description": description,
-                        "schema": schema,
-                        "strict": strict,
-                    }
-                }),
-            );
-        }
-    }
-    json_base64_body(&Value::Object(body), media, MAX_PROVIDER_REQUEST_BODY_BYTES)
-        .map_err(invalid_request_error)
-}
-
-async fn serialize_messages(
-    context: &PrepareContext,
-    request: &LanguageRequest,
-    abort: rsi_ai_provider::AbortSignal,
-    developer_role: DeveloperMessageRole,
-) -> Result<(Vec<Value>, Vec<JsonBase64Replacement>), AiError> {
-    let mut messages = Vec::with_capacity(request.messages().len());
-    let mut media = Vec::new();
-    let mut request_index = 0;
-    while request_index < request.messages().len() {
-        let message = &request.messages()[request_index];
-        if message.role() == MessageRole::Tool {
-            let group_end = request.messages()[request_index..]
-                .iter()
-                .position(|candidate| candidate.role() != MessageRole::Tool)
-                .map_or(request.messages().len(), |offset| request_index + offset);
-            let group_len = group_end - request_index;
-            let first_image = messages.len() + group_len;
-            let mut image_messages = Vec::new();
-            for tool_message in &request.messages()[request_index..group_end] {
-                let image_index = first_image + image_messages.len();
-                let (tool, images) = serialize_tool_result(
-                    context,
-                    tool_message,
-                    abort.clone(),
-                    image_index,
-                    &mut media,
-                )
-                .await?;
-                messages.push(tool);
-                if let Some(images) = images {
-                    image_messages.push(images);
-                }
-            }
-            messages.extend(image_messages);
-            request_index = group_end;
-            continue;
-        }
-        let message_index = messages.len();
-        messages.push(
-            serialize_message(
-                context,
-                message,
-                abort.clone(),
-                developer_role,
-                message_index,
-                &mut media,
-            )
-            .await?,
-        );
-        request_index += 1;
-    }
-    Ok((messages, media))
-}
-
-fn serialize_tool_choice(choice: &ToolChoice) -> Value {
-    match choice {
-        ToolChoice::Auto => Value::String("auto".to_owned()),
-        ToolChoice::None => Value::String("none".to_owned()),
-        ToolChoice::Required => Value::String("required".to_owned()),
-        ToolChoice::Specific(name) => {
-            json!({"type":"function", "function":{"name":name}})
-        }
-    }
-}
-
-fn content_message(role: &str, content: Value) -> Value {
-    let mut row = Map::new();
-    row.insert("role".into(), Value::String(role.into()));
-    row.insert("content".into(), content);
-    Value::Object(row)
-}
-
-async fn serialize_message(
-    context: &PrepareContext,
-    message: &Message,
-    abort: rsi_ai_provider::AbortSignal,
-    developer_role: DeveloperMessageRole,
-    message_index: usize,
-    media_replacements: &mut Vec<JsonBase64Replacement>,
-) -> Result<Value, AiError> {
-    match message.role() {
-        MessageRole::System | MessageRole::Developer | MessageRole::User => {
-            let role = match message.role() {
-                MessageRole::System => "system",
-                MessageRole::Developer => match developer_role {
-                    DeveloperMessageRole::Developer => "developer",
-                    DeveloperMessageRole::System => "system",
-                },
-                MessageRole::User => "user",
-                MessageRole::Assistant | MessageRole::Tool => unreachable!(),
-            };
-            let mut wire_blocks = Vec::with_capacity(message.content().len());
-            for block in message.content() {
-                match block {
-                    MessageContent::Text { text } => {
-                        wire_blocks.push(json!({"type":"text", "text":text}));
-                    }
-                    MessageContent::File {
-                        file,
-                        local_execution,
-                    } => {
-                        wire_blocks.push(json!({"type":"text", "text":context.file_handle(file, *local_execution)}));
-                    }
-                    MessageContent::Image(media) if role == "user" => {
-                        let bytes = context.resolve_media(media, abort.clone()).await?;
-                        media_replacements.push(JsonBase64Replacement::new(
-                            format!(
-                                "/messages/{message_index}/content/{}/image_url/url",
-                                wire_blocks.len()
-                            ),
-                            format!("data:{};base64,", media.mime_type()),
-                            bytes,
-                        ));
-                        wire_blocks.push(json!({
-                            "type":"image_url",
-                            "image_url": {
-                                "url": null
-                            }
-                        }));
-                    }
-                    MessageContent::Image(_) | MessageContent::Audio(_) => {
-                        return Err(ai_error(
-                            ErrorKind::Unsupported,
-                            ErrorPhase::Prepare,
-                            DispatchStatus::NotStarted,
-                            "this Chat Completions deployment does not support the requested media input",
-                        ));
-                    }
-                    MessageContent::Reasoning { .. }
-                    | MessageContent::ToolCall(_)
-                    | MessageContent::ToolResult { .. } => unreachable!("role validation"),
-                }
-            }
-            Ok(content_message(role, Value::Array(wire_blocks)))
-        }
-        MessageRole::Assistant => {
-            let mut text = String::new();
-            let mut reasoning = String::new();
-            let mut calls = Vec::new();
-            for block in message.content() {
-                match block {
-                    MessageContent::Text { text: value } => text.push_str(value),
-                    MessageContent::Reasoning { text: value, .. } => reasoning.push_str(value),
-                    MessageContent::ToolCall(call) => calls.push(json!({
-                        "id": call.id,
-                        "type": "function",
-                        "function": {"name": call.name, "arguments": call.arguments},
-                    })),
-                    MessageContent::Image(_) | MessageContent::Audio(_) => {
-                        return Err(ai_error(
-                            ErrorKind::Unsupported,
-                            ErrorPhase::Prepare,
-                            DispatchStatus::NotStarted,
-                            "Chat Completions assistant history cannot contain media",
-                        ));
-                    }
-                    MessageContent::ToolResult { .. } | MessageContent::File { .. } => {
-                        unreachable!("role validation")
-                    }
-                }
-            }
-            let reply = if text.is_empty() {
-                Value::Null
-            } else {
-                Value::String(text)
-            };
-            let mut row = content_message("assistant", reply);
-            if !calls.is_empty() {
-                row["tool_calls"] = Value::Array(calls);
-                if !reasoning.is_empty() {
-                    row["reasoning_content"] = Value::String(reasoning);
-                }
-            }
-            Ok(row)
-        }
-        MessageRole::Tool => unreachable!("serialized in adjacent groups"),
-    }
-}
-
-async fn serialize_tool_result(
-    context: &PrepareContext,
-    message: &Message,
-    abort: rsi_ai_provider::AbortSignal,
-    image_message_index: usize,
-    media_replacements: &mut Vec<JsonBase64Replacement>,
-) -> Result<(Value, Option<Value>), AiError> {
-    let MessageContent::ToolResult {
-        call_id, content, ..
-    } = &message.content()[0]
-    else {
-        unreachable!("role validation")
-    };
-    let mut text = String::new();
-    let mut images = Vec::new();
-    for block in content {
-        match block {
-            MessageContent::Text { text: value } => text.push_str(value),
-            MessageContent::Image(image) => images.push(image),
-            MessageContent::Audio(_) => {
-                return Err(ai_error(
-                    ErrorKind::Unsupported,
-                    ErrorPhase::Prepare,
-                    DispatchStatus::NotStarted,
-                    "Chat Completions tool results require text",
-                ));
-            }
-            _ => unreachable!("tool result validation"),
-        }
-    }
-    let mut tool = content_message("tool", Value::String(text));
-    tool["tool_call_id"] = json!(call_id);
-    if images.is_empty() {
-        return Ok((tool, None));
-    }
-    let mut image_content = Vec::with_capacity(images.len());
-    for image in images {
-        let bytes = context.resolve_media(image, abort.clone()).await?;
-        media_replacements.push(JsonBase64Replacement::new(
-            format!(
-                "/messages/{image_message_index}/content/{}/image_url/url",
-                image_content.len()
-            ),
-            format!("data:{};base64,", image.mime_type()),
-            bytes,
-        ));
-        image_content.push(json!({
-            "type":"image_url",
-            "image_url":{"url":null}
-        }));
-    }
-    Ok((
-        tool,
-        Some(content_message("user", Value::Array(image_content))),
-    ))
 }
 
 #[derive(Debug)]
@@ -1122,6 +790,7 @@ mod endpoint_tests {
 #[cfg(test)]
 mod tool_adjacency_tests {
     use super::*;
+    use rsi_ai_protocol::Message;
 
     fn calls(ids: &[&str]) -> Message {
         Message::assistant(

@@ -51,7 +51,8 @@ At most 1,024 unfinished claims exist. Admission state changes run one bounded
 scheduler that wakes only the waiters it actually grants; waiter tasks do not
 repeat global safe-state simulations after a broadcast wake-up.
 
-Text-only JSON requests remain one buffered body with a `Content-Length`.
+Text-only JSON requests encode a borrowed serializable value directly into
+one bounded buffer with a `Content-Length`.
 Requests containing binary media stream base64 from retained bytes without an
 encoded full-body copy. Each JSON Pointer must refer to a distinct `null`
 slot, including a possible root slot. Resolve the slots against the same

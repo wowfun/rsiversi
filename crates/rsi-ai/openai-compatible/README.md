@@ -20,6 +20,13 @@ Incomplete or nonadjacent histories fail with InvalidRequest during Prepare,
 before media resolution, credentials or HTTP dispatch. Each start performs one HTTP
 attempt.
 
+The request borrows message text, Tool calls and schemas from the admitted
+history while encoding. Consecutive text or reasoning fragments join in source
+order. Only assistant calls carry reasoning replay. Text-only requests go
+straight to the compact HTTP buffer. For image inputs, materialize the same
+wire shape with null slots for the [streaming encoder](../transport/README.md).
+Images from a contiguous Tool group follow all of its replies as user messages.
+
 A streamed error ends the attempt even after a choice reported a finish reason.
 The adapter preserves the symbolic provider code and applies the
 [OpenAI error categories](../openai/README.md#stream-errors). Upstream error

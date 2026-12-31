@@ -82,6 +82,25 @@ async fn complete(
 }
 
 #[test]
+fn chat_rejects_provider_hosted_tools_before_dispatch() {
+    let adapter = ChatCompletionsAdapter::new(
+        ChatCompletionsConfig::new("https://provider.invalid")
+            .and_then(|config| config.with_model_profile("fixture", model_limits()))
+            .unwrap(),
+        Arc::new(ReqwestTransport::new().unwrap()),
+    );
+    let request = LanguageRequest::new(vec![Message::user_text("Find a result").unwrap()])
+        .unwrap()
+        .with_hosted_tools(vec![rsi_ai_protocol::HostedTool::WebSearch {
+            max_uses: None,
+        }])
+        .unwrap();
+    let error = adapter.validate_request("fixture", &request).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsupported);
+    assert_eq!(error.phase(), ErrorPhase::Prepare);
+}
+
+#[test]
 fn chat_describe_uses_the_exact_configured_model_capacity() {
     let adapter = ChatCompletionsAdapter::new(
         ChatCompletionsConfig::new("http://127.0.0.1:9")
