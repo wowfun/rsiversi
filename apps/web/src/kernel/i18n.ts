@@ -1210,7 +1210,6 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "composer.model.rowLabel": "Model",
     "composer.model.menuAria": "Model and reasoning effort",
     "composer.model.choose": "Choose model",
-    "composer.model.back": "Back",
     "composer.model.configure": "Set up model",
     "composer.model.noCatalog": "Model list unavailable",
     "composer.model.empty": "No model configured",
@@ -1983,7 +1982,6 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "surface.retry": "Retry Mount",
     "surface.historicalView": "Historical view (read-only)",
     "surface.historicalSandbox": "Historical sandbox surface (not active)",
-    "surface.unsupportedSandbox": "Executable sandbox surfaces are unavailable.",
     "surface.capacityReached":
       "Tab limit of 4 active sandbox surfaces reached. Close an active surface to mount this one.",
     "surface.initTimeout": "Surface did not initialize",
