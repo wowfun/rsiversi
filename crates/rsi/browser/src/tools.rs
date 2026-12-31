@@ -2,7 +2,7 @@ use crate::{SessionAuthority, SessionBrowserContract, SessionOperation};
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     ContributionContext, ContributionKind, ContributionRegistrarContract, ContributionRegistration,
-    ContributionResult, ToolPolicy, ToolPolicyDecision, ToolPolicyRequest,
+    ContributionResult, ToolPolicy, ToolPolicyDecision, ToolPolicyRequest, ToolPolicyScope,
 };
 use rsi_agent_session_protocol::ContributionId;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
@@ -18,6 +18,9 @@ fn meta(e: impl std::fmt::Display) -> MetaError {
 }
 #[derive(Clone, Debug, Default)]
 pub struct SessionBrowserToolsFactory;
+
+const NAME: &str = "session_browser";
+
 #[async_trait]
 impl PluginFactory for SessionBrowserToolsFactory {
     fn prepare(&self, config: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
@@ -39,11 +42,14 @@ impl PluginFactory for SessionBrowserToolsFactory {
                 ContributionRegistration::new(
                     ContributionId::new("rsi.browser.local-approval").map_err(meta)?,
                     20,
-                    ContributionKind::ToolPolicy(Arc::new(LocalApproval)),
+                    ContributionKind::ToolPolicy(
+                        ToolPolicyScope::Named(NAME),
+                        Arc::new(LocalApproval),
+                    ),
                 ),
             )
             .map_err(meta)?;
-        let definition=ToolDefinition::new("session_browser","Operate the one browser shared with the user in this native Local Session. status takes only operation and reads live state without extending its life. Open takes policy and url, choosing anonymous public_web HTTPS/443 or local_dev with one exact HTTP loopback origin; local_dev requires human Approval. Copy binding from results. Only click/fill take document_version, observation_id and node IDs from the latest observation. observe/screenshot/close take only operation and binding. observe returns at most 256 current nodes. Stale refusals and invalid_input with not_dispatched did not dispatch. Busy is not started: wait retry_after_ms. Navigate, click and fill are never automatically replayed after uncertain outcomes. Screenshot returns durable image evidence. Close/reopen is required to change policy. No arbitrary scripts, selectors, files or login profiles.",input_schema()).map_err(meta)?;
+        let definition=ToolDefinition::new(NAME,"Operate the one browser shared with the user in this native Local Session. status takes only operation and reads live state without extending its life. Open takes policy and url, choosing anonymous public_web HTTPS/443 or local_dev with one exact HTTP loopback origin; local_dev requires human Approval. Copy binding from results. Only click/fill take document_version, observation_id and node IDs from the latest observation. observe/screenshot/close take only operation and binding. observe returns at most 256 current nodes. Stale refusals and invalid_input with not_dispatched did not dispatch. Busy is not started: wait retry_after_ms. Navigate, click and fill are never automatically replayed after uncertain outcomes. Screenshot returns durable image evidence. Close/reopen is required to change policy. No arbitrary scripts, selectors, files or login profiles.",input_schema()).map_err(meta)?;
         let lease = plan
             .local::<ToolRegistrarContract>()?
             .register_batch(vec![ToolRegistration {
@@ -75,8 +81,7 @@ impl ToolPolicy for LocalApproval {
         request: &ToolPolicyRequest<'_>,
         _: CancellationToken,
     ) -> ContributionResult<ToolPolicyDecision> {
-        if request.name == "session_browser"
-            && request.arguments["operation"] == "open"
+        if request.arguments["operation"] == "open"
             && request.arguments["policy"]["mode"] == "local_dev"
         {
             Ok(ToolPolicyDecision::RequireApproval)
@@ -241,7 +246,7 @@ mod tests {
     #[test]
     fn schema_and_decoder_require_each_operations_own_fields() {
         let schema = input_schema();
-        ToolDefinition::new("session_browser", "test", schema.clone()).unwrap();
+        ToolDefinition::new(NAME, "test", schema.clone()).unwrap();
         let validator = jsonschema::validator_for(&schema).unwrap();
         let binding = json!({"service_epoch":"a".repeat(32),"browser_id":"b".repeat(32)});
         for arguments in [

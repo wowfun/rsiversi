@@ -305,7 +305,10 @@ The Executor admits a [Tool invocation](../../rsi-tools/protocol/README.md)
 once. It checks the prepared invocation ID, call ID and digest against that
 admission before presenting a review. A policy that supplies a digest after
 review must match the admitted request before intent publication.
-Tool policy stages inspect the exact prepared identity before approval.
+The executor selects [Tool policies](../composition-protocol/README.md#execution-contributions)
+by prepared name before starting a policy stage. Matching callbacks inspect
+the exact prepared identity before approval. Independent checks of the
+origin, permission, response review and Tool start still apply to every call.
 Abstain preserves constraints, RequireApproval adds one, and Deny wins before
 any Tool intent/start and persists a charged ToolRejected.
 An approved response supplied by native policy takes precedence over an

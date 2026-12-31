@@ -423,7 +423,7 @@ async fn check_actual_draft(review_tools: bool) {
     let identity =
         rsi_tools_protocol::ToolResultIdentity::new("owner", "invocation", "call", "a".repeat(64))
             .unwrap();
-    let policy = pinned_policy(&pin);
+    let (_, policy) = pin.contributions().tool_policies("bash").next().unwrap();
     let request = ToolPolicyRequest {
         identity: &identity,
         name: "bash",
@@ -454,22 +454,6 @@ async fn check_actual_draft(review_tools: bool) {
     fixture.stop().await;
 }
 
-fn pinned_policy(
-    pin: &rsi_agent_composition_protocol::AgentCompositionPin,
-) -> &Arc<dyn rsi_agent_composition_protocol::ToolPolicy> {
-    pin.contributions()
-        .entries()
-        .iter()
-        .find_map(|entry| {
-            if let ContributionKind::ToolPolicy(policy) = entry.kind() {
-                Some(policy)
-            } else {
-                None
-            }
-        })
-        .unwrap()
-}
-
 async fn assert_enabled_plan(
     pin: &rsi_agent_composition_protocol::AgentCompositionPin,
     context: &rsi_agent_composition_protocol::ContributionContext,
@@ -478,7 +462,6 @@ async fn assert_enabled_plan(
     let identity =
         rsi_tools_protocol::ToolResultIdentity::new("owner", "invocation", "call", "a".repeat(64))
             .unwrap();
-    let policy = pinned_policy(pin);
     for (name, denied) in [
         ("ask_user", false),
         ("output_read", false),
@@ -499,14 +482,17 @@ async fn assert_enabled_plan(
             sandbox: SandboxMode::ReadOnly,
             require_approval: true,
         };
+        let mut matching = pin.contributions().tool_policies(name);
+        let Some((_, policy)) = matching.next() else {
+            assert!(!denied, "{name} must require a Plan decision");
+            continue;
+        };
+        assert!(denied, "Plan always abstains on {name}");
         let result = policy
             .decide(context, &request, CancellationToken::new())
             .await
             .unwrap();
-        assert_eq!(matches!(result, ToolPolicyDecision::Deny { .. }), denied);
-        if !denied {
-            assert_eq!(result, ToolPolicyDecision::Abstain);
-        }
+        assert!(matches!(result, ToolPolicyDecision::Deny { .. }));
     }
     let text = prepared_instructions(pin, context).await;
     assert!(text.starts_with("Plan mode is enabled."));

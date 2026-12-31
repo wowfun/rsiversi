@@ -551,7 +551,7 @@ impl Driver {
                             ContributionKind::PostTool(..)
                             | ContributionKind::ToolAdvice(_)
                             | ContributionKind::GenerationValidation(_)
-                            | ContributionKind::ToolPolicy(_)
+                            | ContributionKind::ToolPolicy(..)
                             | ContributionKind::ToolAround(_)
                             | ContributionKind::ForkTransform(_)
                             | ContributionKind::ToolSettlement(..)
@@ -812,12 +812,14 @@ impl Driver {
         ),
         DriveFailure,
     > {
-        let stage = ContributionStage::ToolPolicy;
-        let entries = composition.contributions().entries();
-        if !entries.iter().any(|entry| entry.stage() == stage) {
+        let mut policies = composition
+            .contributions()
+            .tool_policies(request.name)
+            .peekable();
+        if policies.peek().is_none() {
             return Ok((request.require_approval, None, None));
         }
-        let run = StageRun::new(stage, cancellation, stop);
+        let run = StageRun::new(ContributionStage::ToolPolicy, cancellation, stop);
         let context = run
             .capture(
                 self.turns
@@ -825,12 +827,9 @@ impl Driver {
             )
             .await?;
         let mut short_circuit = None;
-        for entry in entries {
-            let ContributionKind::ToolPolicy(callback) = entry.kind() else {
-                continue;
-            };
+        for (id, callback) in policies {
             let decision = run
-                .callback(entry.id(), async {
+                .callback(id, async {
                     callback.decide(&context, &request, run.token.clone()).await
                 })
                 .await?;
@@ -841,22 +840,22 @@ impl Driver {
                     result.validate().map_err(|error| {
                         failed(
                             "contribution.output",
-                            format!("{}/{stage:?}: {error}", entry.id()),
+                            format!("{id}/{:?}: {error}", run.stage),
                         )
                     })?;
                     if short_circuit.is_none() {
-                        short_circuit = Some((entry.id().clone(), result));
+                        short_circuit = Some((id.clone(), result));
                     }
                 }
                 ToolPolicyDecision::Deny { reason } => {
                     let rejection = ToolRejection::PolicyDenied {
-                        contribution_id: entry.id().clone(),
+                        contribution_id: id.clone(),
                         reason,
                     };
                     rejection.validate().map_err(|error| {
                         failed(
                             "contribution.output",
-                            format!("{}/{stage:?}: {error}", entry.id()),
+                            format!("{id}/{:?}: {error}", run.stage),
                         )
                     })?;
                     return Ok((request.require_approval, Some(rejection), None));

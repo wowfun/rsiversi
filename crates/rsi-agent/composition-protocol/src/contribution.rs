@@ -348,6 +348,27 @@ pub trait ToolSettlementContributor: fmt::Debug + Send + Sync + 'static {
     fn settle(&self, context: &ToolSettlementContext<'_>) -> ContributionResult<ToolSettlement>;
 }
 
+/// Prepared names for which a policy may add constraints or deny execution.
+#[derive(Clone, Debug)]
+pub enum ToolPolicyScope {
+    /// Inspect every call.
+    All,
+    /// Inspect only this exact name.
+    Named(&'static str),
+    /// Inspect names a frozen Step filter would exclude.
+    Outside(StepToolFilter),
+}
+
+impl ToolPolicyScope {
+    fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::All => true,
+            Self::Named(expected) => name == *expected,
+            Self::Outside(filter) => !filter.admits(name),
+        }
+    }
+}
+
 /// Exact prepared Tool call and already-resolved constraints.
 #[derive(Debug)]
 pub struct ToolPolicyRequest<'a> {

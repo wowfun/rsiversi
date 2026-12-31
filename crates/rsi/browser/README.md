@@ -233,6 +233,9 @@ latest screenshot, actions and finite status/error/budget diagnostics. Detach
 only releases presentation. Host restart loses live page, node and grant state;
 recorded Tool/Media evidence remains. No raw CDP or form values enter diagnostics.
 
+Only `session_browser` selects the local development approval policy. An
+`open` with mode `local_dev` requires human approval.
+
 The model Tool schema declares each operation's exact required and allowed fields.
 Only click/fill accept document_version, observation_id and node; screenshot,
 observe and close require only operation and binding. Invalid model arguments

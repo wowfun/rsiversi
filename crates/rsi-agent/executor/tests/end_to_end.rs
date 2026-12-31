@@ -3,7 +3,7 @@ use async_trait::async_trait;
 use futures_util::stream;
 use rsi_agent_composition_protocol::{
     AgentComposition, AgentCompositionContract, AgentCompositionError, AgentCompositionPin,
-    PreparedFreshSession,
+    PreparedFreshSession, ToolPolicyScope,
 };
 use rsi_agent_context::{ContextLimits, ContextPage, ModelContextState};
 use rsi_agent_executor::ExecutorFactory;

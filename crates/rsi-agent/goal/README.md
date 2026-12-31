@@ -65,7 +65,7 @@ zero; the controller later uses the same idle admission as every durable round.
 
 
 `report_goal` accepts only complete, blocked or pause plus bounded evidence/reason
-text. It cannot create a Goal, increase its cap or arm a driver. The
+text. It cannot create a Goal, increase its cap or arm a driver. Only the exact report name selects the round ownership policy. The
 call must be the sole, final Tool call after the model's work and checks. A post-Tool
 contribution selects only batches containing a successful `report_goal`
 call. It compares the report with the published intent supplied alongside

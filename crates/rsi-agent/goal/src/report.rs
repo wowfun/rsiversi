@@ -16,6 +16,8 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 pub(crate) struct ReportTool;
 
+pub(super) const NAME: &str = "report_goal";
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct ReportArguments {
@@ -79,9 +81,6 @@ impl ToolPolicy for GoalPlugin {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        if request.name != "report_goal" {
-            return Ok(ToolPolicyDecision::Abstain);
-        }
         let (_, state) = self.state.current(&context.domains).map_err(invalid)?;
         if let (Some(goal), Ok(args)) = (&state.goal, ReportArguments::parse(request.arguments))
             && goal.id == args.goal_id
@@ -133,7 +132,7 @@ impl PostToolContributor for GoalPlugin {
             else {
                 return None;
             };
-            if name != "report_goal"
+            if name != NAME
                 || output.is_error
                 || turn_id != &context.turn_id
                 || settled_turn != turn_id
@@ -172,7 +171,7 @@ impl PostToolContributor for GoalPlugin {
 
 pub(crate) fn definition() -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolDefinition> {
     use rsi_tools_protocol::{ToolDefinition, ToolScheduling};
-    Ok(ToolDefinition::new("report_goal",
+    Ok(ToolDefinition::new(NAME,
             "Report a Goal completion claim with concrete evidence, a blocker, or a pause request. Call this Tool alone as the final Tool call, after all work and checks; never batch it with another Tool. Only the current automatic Goal round may report. This does not arm execution, increase rounds, or override Turn failure.",
             serde_json::json!({"type":"object","properties":{
                 "goal_id":{"type":"string","minLength":1,"maxLength":256},

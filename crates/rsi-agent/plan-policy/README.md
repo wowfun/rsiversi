@@ -34,8 +34,9 @@ retry series, the plugin supplies the current mode through the existing
 the preceding guidance, including explicit deactivation. Retries reuse the prepared guidance, and
 terminal cleanup clears it. Repeated preparations therefore do not accumulate
 copies of plan instructions in model history or request evidence.
-When enabled, policy abstains only for an exact allowlisted name and denies all
-other Tools before intent/start. Existing approval and sandbox requirements still
+An exact allowlisted name is outside the policy in both modes. For every
+other Tool the policy reads the current mode and denies it before intent
+or start when enabled. Existing approval and sandbox requirements still
 apply. The projection exposes `enabled` and the frozen ordered allowlist.
 
 The allowlist restricts available Tool calls. It cannot add a missing Tool

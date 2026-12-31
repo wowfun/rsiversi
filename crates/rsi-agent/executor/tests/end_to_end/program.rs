@@ -101,9 +101,11 @@ impl rsi_agent_composition_protocol::ToolPolicy for NestedPolicy {
         rsi_agent_composition_protocol::ToolPolicyDecision,
     > {
         use rsi_agent_composition_protocol::ToolPolicyDecision;
-        Ok(if request.name != "echo" {
-            ToolPolicyDecision::Abstain
-        } else if self.0 {
+        assert_eq!(
+            request.name, "echo",
+            "only the nested Tool needs this policy"
+        );
+        Ok(if self.0 {
             ToolPolicyDecision::Deny {
                 reason: "nested call denied".into(),
             }
@@ -135,9 +137,10 @@ async fn check_program_policy(policy: Option<bool>, abandon: bool) {
                         rsi_agent_session_protocol::ContributionId::new("test.nested-policy")
                             .unwrap(),
                         0,
-                        rsi_agent_composition_protocol::ContributionKind::ToolPolicy(Arc::new(
-                            NestedPolicy(deny),
-                        )),
+                        rsi_agent_composition_protocol::ContributionKind::ToolPolicy(
+                            ToolPolicyScope::Named("echo"),
+                            Arc::new(NestedPolicy(deny)),
+                        ),
                     ),
                 ],
             )

@@ -53,7 +53,7 @@ pub enum ContributionKind {
         Arc<dyn ToolSettlementContributor>,
     ),
     /// Monotone prepared-Tool policy.
-    ToolPolicy(Arc<dyn ToolPolicy>),
+    ToolPolicy(super::ToolPolicyScope, Arc<dyn ToolPolicy>),
     /// Awaited native execution wrapper with a consuming continuation.
     ToolAround(Arc<dyn crate::ToolAroundContributor>),
     /// Effect-free Session command with bounded discovery metadata.
@@ -102,7 +102,7 @@ impl ContributionRegistration {
                 ContributionStage::AfterTools
             }
             ContributionKind::ToolSettlement(..) => ContributionStage::ToolSettlement,
-            ContributionKind::ToolPolicy(_) => ContributionStage::ToolPolicy,
+            ContributionKind::ToolPolicy(..) => ContributionStage::ToolPolicy,
             ContributionKind::ToolAround(_) => ContributionStage::ToolAround,
             ContributionKind::Command(_) => ContributionStage::Command,
             ContributionKind::Projection(_) => ContributionStage::Projection,
@@ -166,6 +166,21 @@ impl ContributionCatalog {
     /// Borrows all callbacks in frozen execution order.
     pub fn entries(&self) -> &[ContributionRegistration] {
         &self.entries
+    }
+
+    /// Selects policies in frozen order using the actual prepared name.
+    pub fn tool_policies<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = (&'a ContributionId, &'a dyn ToolPolicy)> {
+        self.entries
+            .iter()
+            .filter_map(move |entry| match entry.kind() {
+                ContributionKind::ToolPolicy(scope, policy) if scope.matches(name) => {
+                    Some((entry.id(), policy.as_ref()))
+                }
+                _ => None,
+            })
     }
 
     /// Lists public session commands in this generation's frozen order.

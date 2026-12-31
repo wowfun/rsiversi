@@ -799,7 +799,10 @@ async fn application_tools_keep_explicit_approval_and_native_policy_constraints(
                     vec![ContributionRegistration::new(
                         ContributionId::new("fixture.application-policy").unwrap(),
                         0,
-                        ContributionKind::ToolPolicy(Arc::new(ApplicationPolicy(decision.clone()))),
+                        ContributionKind::ToolPolicy(
+                            ToolPolicyScope::All,
+                            Arc::new(ApplicationPolicy(decision.clone())),
+                        ),
                     )],
                 )
                 .await,
@@ -2761,7 +2764,7 @@ async fn run_skewed_reads(call_count: usize, limit: usize, payload_bytes: usize,
         vec![ContributionRegistration::new(
             rsi_agent_session_protocol::ContributionId::new("fixture.read-policy").unwrap(),
             0,
-            ContributionKind::ToolPolicy(policy.clone()),
+            ContributionKind::ToolPolicy(ToolPolicyScope::All, policy.clone()),
         )],
     )
     .await;

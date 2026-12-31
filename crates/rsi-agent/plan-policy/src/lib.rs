@@ -9,7 +9,8 @@ use rsi_agent_composition_protocol::{
     ContributionError, ContributionKind, ContributionRegistrarContract, ContributionRegistration,
     ContributionResult, DomainDefinition, DomainHandle, DomainRegistrarContract, SessionCommand,
     SessionCommandContext, SessionCommandRegistration, SessionProjection, SessionProjectionContext,
-    ToolPolicy, ToolPolicyDecision, ToolPolicyRequest, ToolSettlementScope,
+    StepToolFilter, ToolPolicy, ToolPolicyDecision, ToolPolicyRequest, ToolPolicyScope,
+    ToolSettlementScope,
 };
 use rsi_agent_session_protocol::{
     AgentMessageContent, CommandArguments, ContributionId, DomainIdentity, MessageDelivery,
@@ -93,6 +94,13 @@ struct PlanPolicy {
     allowed: Arc<[String]>,
     review_tools: bool,
 }
+
+impl PlanPolicy {
+    fn filter(&self) -> StepToolFilter {
+        StepToolFilter::intersection(self.allowed.clone())
+    }
+}
+
 #[derive(Serialize)]
 struct View<'a> {
     enabled: bool,
@@ -184,9 +192,7 @@ impl BeforeStepContributor for PlanPolicy {
         };
         Ok(BeforeStepOutput {
             instructions: text,
-            tools: enabled.then(|| {
-                rsi_agent_composition_protocol::StepToolFilter::intersection(self.allowed.clone())
-            }),
+            tools: enabled.then(|| self.filter()),
             ..BeforeStepOutput::default()
         })
     }
@@ -203,23 +209,16 @@ impl ToolPolicy for PlanPolicy {
             return Err(ContributionError::Closed);
         }
         let (_, enabled) = self.state.current(&context.domains).map_err(invalid)?;
-        Ok(
-            if !enabled
-                || self
-                    .allowed
-                    .binary_search_by(|name| name.as_str().cmp(request.name))
-                    .is_ok()
-            {
-                ToolPolicyDecision::Abstain
-            } else {
-                ToolPolicyDecision::Deny {
-                    reason: format!(
-                        "Plan mode does not allow Tool {}. The user can disable it with /plan off.",
-                        request.name
-                    ),
-                }
-            },
-        )
+        Ok(if enabled {
+            ToolPolicyDecision::Deny {
+                reason: format!(
+                    "Plan mode does not allow Tool {}. The user can disable it with /plan off.",
+                    request.name
+                ),
+            }
+        } else {
+            ToolPolicyDecision::Abstain
+        })
     }
 }
 #[async_trait]
@@ -328,7 +327,10 @@ impl PluginFactory for PlanPolicyFactory {
             ),
             (
                 ContributionId::new("rsi.plan-policy.tools").expect("static contribution"),
-                ContributionKind::ToolPolicy(callback.clone()),
+                ContributionKind::ToolPolicy(
+                    ToolPolicyScope::Outside(callback.filter()),
+                    callback.clone(),
+                ),
             ),
             (
                 ContributionId::new("rsi.plan-policy.view").expect("static contribution"),

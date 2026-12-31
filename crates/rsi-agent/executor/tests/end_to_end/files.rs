@@ -206,7 +206,7 @@ async fn scenario(
         vec![ContributionRegistration::new(
             ContributionId::new("fixture.files-policy").unwrap(),
             0,
-            ContributionKind::ToolPolicy(policy.clone()),
+            ContributionKind::ToolPolicy(ToolPolicyScope::All, policy.clone()),
         )],
     )
     .await;

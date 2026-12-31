@@ -8,6 +8,7 @@ use rsi_agent_composition_protocol::{
     ContributionKind, ContributionOutput, ContributionRegistrarContract, ContributionRegistration,
     ContributionResult, DomainDefinition, DomainHandle, DomainRegistrarContract, SessionCommand,
     SessionCommandContext, SessionCommandRegistration, SessionProjection, SessionProjectionContext,
+    ToolPolicyScope,
 };
 use rsi_agent_session_protocol::{
     CommandArguments, CommandRevision, ContributionId, DomainIdentity, DomainRequestId, MessageId,
@@ -308,13 +309,13 @@ impl PluginFactory for GoalFactory {
             register(
                 "rsi.goal.report",
                 ContributionKind::PostTool(
-                    rsi_agent_composition_protocol::PostToolScope::Successful("report_goal"),
+                    rsi_agent_composition_protocol::PostToolScope::Successful(crate::report::NAME),
                     plugin.clone(),
                 ),
             )?;
             register(
                 "rsi.goal.report-policy",
-                ContributionKind::ToolPolicy(plugin),
+                ContributionKind::ToolPolicy(ToolPolicyScope::Named(crate::report::NAME), plugin),
             )?;
             Some(
                 plan.local::<ToolRegistrarContract>()?

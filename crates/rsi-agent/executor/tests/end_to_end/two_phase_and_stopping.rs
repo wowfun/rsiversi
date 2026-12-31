@@ -257,18 +257,21 @@ fn native_short_circuit() -> ContributionRegistration {
     ContributionRegistration::new(
         ContributionId::new("policy.short").unwrap(),
         0,
-        ContributionKind::ToolPolicy(Arc::new(StaticToolPolicy {
-            decision: ToolPolicyDecision::ShortCircuit {
-                result: ToolResult::new(
-                    json!({"short": true}),
-                    vec![ToolContent::Text {
-                        text: "short".into(),
-                    }],
-                    false,
-                )
-                .unwrap(),
-            },
-        })),
+        ContributionKind::ToolPolicy(
+            ToolPolicyScope::All,
+            Arc::new(StaticToolPolicy {
+                decision: ToolPolicyDecision::ShortCircuit {
+                    result: ToolResult::new(
+                        json!({"short": true}),
+                        vec![ToolContent::Text {
+                            text: "short".into(),
+                        }],
+                        false,
+                    )
+                    .unwrap(),
+                },
+            }),
+        ),
     )
 }
 
@@ -302,11 +305,14 @@ async fn two_phase_tool_policy_and_continuation() {
                 ContributionRegistration::new(
                     ContributionId::new("policy.deny").unwrap(),
                     1,
-                    ContributionKind::ToolPolicy(Arc::new(StaticToolPolicy {
-                        decision: ToolPolicyDecision::Deny {
-                            reason: "explicitly denied".into(),
-                        },
-                    })),
+                    ContributionKind::ToolPolicy(
+                        ToolPolicyScope::All,
+                        Arc::new(StaticToolPolicy {
+                            decision: ToolPolicyDecision::Deny {
+                                reason: "explicitly denied".into(),
+                            },
+                        }),
+                    ),
                 ),
             ],
         )

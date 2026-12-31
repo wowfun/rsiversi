@@ -449,6 +449,12 @@ existing bounded Fact page contract. No callback runs while a registry,
 submission or lifecycle lock is held. Execution owns cancellation and a bounded
 stage deadline, and records the failing producer and stage in its diagnostic.
 
+A Tool policy selects every prepared name, one exact name, or names outside
+a frozen Step filter. A nonmatch means unconditional abstention. This
+selection cannot depend on arguments, current domain state or approval.
+The first match requires a single fresh capture shared by all matching
+policies in catalog order. Selecting none requires no policy capture.
+
 Tool policies return Abstain, RequireApproval, ShortCircuit or a bounded Deny
 reason, evaluated in Stage 1 before any `ToolIntent`/`ToolStarted` with priority
 `Deny` > `RequireApproval` > `ShortCircuit` > `Proceed` across frozen native

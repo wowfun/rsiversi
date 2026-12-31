@@ -438,16 +438,9 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
             _ => None,
         })
         .unwrap();
-    let policy = draft
-        .composition()
-        .contributions()
-        .entries()
-        .iter()
-        .find_map(|entry| match entry.kind() {
-            ContributionKind::ToolPolicy(callback) => Some(callback.clone()),
-            _ => None,
-        })
-        .unwrap();
+    let policies = draft.composition().contributions();
+    assert!(policies.tool_policies("report_goal_more").next().is_none());
+    let (_, policy) = policies.tool_policies("report_goal").next().unwrap();
     for fault in [
         "valid",
         "wrong-name",
@@ -587,6 +580,6 @@ async fn report_contribution_authenticates_tool_name_identity_arguments_and_sour
             fault == "wrong-message"
         );
     }
-    drop((draft, post, policy));
+    drop((draft, post));
     fixture.stop().await;
 }

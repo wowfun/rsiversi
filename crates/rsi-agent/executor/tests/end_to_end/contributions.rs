@@ -560,32 +560,51 @@ async fn policy_constraints_accumulate_and_denial_never_starts_the_tool() {
         let observed = Arc::new(Mutex::new(Vec::new()));
         let mut entries = vec![
             ContributionRegistration::new(
+                ContributionId::new("a.different").unwrap(),
+                0,
+                ContributionKind::ToolPolicy(
+                    ToolPolicyScope::Named("echo_more"),
+                    Arc::new(Decision(
+                        ToolPolicyDecision::Deny {
+                            reason: "only echo_more".into(),
+                        },
+                        observed.clone(),
+                    )),
+                ),
+            ),
+            ContributionRegistration::new(
                 ContributionId::new("a.require").unwrap(),
                 0,
-                ContributionKind::ToolPolicy(Arc::new(Decision(
-                    ToolPolicyDecision::RequireApproval,
-                    observed.clone(),
-                ))),
+                ContributionKind::ToolPolicy(
+                    ToolPolicyScope::All,
+                    Arc::new(Decision(
+                        ToolPolicyDecision::RequireApproval,
+                        observed.clone(),
+                    )),
+                ),
             ),
             ContributionRegistration::new(
                 ContributionId::new("b.abstain").unwrap(),
                 0,
-                ContributionKind::ToolPolicy(Arc::new(Decision(
-                    ToolPolicyDecision::Abstain,
-                    observed.clone(),
-                ))),
+                ContributionKind::ToolPolicy(
+                    ToolPolicyScope::Named("echo"),
+                    Arc::new(Decision(ToolPolicyDecision::Abstain, observed.clone())),
+                ),
             ),
         ];
         if deny_policy {
             entries.push(ContributionRegistration::new(
                 ContributionId::new("c.deny").unwrap(),
                 0,
-                ContributionKind::ToolPolicy(Arc::new(Decision(
-                    ToolPolicyDecision::Deny {
-                        reason: "Plan mode forbids echo".into(),
-                    },
-                    observed.clone(),
-                ))),
+                ContributionKind::ToolPolicy(
+                    ToolPolicyScope::All,
+                    Arc::new(Decision(
+                        ToolPolicyDecision::Deny {
+                            reason: "Plan mode forbids echo".into(),
+                        },
+                        observed.clone(),
+                    )),
+                ),
             ));
         }
         let callbacks = install(&stack, entries).await;
@@ -717,7 +736,7 @@ async fn user_stop_after_tool_refusal_does_not_issue_another_model_request() {
             ContributionRegistration::new(
                 ContributionId::new("fixture.refusal").unwrap(),
                 0,
-                ContributionKind::ToolPolicy(held.clone()),
+                ContributionKind::ToolPolicy(ToolPolicyScope::All, held.clone()),
             ),
             ContributionRegistration::new(
                 ContributionId::new("fixture.hold").unwrap(),
@@ -880,7 +899,7 @@ async fn tool_refusals_settle_mixed_and_all_denied_batches_in_source_order() {
                     ContributionRegistration::new(
                         ContributionId::new("fixture.refusal").unwrap(),
                         0,
-                        ContributionKind::ToolPolicy(observer.clone()),
+                        ContributionKind::ToolPolicy(ToolPolicyScope::All, observer.clone()),
                     ),
                     ContributionRegistration::new(
                         ContributionId::new("fixture.observe").unwrap(),
