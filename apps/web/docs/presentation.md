@@ -986,7 +986,8 @@ label in the title row without raising it. Use the shared roster's name
 and description when available, including for custom modes. A missing
 entry falls back to the localized name or recorded ID without a request.
 The accessible description and tap tooltip explain the mode or when it
-was chosen. Keep the label next to its title. Up to 540 px, clip the
+was chosen. Preview it on focus or after 500 ms of hover. Keep the label
+next to its title. Up to 540 px, clip the
 name and center the glyph in a 28 px button with a 44 px touch area.
 A fork inherits its source preset.
 
@@ -4619,8 +4620,14 @@ menu. Answer receipt and rule persistence report their outcomes separately.
 Place review shields on the atomic tool header or the outer program header
 for the originating response. A checked shield marks a safe call. Use
 the Auto shield for reviewer decisions, and a slashed shield for a
-fallback to the user or an unavailable reviewer. The accessible name
-identifies the decision. Distinguish a denied action, its stopped
+fallback to the user or an unavailable reviewer. Each shield is a help
+button. Keyboard focus previews the decision immediately. Hover previews
+it after 200 ms unless another popover is open. Tap, click or press
+Enter to keep it open. Activate again, move focus, tap outside
+or press Escape to dismiss the explanation without changing the call.
+Use a 44px touch target and fit the explanation in the viewport.
+The accessible name includes the visible status. A shield without text
+speaks the full explanation. Distinguish a denied action, its stopped
 siblings, a user rejection, failed review and storage exhaustion. Keep
 the shield, inspector and other controls 8 px apart in a single accessory
 area. When the title and actions cannot fit side by side, move the

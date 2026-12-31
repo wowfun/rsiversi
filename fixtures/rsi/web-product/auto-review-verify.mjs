@@ -181,9 +181,19 @@ try {
     }
     await page.locator('[data-turn-number="'+number+'"] [data-action=toggle-turn-fold]').waitFor();
     await expand(number);
-    const badge = page.locator('[data-review="'+(failures[0]??expected)+'"]').first();
-    await badge.waitFor();
+    const badge = page.locator('[data-turn-number="'+number+'"] [data-review="'+(failures[0]??expected)+'"]').first();
+    await badge.click();
+    await page.mouse.move(0,0);
+    const tip = page.getByRole('tooltip');
+    assert.equal(await tip.innerText(), {
+      allowed:'Allowed by the review model',
+      denied:'Another action in this response was rejected.',
+      user_rejected:'You rejected this batch after review failed.',
+    }[expected]);
     await shot('turn-'+number);
+    await badge.press('Escape');
+    assert(await tip.isHidden());
+    assert(await badge.evaluate(el => el === document.activeElement));
     outcomes.push({number,starts,review,rejected,usage});
   }
   await turn('allow','allowed',[]);

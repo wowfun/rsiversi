@@ -1,3 +1,4 @@
+import { buttonTip } from "../primitives/button-tip.ts";
 import { icon } from "../primitives/icon.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 import { localeStore, presetName, t } from "../kernel/i18n.ts";
@@ -17,27 +18,7 @@ export function mountPresetLabel(
   badge.className = "rsi-btn-ghost rsi-fixed-preset";
   badge.type = "button";
   badge.append(icon(doc, "presets"), name);
-  const tip = doc.createElement("span");
-  tip.className = "rsi-mode-tip";
-  tip.setAttribute("role","tooltip");
-  tip.popover = "auto";
-  function show() {
-    if (tip.matches(":popover-open")) return;
-    const bounds = badge.getBoundingClientRect();
-    tip.style.top = bounds.bottom + 4 + "px";
-    tip.style.left = Math.max(8, Math.min(bounds.left, doc.documentElement.clientWidth - 308)) + "px";
-    tip.showPopover();
-  }
-  badge.onfocus = badge.onclick = show;
-  badge.onblur = () => tip.hidePopover();
-  badge.onpointerenter = event => { if (event.pointerType === "mouse") show(); };
-  badge.onpointerleave = event => { if (event.pointerType === "mouse") tip.hidePopover(); };
-  badge.onkeydown = event => {
-    if (event.key === "Escape" && tip.matches(":popover-open")) {
-      event.stopPropagation();
-      tip.hidePopover();
-    }
-  };
+  const tip = buttonTip(badge, "rsi-mode-tip", 500);
   host.append(badge, tip);
   function update() {
     const current = preset.getSnapshot();

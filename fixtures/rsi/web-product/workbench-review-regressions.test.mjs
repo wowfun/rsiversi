@@ -18839,10 +18839,9 @@ async function checkSessionPreset(context, origin, locale) {
     for (const width of [540, 541]) {
       await page.setViewportSize({width, height:844});
       await page.waitForFunction(width => document.querySelector('.rsi-pane-main').clientWidth === width, width);
-      const box = await label.boundingBox();
-      assert(box);
+      const size = await label.evaluate(el => [el.offsetWidth,el.offsetHeight]);
       if (width === 540) {
-        assert.deepEqual([box.width,box.height],coarse ? [44,44] : [28,28]);
+        assert.deepEqual(size,coarse ? [44,44] : [28,28]);
         if (coarse) {
           await label.tap();
           await tip.waitFor();
@@ -18850,7 +18849,7 @@ async function checkSessionPreset(context, origin, locale) {
           await tip.waitFor({state:'hidden'});
         }
         if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'header-compact-'+locale+'.png')});
-      } else assert(box.width > 28);
+      } else assert(size[0] > 28);
     }
     assert.equal(await page.locator('#rsi-conversation-heading').textContent(),heading);
     assert(await peer.evaluate(b => b === document.activeElement));
@@ -27737,16 +27736,22 @@ async function checkProgramHeaderUpdates(page, program, locale) {
   const other = opposite === "en";
   assert.equal(await inspect.getAttribute("aria-label"), other ? "Inspect" : "查看");
   const shield = program.locator(".rsi-review-badge");
-  assert.equal(await shield.getAttribute("title"), other ? "Allowed by the review model" : "审核模型已允许");
-  assert.equal(await shield.getAttribute("aria-label"), await shield.getAttribute("title"));
+  assert.equal(await shield.getAttribute("aria-label"), other ? "Allowed by the review model" : "审核模型已允许");
   assert(await inspect.evaluate(el => el === document.activeElement));
   await update({isError:true, toolMeta:{description:"Call returned an error"}});
   assert(await inspect.evaluate(el => el === document.activeElement));
   const failure = toggle.locator("[data-tool-failure]");
   assert.equal(await failure.textContent(), other ? "Failed" : "失败");
-  await annotation.focus();
+  await shield.press("Enter");
+  const hint = program.getByRole("tooltip");
+  assert.equal(await hint.textContent(), await shield.getAttribute("aria-label"));
   await changeLanguage(locale);
+  assert.equal(await hint.textContent(), other ? "审核模型已允许" : "Allowed by the review model");
+  assert(await shield.evaluate(el => el === document.activeElement));
+  await shield.press("Escape");
+  assert(await hint.isHidden());
   assert.equal(await failure.textContent(), other ? "失败" : "Failed");
+  await annotation.focus();
   await update({isError:false, toolMeta:{}});
   assert.equal(await failure.count(), 0);
   assert.equal(await toggle.locator(".rsi-process-summary, .rsi-process-sep").count(), 0);
@@ -27757,6 +27762,7 @@ async function checkProgramHeaderUpdates(page, program, locale) {
 async function checkReviewHeaders(context, origin, locale) {
   const page = await context.newPage();
   try {
+    await page.clock.install();
     page.setDefaultTimeout(6000);
     await page.setViewportSize({width:1200,height:900});
     await openWorkbench(page, origin);
@@ -27786,12 +27792,34 @@ async function checkReviewHeaders(context, origin, locale) {
     assert.deepEqual(await page.locator(".rsi-review-badge").evaluateAll(all=>all.map(el=>el.dataset.review)),[...reviews,"allowed"]);
     assert.deepEqual(await page.locator(".rsi-review-badge svg").evaluateAll(all => all.map(el => el.dataset.icon)),
       ["shield-check", "shield-off", "shield-auto", "shield-auto", "shield-off", "shield-off", "shield-off", "shield-auto"]);
-    assert(await page.locator(".rsi-review-badge").evaluateAll(all=>all.every(el=>el.title && el.ariaLabel===el.title)));
+    assert(await page.locator(".rsi-review-badge").evaluateAll(all=>all.every(el =>
+      el.matches("button") && el.ariaLabel && el.ariaLabel.includes(el.textContent)
+      && el.popoverTargetElement?.textContent === (el.ariaDescription || el.ariaLabel))),
+      "every review status can explain its decision");
     const shot = async name => {
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"shields-"+name+"-"+locale+".png")});
     };
     assert(await direct.locator("bdi").evaluate(el=>el.scrollWidth <= el.clientWidth));
     await shot("wide");
+    const denied = direct.locator(".rsi-review-badge");
+    const tip = direct.getByRole("tooltip");
+    const actions = page.locator("[data-action=conversation-actions]");
+    await actions.click();
+    await denied.hover();
+    await page.clock.fastForward(200);
+    assert(await actions.evaluate(el => el.popoverTargetElement.matches(":popover-open")), "a preview leaves an open menu alone");
+    assert(await tip.isHidden());
+    await actions.click();
+    await denied.hover();
+    assert.equal(await tip.innerText(), locale === "en" ? "The review model rejected this action." : "审核模型已拒绝此操作。");
+    await denied.click();
+    await page.mouse.move(0,0);
+    assert(await tip.isVisible());
+    await shot("explanation");
+    await denied.press("Escape");
+    assert(await tip.isHidden());
+    assert(await denied.evaluate(el=>el === document.activeElement));
+    assert.equal(await direct.locator("details[open]").count(), 0);
     await page.evaluate(() => {
       const env = window.__E2E__;
       window.annotations = [];
@@ -27855,6 +27883,22 @@ async function checkReviewHeaders(context, origin, locale) {
       return [parseFloat(getComputedStyle(el).fontSize), icon.width, icon.height];
     });
     assert.deepEqual(size, [19,19,19], "review labels and shields follow the reading size");
+    const warning = row.locator(".rsi-review-badge");
+    const notice = row.getByRole("tooltip");
+    if (await warning.evaluate(() => matchMedia("(pointer:coarse)").matches)) {
+      const target = await warning.boundingBox();
+      assert(target.width >= 44 && target.height >= 44);
+      await warning.tap();
+      assert.equal(await notice.innerText(),locale === "en" ? "Review storage is full. Start a new session." : "审核存储已满。请新建会话。");
+      assert(await notice.evaluate(el => {
+        const b = el.getBoundingClientRect();
+        return b.left >= 0 && b.right <= innerWidth && b.top >= 0 && b.bottom <= innerHeight && el.scrollWidth <= el.clientWidth;
+      }));
+      await shot("explanation-touch");
+      await warning.tap();
+      assert(await notice.isHidden());
+      assert.equal(await row.locator("details[open]").count(), 0);
+    }
     assert(await row.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "large warnings fit the row");
     const file = row.locator("[data-action=open-tool-file]");
     assert(await file.evaluate(el=>{

@@ -1,3 +1,4 @@
+import { buttonTip } from "../primitives/button-tip.ts";
 import { t } from "../kernel/i18n.ts";
 import { isTokenCapacity } from "../models/provider-actions.ts";
 import { icon } from "../primitives/icon.ts";
@@ -811,30 +812,9 @@ export function appendModelHelp(row: HTMLElement, id: string, ariaLabel: string,
   btn.setAttribute("aria-label", ariaLabel);
   btn.setAttribute("aria-describedby", id);
   btn.textContent = "?";
-  const tip = doc.createElement("span");
+  const tip = buttonTip(btn, "rsi-models-help");
   tip.id = id;
-  tip.popover = "auto";
-  tip.className = "rsi-models-help";
-  tip.setAttribute("role", "tooltip");
   tip.textContent = text;
-  btn.popoverTargetElement = tip;
-  let pinned = false;
-  const show = () => {
-    if (tip.isConnected && !tip.matches(":popover-open")) tip.showPopover({source: btn});
-  };
-  const hide = () => {
-    if (tip.matches(":popover-open")) tip.hidePopover();
-  };
-  tip.onbeforetoggle = event => { if (event.newState === "closed") pinned = false; };
-  btn.onfocus = () => { if (btn.matches(":focus-visible")) show(); };
-  btn.onblur = hide;
-  btn.onpointerenter = event => { if (event.pointerType === "mouse") show(); };
-  btn.onpointerleave = () => { if (!pinned && !btn.matches(":focus-visible")) hide(); };
-  btn.onclick = event => {
-    // The first activation keeps a preview open. Later activation uses the native toggle.
-    if (!pinned && tip.matches(":popover-open")) event.preventDefault();
-    pinned = true;
-  };
   row.append(btn, tip);
   return tip;
 }

@@ -1,3 +1,4 @@
+import { buttonTip } from "../../primitives/button-tip.ts";
 import { t } from "../../kernel/i18n.ts";
 import { icon, type WorkbenchIcon } from "../../primitives/icon.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
@@ -62,20 +63,30 @@ const marks: Record<Review, [title:string, icon:WorkbenchIcon, label?:string]> =
   AUTO_REVIEW_STORAGE_EXHAUSTED:["exhausted","shield-off","markExhausted"],
 };
 
-function reviewBadge(doc:Document, review:Review) {
-  const [title, symbol, label] = marks[review];
-  const badge = doc.createElement("span");
-  badge.className = "rsi-review-badge";
-  badge.dataset.review = review;
-  badge.setAttribute("role","img");
-  badge.title = t("tool.review." + title);
-  badge.setAttribute("aria-label",badge.title);
-  badge.append(icon(doc, symbol));
-  if (label) {
-    badge.dataset.tone = title === "stopped" ? "warning" : "danger";
-    badge.append(t("tool.review." + label));
-  }
-  return badge;
+function reviewBadge(doc: Document) {
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "rsi-review-badge";
+  const tip = buttonTip(button, "rsi-review-tip", 200);
+  const mark = button.appendChild(doc.createElement("span"));
+  return {button, tip, update(review: Review) {
+    const [title, symbol, label] = marks[review];
+    const text = t("tool.review." + title);
+    tip.textContent = text;
+    button.dataset.review = review;
+    mark.replaceChildren(icon(doc, symbol));
+    if (label) {
+      button.dataset.tone = title === "stopped" ? "warning" : "danger";
+      const status = t("tool.review." + label);
+      mark.append(status);
+      button.setAttribute("aria-label",status);
+      button.setAttribute("aria-description",text);
+    } else {
+      delete button.dataset.tone;
+      button.setAttribute("aria-label",text);
+      button.removeAttribute("aria-description");
+    }
+  }};
 }
 
 /** One accessory group per call, separate from both the toggle and its lazy output. */
@@ -90,12 +101,21 @@ export function toolSeat(
   element.className = "rsi-tool-seat";
   const host = owner && doc.createElement("span");
   if (host) element.append(host);
-  let badge: HTMLElement | undefined;
+  let badge: ReturnType<typeof reviewBadge> | undefined;
   let button: HTMLButtonElement | undefined;
   function update(review: Review | undefined, open?: () => void) {
-    badge?.remove();
-    badge = review && reviewBadge(doc, review);
-    if (badge) element.prepend(badge);
+    if (review) {
+      if (!badge) {
+        badge = reviewBadge(doc);
+        element.prepend(badge.button, badge.tip);
+      }
+      badge.update(review);
+    } else if (badge) {
+      if (badge.button === doc.activeElement) toggle.focus({preventScroll:true});
+      badge.button.remove();
+      badge.tip.remove();
+      badge = undefined;
+    }
     if (open) {
       if (!button) {
         button = inspectButton(doc);
