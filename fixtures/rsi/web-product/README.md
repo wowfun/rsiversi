@@ -5,6 +5,11 @@ assets from memory. Locales share the same immutable build in a test
 process. Each case owns its origin, browser, storage and protocol fixtures.
 Wait for the workbench fixture module to finish mounting the initial Session
 before driving its controller. Page load alone can precede that selection.
+Use numbered facts for settled rows whose controls must survive switching
+views. Test the [viewer kind](../../../apps/web/docs/renderers.md) shared
+by text and source files with a plain-text path. At responsive breakpoints
+wait for the owning drawer, rail or panel to change before measuring its
+controls.
 Create agent terminal tabs through the Session surface stream. Repeated
 notices attach the same shell once. Switching between a custom pane and
 the native terminal must reuse that attachment without a catalog read.

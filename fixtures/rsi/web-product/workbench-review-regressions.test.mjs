@@ -8975,7 +8975,10 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     const badge = nav.locator('[data-slot="sidebar.toggle.badge"]');
     assert.equal(await badge.textContent(),"4");
     assert.equal(await nav.getAttribute("aria-describedby"), await badge.getAttribute("id"));
-    if (touch) await touchTargets(schedule.or(more).or(startButton), 3);
+    if (touch) {
+      await page.locator("#rsi-navigation").evaluate(el => Promise.all(el.getAnimations().map(a => a.finished)));
+      await touchTargets(schedule.or(more).or(startButton), 3);
+    }
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`marks-rail-${touch ? 'touch-' : ''}${locale}.png`)});
     await nav.click();
     assert.equal(await page.evaluate(() => window.__railBadge.isActionValid()), false);
@@ -9010,7 +9013,7 @@ async function checkSidebarPanels(context, origin, locale, touch = false) {
     assert.equal(await page.evaluate(() => window.__sessionWrap.isActionValid() || window.__panelGlyph.isActionValid()), false);
     if (touch) {
       await page.setViewportSize({width:320, height:360});
-      await nav.tap();
+      await page.locator('.rsi-topbar [data-action="toggle-navigation"]').tap();
       await waitForNavigation(page);
       await page.evaluate(() => {
         const extra = window.__E2E__.app.slots.forGeneration("shortcuts@1", "shortcuts");
@@ -14695,7 +14698,7 @@ async function checkDocumentBodies(context, origin, locale) {
           host.append(label,b);
         }
       });
-      env.addView("text","","text");
+      env.addView("text","","code");
       env.addView("office","","office");
       env.addView("native",".office.native");
       env.addView("sheet",".office.spreadsheet","office");
@@ -14750,7 +14753,7 @@ async function checkDocumentBodies(context, origin, locale) {
     assert.deepEqual(opened,[1,1,1]);
     assert(await page.locator('#rsi-inspector-content button[aria-controls^="rsi-file-navigator"]').evaluate(el=>el===document.activeElement));
     assert.deepEqual(await pane.locator('[data-slot="sidebar.right.tab.document"]').evaluate(el=>[el.hidden,el.childElementCount]),[true,0]);
-    await page.evaluate(()=>{const env=window.__E2E__;env.remove=env.addView("late","","text");});
+    await page.evaluate(()=>{const env=window.__E2E__;env.remove=env.addView("late","","code");});
     await button("late").waitFor();
     const hidden=await work();
     assert.deepEqual(hidden,[1,0,0]);
@@ -14803,7 +14806,7 @@ async function checkDocumentActions(context, origin, locale) {
     const note=page.getByRole("button",{name:"notes.txt",exact:true});
     const retry=page.locator('[data-doc="unpreviewable"]');
     const locate=page.locator('[data-doc="actions"]');
-    const text=page.locator('[data-doc="text"]');
+    const text=page.locator('[data-doc="code"]');
     const toggle=page.locator('#rsi-inspector-content button[aria-controls^="rsi-file-navigator"]');
     await retry.waitFor();
     assert.equal(await requests("/directory/open-targets/2/read"),0,"a missing file needs no app lookup");
@@ -14836,14 +14839,14 @@ async function checkDocumentActions(context, origin, locale) {
     await page.evaluate(locale=>{
       const env=window.__E2E__;
       env.recovery.props.retry();
-      env.removeText=env.addDoc("action","text",locale==="en"?"Find source file":"查找源文件");
+      env.removeText=env.addDoc("action","code",locale==="en"?"Find source file":"查找源文件");
     },locale);
     await text.waitFor();
     assert.equal(await page.locator('[data-doc="image"]').count(),0);
     assert.deepEqual(await page.evaluate(()=>{
       const env=window.__E2E__,p=env.docHooks.at(-1).props;
       return [p.kind,p.extension,p.name,p.path,env.recovery.isActionValid()];
-    }),["text","txt","notes.txt","docs/notes.txt",false]);
+    }),["code","txt","notes.txt","docs/notes.txt",false]);
     const height=(await text.boundingBox()).height;
     if(await page.evaluate(()=>matchMedia("(pointer:coarse)").matches)) assert(Math.min(retryHeight,height)>=44);
     assert(await page.locator("#rsi-inspector-content .rsi-file-preview").evaluate(el=>el.scrollWidth<=el.clientWidth));
@@ -17851,6 +17854,7 @@ async function checkDrawerLeading(browser, origin, locale) {
     await page.locator('[data-action="close-plugins"]').tap();
     assert.deepEqual(await counts(),[1,0]);
     await page.setViewportSize({width:768,height:844});
+    await button.waitFor({state:"detached"});
     await toggle.waitFor();
     assert.deepEqual(await counts(),[1,1]);
     assert.equal(await page.evaluate(() => {
@@ -22909,7 +22913,7 @@ ${sample}
 https://operator:${password}@example.invalid  `;
   await page.evaluate(text => {
     window.__E2E__.controller.store.setState(state => ({
-      ...state, entries: [{ id: 'mask', role: 'user', text }],
+      ...state, entries: [{ id: 'mask', role: 'user', factSeq:2, text }],
     }));
   }, text);
   const article = page.locator('[data-entry-id="mask"]');
@@ -23187,7 +23191,7 @@ async function checkLiveReasoning(page, locale, touch) {
     const reply = {id:"draft",turnId:"test-reasoning",role:"assistant",text:"Report ready.",reasoning};
     window.__E2E__.controller.store.setState(s => ({
       ...s,viewMode:"chat",activeSessionRunning:!settled,
-      entries:settled ? [reply] : [],liveEntries:settled ? [] : [{...reply,streaming:true}],
+      entries:settled ? [{...reply,factSeq:1}] : [],liveEntries:settled ? [] : [{...reply,streaming:true}],
     }));
   }, {reasoning,settled});
   const row = page.locator('[data-entry-id="draft"]');
@@ -23375,14 +23379,14 @@ async function checkStreamingMarkdown(page) {
     const margin = getComputedStyle(first).marginBottom;
     const second = show("First\n\nSecond").lastElementChild;
     const gap = second.getBoundingClientRect().top - first.getBoundingClientRect().bottom;
-    if (second.previousElementSibling !== first || Math.abs(gap - 16) > 0.01 ||
+    if (second.previousElementSibling !== first || Math.abs(gap - 12) > 0.01 ||
         getComputedStyle(first).marginTop !== "0px" || margin !== getComputedStyle(first).marginBottom) {
       throw Error("Appended paragraph changed its predecessor or gap: " +
         JSON.stringify({margin, after:getComputedStyle(first).marginBottom, gap}));
     }
     const afterList = show("First\n\n- One\n\nNext").lastElementChild;
     const literal = show("First\n\n- One\n\nNext\n\n<div>literal</div>").lastElementChild;
-    if (afterList.previousElementSibling?.tagName !== "UL" || getComputedStyle(afterList).marginTop !== "16px" ||
+    if (afterList.previousElementSibling?.tagName !== "UL" || getComputedStyle(afterList).marginTop !== "12px" ||
         !literal.classList.contains("rsi-md-literal") || getComputedStyle(literal).marginTop !== "0px") {
       throw Error("Only prose after the first block adds a paragraph gap");
     }
@@ -23584,8 +23588,8 @@ async function checkStreamingMarkdown(page) {
       fenceStable, tableResult, ended, invalid, endsAtQuote, controlMutations};
   });
   assert.deepEqual(observed,{
-    headings:[['H2',7],['H3',5],['H4',4],['H5',0],['H6',0],['H6',0]],
-    topMargins:[0,16,16,16],
+    headings:[['H2',6],['H3',3],['H4',2],['H5',0],['H6',0],['H6',0]],
+    topMargins:[0,12,12,12],
     replaced:0, focused:true, copied:'answer()', sameAfterReasoning:true, mismatch:null, reset:true,
     fenceStable:{fenceReplacements:0,copies:Array(7).fill(true)}, tableResult:{
       heads:[['col','left'],['col','center'],['col','start'],['col','right']],
@@ -29421,7 +29425,8 @@ async function checkTeamBoard(context, origin, locale) {
     assert.equal(await panel.locator(".rsi-team-detail").count(),0);
     await page.evaluate(() => { window.__E2E__.holdTeamDetail = false; });
     await page.setViewportSize({width:390,height:844});
-    if (!await panel.isVisible()) await page.locator('[data-action="toggle-session-panel"]').click();
+    await panel.waitFor({state:"hidden"});
+    await page.locator('[data-action="toggle-session-panel"]').click();
     await row.hover();
     await page.locator("#rsi-team-hover").getByText("Read proposal 2/3").waitFor();
     const narrowReads = await countReads();
