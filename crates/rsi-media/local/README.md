@@ -45,6 +45,8 @@ chunks check that length. An unknown-length stream checks the effective
 limit as it grows. Admission reserves one of 64 live uploads. Buffering needs no I/O slot. Each
 flush and final publication waits for one of 16 workers. The upload retains
 the staging lease through writer deactivation and any outstanding disk work.
+The last writer or upload releases that shared lock explicitly. A duplicate
+descriptor held during process launch cannot delay the next orphan sweep.
 Cancellation while waiting unlinks the temporary file. Once dispatched, a
 worker finishes its own operation and cleans up even if the caller has gone.
 Only the final worker can publish. An exclusive startup sweep removes orphans

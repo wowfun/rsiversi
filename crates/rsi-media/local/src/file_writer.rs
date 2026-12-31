@@ -82,7 +82,7 @@ pub struct LocalAttachmentWriter {
 struct AttachmentStore {
     files_dir: native::Directory,
     staging_dir: native::Directory,
-    _staging_lease: File,
+    staging_lease: File,
     quota: OnceCell<Quota>,
     max_store_bytes: u64,
     max_objects: usize,
@@ -90,6 +90,13 @@ struct AttachmentStore {
     io: Arc<tokio::sync::Semaphore>,
     #[cfg(test)]
     flush_tasks: AtomicU64,
+}
+
+impl Drop for AttachmentStore {
+    fn drop(&mut self) {
+        // A concurrent process launch can retain the open file description after close.
+        let _ = self.staging_lease.unlock();
+    }
 }
 
 #[derive(Debug)]
@@ -167,7 +174,7 @@ impl LocalAttachmentWriter {
             store: Arc::new(AttachmentStore {
                 files_dir,
                 staging_dir,
-                _staging_lease: lock_file,
+                staging_lease: lock_file,
                 quota: OnceCell::new(),
                 max_store_bytes: config
                     .maximum_store_bytes
@@ -878,7 +885,11 @@ mod tests {
         let root = temp.path().join("attachments");
         let staging = root.join(".staging");
         let marker = staging.join(PUBLISH_LOCK_NAME);
-        drop(LocalAttachmentWriter::open(root.clone()).await.unwrap());
+        let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+        // A concurrent fork can retain the open file description until exec.
+        #[cfg(unix)]
+        let _inherited = writer.store.staging_lease.try_clone().unwrap();
+        drop(writer);
         let orphan = staging.join(".upload.42.1.tmp");
         std::fs::write(&orphan, b"orphan").unwrap();
         drop(LocalAttachmentWriter::open(root.clone()).await.unwrap());
@@ -938,14 +949,16 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().join("attachments");
         let writer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
-        let mut sink = writer
-            .begin_publish(FilePublishOptions::new("kept.txt").unwrap(), Some(4))
+        let mut sink = start(&writer).await;
+        sink.write_chunk(&vec![1; WRITE_COALESCE_BYTES + 1])
             .await
             .unwrap();
-        sink.write_chunk(b"kept").await.unwrap();
         drop(writer);
+        assert_eq!(staged_count(&root), 1);
         let _peer = LocalAttachmentWriter::open(root.clone()).await.unwrap();
+        assert_eq!(staged_count(&root), 1);
         let published = sink.finish().await.unwrap();
+        assert_eq!(staged_count(&root), 0);
         let reader = LocalAttachmentReader::open(root).await.unwrap();
         reader.verify(&published).await.unwrap();
     }
