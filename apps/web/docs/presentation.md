@@ -30,8 +30,8 @@ for the transcript and composer in both phases. Adding, removing or
 changing a frame preserves the focused prompt and its selection.
 
 The owned workbench uses a nine-layer `--rsi-*` semantic style architecture:
-base reset and window-drag guards, three-weight Montserrat (`300`, `400`, `500`)
-brand typography, `@supports (corner-shape: superellipse(1.5))` concentric corners
+base reset and window-drag guards, Montserrat Medium (`500`) for the sidebar
+brand, `@supports (corner-shape: superellipse(1.5))` concentric corners
 (pairing `corner-shape: round` on circular and capsule controls), light/dark
 static and semantic alias tokens, focus rings, onboarding surface styles,
 registered `@property`

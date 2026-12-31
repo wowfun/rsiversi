@@ -15,6 +15,13 @@ import {
 
 const webDir = dirname(fileURLToPath(new URL("../package.json", import.meta.url)));
 
+function checkBrandFont(files, styles) {
+  const fonts = [...files.keys()].filter(path => /\/montserrat-.*\.woff2$/.test(path));
+  assert.deepEqual(fonts, ["assets/montserrat-medium.woff2"]);
+  assert.ok(files.has("assets/Montserrat-OFL.txt"));
+  assert.match(styles, /@font-face\s*\{[^}]*montserrat-medium\.woff2[^}]*font-weight:\s*500/);
+}
+
 test("zero-WASM launcher bundle contains no WASM, Worker, or IndexedDB draft storage and builds without Cargo", async () => {
   for (const script of ["app.js", "build.mjs"]) {
     const check = spawnSync(process.execPath, ["--check", join(webDir, script)], {
@@ -56,6 +63,7 @@ test("the HTML and XLS frame excludes inline document controls", async () => {
 test("development workbench keeps shared preview styles in the shell", async () => {
   const files = await compileOwnedWorkbenchAssets();
   const styles = files.get("assets/workbench.css").toString();
+  checkBrandFont(files, styles);
   assert.match(styles, /\.source-find/);
   assert.match(styles, /\.sheet-toolbar/);
   assert.doesNotMatch(styles, /@import\b/);
@@ -70,6 +78,7 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   assert.match(files.get("index.html").toString(), /data-rsi-version="1\.2\.3\+&quot;test&amp;&lt;build"/);
   assert.ok(files.has("assets/workbench.css"));
   const styles = files.get("assets/workbench.css").toString();
+  checkBrandFont(files, styles);
   assert.match(styles, /\.source-find/);
   assert.doesNotMatch(styles, /@import\b/);
   assert.equal(files.has("assets/icons.svg"), false, "workbench controls own their inline SVGs");

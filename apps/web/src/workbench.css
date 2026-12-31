@@ -1,23 +1,7 @@
 @import "./code-font.css";
 @import "../viewers/preview.css";
 
-/* Layer 1: Brand fonts (3 weights of Montserrat) */
-@font-face {
-  font-family: Montserrat;
-  src: url("./montserrat-light.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 300;
-  font-display: swap;
-}
-
-@font-face {
-  font-family: Montserrat;
-  src: url("./montserrat-regular.woff2") format("woff2");
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-}
-
+/* Layer 1: Sidebar brand */
 @font-face {
   font-family: Montserrat;
   src: url("./montserrat-medium.woff2") format("woff2");
@@ -79,13 +63,9 @@
   --rsi-font-size: 14px;
   --rsi-terminal-font-size: 13px;
   --rsi-system-fonts: -apple-system, BlinkMacSystemFont, "Segoe UI", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Helvetica, sans-serif;
-  --rsi-brand-fonts: "Montserrat", var(--rsi-system-fonts);
   --rsi-text-font: var(--rsi-system-fonts);
   --rsi-terminal-font: var(--rsi-mono-fonts);
-  --rsi-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
   --rsi-transition-fast: 0.1s;
-  --rsi-transition-duration: 0.2s;
-  --rsi-transition-slow: 0.3s;
   --rsi-radius-xs: calc(3px * var(--rsi-corner-radius-scale));
   --rsi-radius-sm: calc(6px * var(--rsi-corner-radius-scale));
   --rsi-radius-md: calc(9px * var(--rsi-corner-radius-scale));
@@ -104,11 +84,7 @@
   --rsi-static-red-600: rgb(236, 19, 19);
   --rsi-static-violet-file: rgb(139, 118, 246);
   --rsi-static-neutral-00: rgb(255, 255, 255);
-  --rsi-static-neutral-200: rgb(229, 229, 229);
-  --rsi-static-neutral-300: rgb(212, 212, 212);
   --rsi-static-neutral-400: rgb(162, 164, 166);
-  --rsi-static-neutral-600: rgb(84, 85, 87);
-  --rsi-static-neutral-700: rgb(60, 60, 61);
   --rsi-static-neutral-bluish-300: rgb(207, 211, 214);
 
   /* Semantic surfaces and inks */
@@ -165,14 +141,12 @@
 
   /* Shadows and elevation */
   --rsi-shadow-lv1: 0 2px 4px 0 rgba(0, 0, 0, 0.05);
-  --rsi-shadow-lv2: 0 4px 12px 0 rgba(0, 0, 0, 0.02), 0 2px 8px 0 rgba(0, 0, 0, 0.04);
   --rsi-shadow-lv3: 0 0 1px 0 rgba(0, 0, 0, 0.2), 0 0 4px 0 rgba(0, 0, 0, 0.02), 0 12px 32px 0 rgba(0, 0, 0, 0.08);
   --rsi-elevation-stroke-color: var(--rsi-border-l4);
 
   /* Typography delta tokens */
   --rsi-content-font-delta: calc(var(--rsi-font-size, 14px) - 14px);
   --rsi-content-font-size-secondary: min(calc(var(--rsi-font-size, 14px) - 1px), max(13px, calc(var(--rsi-font-size, 14px) - 2px)));
-  --rsi-code-font-delta: calc(var(--rsi-code-font-size, 11px) - 11px);
 
   /* HoverCard dark-in-both-themes & theme-adaptive illustration tokens */
   --rsi-hovercard-bg: rgb(44, 44, 46);
@@ -183,10 +157,7 @@
   --rsi-illustration-backing: light-dark(#cad2db, #43454a);
   --rsi-illustration-surface: light-dark(#edf0f4, #61666b);
   --rsi-illustration-detail: light-dark(#cad2db, #81858c);
-  --rsi-illustration-inset: light-dark(#edf0f4, #43454a);
   --rsi-illustration-shadow: light-dark(#edf0f4, #43454a);
-  --rsi-tile-blue-bg: light-dark(rgba(65, 118, 230, 0.08), rgba(86, 134, 254, 0.14));
-  --rsi-tile-blue-fill: light-dark(rgba(65, 118, 230, 0.18), rgba(122, 170, 255, 0.24));
 
   /* Onboarding palette */
   --rsi-onboarding-accent: rgb(57, 100, 254);
@@ -1106,33 +1077,6 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   font-size: 11px;
   font-weight: 500;
 }
-.rsi-session-pin-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  color: var(--rsi-text-tertiary);
-}
-.rsi-session-pin-mark .rsi-icon {
-  width: 12px;
-  height: 12px;
-  fill: currentColor;
-}
-.rsi-session-rename-input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 24px;
-  padding: 0 6px;
-  border: 0.5px solid var(--rsi-border-l4);
-  border-radius: var(--rsi-radius-sm);
-  background: var(--rsi-surface-layer-2);
-  color: var(--rsi-text);
-  font: inherit;
-  font-size: 13px;
-  line-height: 22px;
-}
-
 .rsi-row-preview {
   overflow: auto;
   scroll-padding-block: 4px;
@@ -2362,9 +2306,6 @@ button.rsi-float-title {
 }
 .rsi-inline-preview {
   --canvas-bg: light-dark(#eceff4, #12151a);
-  --add-bg: light-dark(#e6f8ec, #1b3626);
-  --del-bg: light-dark(#fdeaea, #3c1e22);
-  --warn-bg: light-dark(#fff6df, #3b3015);
   overflow: hidden;
   contain: layout style;
 }
@@ -2555,13 +2496,6 @@ button.rsi-float-title {
 }
 @media (width < 768px) and (pointer: coarse) {
   .rsi-dock-header [data-dock-action="fullscreen"] { display: none; }
-}
-
-.rsi-leaf-toggle {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 0.9rem;
 }
 
 .rsi-task-row {
@@ -4642,7 +4576,6 @@ button:is(.rsi-workspace-name, .rsi-disclosure, .rsi-workspace-draft, .rsi-works
     padding-inline: 3px 0;
   }
   .rsi-pane-left.is-rail { width: 61px; padding-inline: 8px; }
-  .rsi-pane-left.is-rail.is-sliding > * { animation: none; }
   .rsi-pane-left.is-rail :is(button.rsi-new-session, .rsi-panel-list > button, .rsi-panel-list > .rsi-panel-row > button) {
     width: 45px;
     min-width: 45px;
@@ -5049,7 +4982,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   & li > :is(ul, ol) { margin-block-start: 4px; }
 }
 .rsi-md-literal, .rsi-entry-body p { white-space: pre-wrap; }
-.rsi-entry-body blockquote, .rsi-plan-body blockquote {
+.rsi-entry-body blockquote {
   margin: 16px 0 0;
   position: relative;
   padding-inline-start: 16px;
@@ -7358,7 +7291,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   overflow-wrap: anywhere;
 }
 
-.rsi-settings-short { display: none; }
 .rsi-settings-navigation {
   grid-area: tabs;
   display: flex;
@@ -9714,33 +9646,6 @@ select.rsi-models-input {
   }
 }
 
-.rsi-provider-meta {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.rsi-grid-2 {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.rsi-grid-3 {
-  display: grid;
-  grid-template-columns: 2fr 1fr 1fr;
-  gap: 8px;
-  align-items: end;
-}
-
-@media (max-width: 640px) {
-  .rsi-grid-2,
-  .rsi-grid-3 {
-    grid-template-columns: 1fr;
-  }
-}
-
 .rsi-inline-row {
   display: flex;
   align-items: center;
@@ -9797,7 +9702,7 @@ select.rsi-models-input {
 }
 
 @media (pointer: coarse) {
-  [data-section="provider-editor"] :is(button, .rsi-input, .rsi-select, .rsi-leaf-toggle) {
+  [data-section="provider-editor"] :is(button, .rsi-input, .rsi-select) {
     min-height: 44px;
   }
   [data-section="provider-editor"] button { min-width: 44px; }
@@ -9813,13 +9718,6 @@ select.rsi-models-input {
 .rsi-field label, .rsi-surface-body label.rsi-field > span {
   font-size: 0.85rem;
   font-weight: 600;
-}
-
-.rsi-modal-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-  margin-top: 4px;
 }
 
 .rsi-surface-strip {
@@ -11798,10 +11696,6 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   overflow-y: auto;
 }
 .rsi-tool-details-item,
-.rsi-tool-details-empty {
-  margin: 0;
-  padding: 10px 14px;
-}
 .rsi-tool-details-item + .rsi-tool-details-item {
   border-top: 0.5px solid var(--rsi-border-l2);
 }
@@ -13507,13 +13401,6 @@ button.rsi-history-notice { cursor: pointer; }
   padding: 0 4px;
   font-size: 12px;
   white-space: nowrap;
-}
-.rsi-plugin-toggle-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 .rsi-plugin-section {
   display: flex;
@@ -15594,27 +15481,6 @@ button.rsi-history-notice { cursor: pointer; }
   overflow: hidden;
 }
 
-.rsi-session-group-bar {
-  display: flex;
-  gap: 4px;
-  padding: 2px 8px 6px;
-}
-.rsi-session-group-btn {
-  flex: 1;
-  padding: 3px 6px;
-  border: 1px solid var(--rsi-border);
-  border-radius: var(--rsi-radius-sm);
-  background: transparent;
-  color: var(--rsi-text-muted);
-  font: inherit;
-  font-size: 12px;
-  cursor: pointer;
-}
-.rsi-session-group-btn.is-active {
-  background: var(--rsi-surface-muted);
-  color: var(--rsi-text);
-  font-weight: 500;
-}
 .rsi-session-flat-tree {
   contain: layout style;
 }

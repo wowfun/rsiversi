@@ -121,8 +121,8 @@ check these versions during package admission. The build checks the root documen
 The launcher reads that document's meta tag. The workbench imports the
 same wire declaration at build time.
 
-The workbench bundles Montserrat Light (`300`), Regular (`400`), and Medium
-(`500`) webfonts alongside the Montserrat font license and third-party notices.
+The workbench bundles only the Montserrat weight used by the
+[sidebar brand](presentation.md), with the font license and third-party notices.
 Both notices are available as plain text beside the document assets. The
 launcher document (`index.html`, `app.js`) localizes its status, recovery, and
 device-receipt login copy across `en` and `zh-CN` from browser language
