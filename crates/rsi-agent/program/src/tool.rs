@@ -1,4 +1,4 @@
-use crate::{ProgramError, ProgramRpc, ProgramRuntime, ProgramRuntimeContract};
+use crate::{ProgramError, ProgramRuntime, ProgramRuntimeContract};
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{ContributionResult, PromptInput};
 use rsi_agent_prompt_assembly::{
@@ -15,7 +15,6 @@ use rsi_tools_protocol::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use tokio_util::sync::CancellationToken;
 
 /// Adds the foreground program coordinator to an Agent catalog.
 #[derive(Clone, Copy, Debug, Default)]
@@ -144,35 +143,6 @@ struct Arguments<T> {
     sandbox_permissions: Option<rsi_sandbox::SandboxMode>,
     justification: Option<T>,
 }
-#[derive(Debug)]
-struct ToolRpc(Arc<ProgramToolCalls>);
-#[async_trait]
-impl ProgramRpc for ToolRpc {
-    fn definitions(&self) -> Value {
-        Value::Array(
-            self.0
-                .0
-                .definitions()
-                .iter()
-                .map(|definition| Value::from(definition.name()))
-                .collect(),
-        )
-    }
-    async fn call(
-        &self,
-        method: String,
-        arguments: Value,
-        cancellation: CancellationToken,
-    ) -> Result<Value, ProgramError> {
-        let result = self
-            .0
-            .0
-            .call(method, arguments, cancellation)
-            .await
-            .map_err(ProgramError::from)?;
-        serde_json::to_value(result).map_err(|error| ProgramError::Failed(error.to_string()))
-    }
-}
 #[async_trait]
 impl ToolExecutor for Tool {
     async fn prepare(
@@ -234,7 +204,7 @@ impl ToolExecutor for Tool {
                 timeout_ms,
                 &execution,
                 scope,
-                Arc::new(ToolRpc(calls)),
+                Arc::clone(&calls.0),
                 execution.take_prepared_process()?,
             )
             .await

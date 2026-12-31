@@ -103,16 +103,16 @@ struct Rpc {
     uncertain: bool,
 }
 #[async_trait]
-impl ProgramRpc for Rpc {
-    fn definitions(&self) -> Value {
-        json!([])
+impl ProgramToolDispatcher for Rpc {
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
+        Arc::default()
     }
     async fn call(
         &self,
         _: String,
         args: Value,
         cancellation: CancellationToken,
-    ) -> Result<Value, ProgramError> {
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
         self.entered.fetch_add(1, Ordering::SeqCst);
         self.notified.notify_one();
         if self.blocked {
@@ -120,18 +120,18 @@ impl ProgramRpc for Rpc {
         }
         self.settled.fetch_add(1, Ordering::SeqCst);
         if self.uncertain {
-            Err(ProgramError::OutcomeUnknown)
+            Err(rsi_tools_protocol::ToolError::OutcomeUnknown)
         } else {
-            Ok(args)
+            ToolResult::new(args, vec![], false).map(Arc::new)
         }
     }
 }
-fn request(rpc: Arc<dyn ProgramRpc>) -> Request {
+fn request(rpc: Arc<dyn ProgramToolDispatcher>) -> Request {
     Request {
         scope: None,
         script: "42".into(),
         maximum_subcalls: 1024,
-        definitions: json!([]),
+        definitions: rpc.definitions(),
         rpc,
     }
 }
@@ -485,7 +485,12 @@ async fn abort_mid_drain_preserves_the_original_handler_until_it_finishes() {
             polls.fetch_add(1, Ordering::SeqCst);
             entered.cancel();
             release.cancelled().await;
-            (1, Ok(Value::Null))
+            (
+                1,
+                Ok(Arc::new(
+                    ToolResult::new(Value::Null, vec![], false).unwrap(),
+                )),
+            )
         }
         .boxed()
     };
@@ -629,7 +634,10 @@ async fn rpc_ids_increase_even_after_the_first_reply_is_written() {
     let bytes = port.written.lock().unwrap();
     let start = 4 + u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
     let reply: Value = serde_json::from_slice(&bytes[start + 4..]).unwrap();
-    assert_eq!(reply, json!({"type":"reply", "id":1, "value":null}));
+    assert_eq!(
+        reply,
+        json!({"type":"reply", "id":1, "value":{"value":null,"content":[],"is_error":false,"enforcement":[]}})
+    );
 }
 
 #[tokio::test]
@@ -675,7 +683,10 @@ async fn fragmented_duplex_preserves_reply_and_exact_result_bound() {
         let rpc = Arc::new(Rpc::default());
         let mut req = request(rpc.clone());
         req.script = "return {text: '中\\n\\\"'};".into();
-        req.definitions = json!([{"name":"echo", "schema":{"text":"中\n\""}}]);
+        req.definitions =
+            Arc::new([
+                ToolDefinition::new("echo", "Private schema", json!({"text":"中\n\""})).unwrap(),
+            ]);
         let value =
             Value::String("中".repeat((MAXIMUM_RESULT - 2) / 3) + "xx" + &"x".repeat(extra));
         assert_eq!(
@@ -709,13 +720,13 @@ async fn fragmented_duplex_preserves_reply_and_exact_result_bound() {
         assert_eq!(
             output[0],
             json!({
-                "type":"start", "script":req.script, "definitions":req.definitions,
+                "type":"start", "script":req.script, "definitions":["echo"],
                 "maximum_calls":MAXIMUM_PROGRAM_OUTSTANDING_CALLS,
             })
         );
         assert_eq!(
             output[1],
-            json!({"type":"reply","id":1,"value":{"text":"中\n\""}})
+            json!({"type":"reply","id":1,"value":{"value":{"text":"中\n\""},"content":[],"is_error":false,"enforcement":[]}})
         );
     }
 }

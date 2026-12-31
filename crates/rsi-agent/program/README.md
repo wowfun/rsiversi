@@ -72,6 +72,13 @@ The Host admits at most 10 outstanding subcalls. Parallel-safe Tools can run
 concurrently. Exclusive Tools run alone in submission order. An
 invocation receives `floor(timeout_ms × 1,024 / 60,000)` attempts, counted
 before dispatch. The default 120-second timeout permits 2,048 attempts.
+The runtime takes the executor's [dispatcher](../turn-protocol/README.md)
+directly. A definition lookup happens before Job admission. The start frame
+writes only the names from that shared catalog. The writer serializes each
+shared Tool result directly into its reply frame. Script errors and unknown
+effects keep separate paths. A callback panic during lookup prevents admission,
+and a panic during a call leaves its outcome unknown.
+
 RPC uses length-prefixed big-endian JSON on the duplex process with a 1 MiB
 frame limit. The receiver checks the length before allocating the body.
 A single writer handles partial writes. The result is limited to 256 KiB

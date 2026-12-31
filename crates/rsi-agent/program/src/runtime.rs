@@ -1,6 +1,7 @@
 use crate::ProgramError;
 use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, future::BoxFuture, stream::FuturesUnordered};
+use rsi_agent_turn_protocol::ProgramToolDispatcher;
 use rsi_jobs::{
     JobControl, JobOutputRead, JobProducer, JobRequest, JobStatus, JobStream, JobTerminal,
     JobsError,
@@ -8,14 +9,12 @@ use rsi_jobs::{
 use rsi_process::{
     DuplexInput, DuplexOutput, DuplexProcess, DuplexProcessSpec, ManagedDuplexProcess,
 };
+use rsi_tools_protocol::{ToolDefinition, ToolResult};
 use serde::Deserialize;
 use serde_json::Value;
-use std::{
-    fmt,
-    sync::{
-        Arc, OnceLock,
-        atomic::{AtomicBool, Ordering},
-    },
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -24,21 +23,6 @@ pub const MAXIMUM_FRAME: usize = 1024 * 1024;
 use rsi_agent_session_protocol::{
     MAXIMUM_PROGRAM_OUTSTANDING_CALLS, MAXIMUM_PROGRAM_RESULT_BYTES as MAXIMUM_RESULT,
 };
-
-/// One frozen program's trusted RPC surface, independent of the Node engine.
-#[async_trait]
-pub trait ProgramRpc: fmt::Debug + Send + Sync + 'static {
-    /// Pure descriptions frozen before Jobs admission; a panic refuses admission.
-    fn definitions(&self) -> Value;
-    /// Executes an admitted request with cooperative cancellation. Construction
-    /// or polling panic has an unknown outcome and is never a script reply.
-    async fn call(
-        &self,
-        method: String,
-        arguments: Value,
-        cancellation: CancellationToken,
-    ) -> Result<Value, ProgramError>;
-}
 
 type CompletionSender = watch::Sender<Option<Result<Value, ProgramError>>>;
 type Scope = (
@@ -59,8 +43,8 @@ pub(crate) struct Request {
     pub scope: Option<Scope>,
     pub script: String,
     pub maximum_subcalls: u64,
-    pub definitions: Value,
-    pub rpc: Arc<dyn ProgramRpc>,
+    pub definitions: Arc<[ToolDefinition]>,
+    pub rpc: Arc<dyn ProgramToolDispatcher>,
 }
 #[derive(Debug)]
 pub(crate) struct Producer {
@@ -208,12 +192,13 @@ enum HostFrame<'a> {
         script: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         bindings: Option<Value>,
-        definitions: &'a Value,
+        #[serde(serialize_with = "binding_names")]
+        definitions: &'a [ToolDefinition],
         maximum_calls: usize,
     },
     Reply {
         id: u64,
-        value: Value,
+        value: &'a ToolResult,
     },
     #[serde(rename = "reply")]
     Rejected {
@@ -221,7 +206,14 @@ enum HostFrame<'a> {
         error: String,
     },
 }
-type Calls = FuturesUnordered<BoxFuture<'static, (u64, Result<Value, ProgramError>)>>;
+fn binding_names<S: serde::Serializer>(
+    tools: &[ToolDefinition],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.collect_seq(tools.iter().map(ToolDefinition::name))
+}
+
+type Calls = FuturesUnordered<BoxFuture<'static, (u64, Result<Arc<ToolResult>, ProgramError>)>>;
 type Spawn = BoxFuture<'static, Result<ManagedDuplexProcess, ProgramError>>;
 
 struct ProgramOutput {
@@ -450,7 +442,7 @@ async fn run_exchange(
             biased;
             () = cancel.cancelled() => return Err("program cancelled".into()),
             Some((id, value)) = calls.next(), if !calls.is_empty() => {
-                let reply = match value {
+                let reply = match &value {
                     Ok(value) => HostFrame::Reply { id, value },
                     Err(ProgramError::OutcomeUnknown) => return Err(ProgramError::OutcomeUnknown),
                     Err(error) => HostFrame::Rejected { id, error: error.to_string() },
@@ -472,7 +464,7 @@ async fn run_exchange(
                         let handler = request.rpc.clone();
                         let cancellation = rpc_cancel.clone();
                         calls.push(async move {
-                            let result = contain(async move { handler.call(method, arguments, cancellation).await }).await;
+                            let result = contain(async move { handler.call(method, arguments, cancellation).await.map_err(ProgramError::from) }).await;
                             (id, result)
                         }.boxed());
                     }

@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 #[async_trait]
 pub trait ProgramToolDispatcher: fmt::Debug + Send + Sync + 'static {
     /// Exact eligible definitions in the frozen claim catalog.
-    fn definitions(&self) -> &[ToolDefinition];
+    fn definitions(&self) -> Arc<[ToolDefinition]>;
     /// Admits one internal call; dropping a waiter does not erase admitted work.
     async fn call(
         &self,

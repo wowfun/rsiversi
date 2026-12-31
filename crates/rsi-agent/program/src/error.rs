@@ -4,11 +4,11 @@ use std::fmt;
 /// Program engine failure, independent of script-visible JSON replies.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProgramError {
-    /// Known cancellation from a Tool or Turn-service boundary.
+    /// Known cancellation from a Tool boundary.
     Cancelled,
-    /// A Tool or Turn service refused capacity admission.
+    /// A Tool service refused capacity admission.
     Capacity,
-    /// A Tool or Turn service rejected the request as invalid.
+    /// A Tool service rejected the request as invalid.
     InvalidInput(String),
     /// Known script, protocol, admission or execution failure.
     Failed(String),
@@ -66,20 +66,6 @@ impl From<rsi_tools_protocol::ToolError> for ProgramError {
         }
     }
 }
-impl From<rsi_agent_turn_protocol::TurnError> for ProgramError {
-    fn from(value: rsi_agent_turn_protocol::TurnError) -> Self {
-        match value {
-            rsi_agent_turn_protocol::TurnError::Cancelled => Self::Cancelled,
-            rsi_agent_turn_protocol::TurnError::Capacity => Self::Capacity,
-            rsi_agent_turn_protocol::TurnError::Invalid(message) => Self::InvalidInput(message),
-            rsi_agent_turn_protocol::TurnError::ExecutionOutcomeUnknown
-            | rsi_agent_turn_protocol::TurnError::DomainOutcomeUnknown { .. } => {
-                Self::OutcomeUnknown
-            }
-            error => Self::Failed(error.to_string()),
-        }
-    }
-}
 impl From<ProgramError> for rsi_tools_protocol::ToolError {
     fn from(value: ProgramError) -> Self {
         match value {
@@ -96,37 +82,15 @@ impl From<ProgramError> for rsi_tools_protocol::ToolError {
 mod tests {
     use super::*;
     #[test]
-    fn typed_turn_uncertainty_survives_program_and_tool_projection() {
-        use rsi_agent_turn_protocol::TurnError;
-        for error in [
-            TurnError::ExecutionOutcomeUnknown,
-            TurnError::DomainOutcomeUnknown {
-                request_id: "exact-request".into(),
-            },
-        ] {
-            assert_eq!(
-                rsi_tools_protocol::ToolError::from(ProgramError::from(error)),
-                rsi_tools_protocol::ToolError::OutcomeUnknown
-            );
-        }
-    }
-    #[test]
-    fn known_refusals_survive_setup_projection() {
-        use rsi_agent_turn_protocol::TurnError;
+    fn dispatcher_failures_survive_program_and_tool_projection() {
         use rsi_tools_protocol::ToolError;
-        for (turn, expected) in [
-            (TurnError::Cancelled, ToolError::Cancelled),
-            (TurnError::Capacity, ToolError::Capacity),
-            (
-                TurnError::Invalid("known refusal".into()),
-                ToolError::InvalidInput("known refusal".into()),
-            ),
+        for error in [
+            ToolError::Cancelled,
+            ToolError::Capacity,
+            ToolError::InvalidInput("known refusal".into()),
+            ToolError::OutcomeUnknown,
         ] {
-            assert_eq!(ToolError::from(ProgramError::from(turn)), expected);
-            assert_eq!(
-                ToolError::from(ProgramError::from(expected.clone())),
-                expected
-            );
+            assert_eq!(ToolError::from(ProgramError::from(error.clone())), error);
         }
     }
     #[test]

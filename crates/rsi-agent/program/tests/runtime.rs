@@ -1,17 +1,27 @@
 #![cfg(target_os = "linux")]
 use async_trait::async_trait;
 use futures_util::FutureExt as _;
-use rsi_agent_program::{
-    AdmittedProgram, ProgramRpc, ProgramRuntimeContract, ProgramRuntimeFactory,
-};
+use rsi_agent_program::{AdmittedProgram, ProgramRuntimeContract, ProgramRuntimeFactory};
+use rsi_agent_turn_protocol::ProgramToolDispatcher;
 use rsi_jobs::{JobScopeAuthority, JobScopeId, JobStatus, Jobs, JobsContract};
 use rsi_meta::{FiberHandle, PluginFactory, ResolvedFactory, Runtime, UpdateMode};
 use rsi_sandbox::{SandboxContract, SandboxMode};
-use rsi_tools_protocol::{ToolExecution, ToolExecutionExtensions, ToolExecutionPolicy, ToolStart};
+use rsi_tools_protocol::{
+    ToolDefinition, ToolError, ToolExecution, ToolExecutionExtensions, ToolExecutionPolicy,
+    ToolResult, ToolStart,
+};
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+
+fn tools<const N: usize>(names: [&str; N]) -> Arc<[ToolDefinition]> {
+    Arc::new(names.map(|name| {
+        ToolDefinition::new(name, "", json!({"type":"object"}))
+            .unwrap()
+            .with_program_role(rsi_tools_protocol::ToolProgramRole::Callable)
+    }))
+}
 
 struct Fixture {
     runtime: Runtime,
@@ -27,9 +37,9 @@ struct PanickingEffect {
     construction: bool,
     effects: std::sync::atomic::AtomicUsize,
 }
-impl ProgramRpc for PanickingEffect {
-    fn definitions(&self) -> Value {
-        json!(["effect"])
+impl ProgramToolDispatcher for PanickingEffect {
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
+        tools(["effect"])
     }
     fn call<'life0, 'async_trait>(
         &'life0 self,
@@ -38,7 +48,7 @@ impl ProgramRpc for PanickingEffect {
         _: CancellationToken,
     ) -> std::pin::Pin<
         Box<
-            dyn std::future::Future<Output = Result<Value, rsi_agent_program::ProgramError>>
+            dyn std::future::Future<Output = rsi_tools_protocol::Result<Arc<ToolResult>>>
                 + Send
                 + 'async_trait,
         >,
@@ -98,8 +108,8 @@ async fn actual_node_cannot_retry_panicked_effect_in_construction_or_polling() {
 #[derive(Debug)]
 struct DefinitionsPanic;
 #[async_trait]
-impl ProgramRpc for DefinitionsPanic {
-    fn definitions(&self) -> Value {
+impl ProgramToolDispatcher for DefinitionsPanic {
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
         panic!("injected pure definitions panic");
     }
     async fn call(
@@ -107,7 +117,7 @@ impl ProgramRpc for DefinitionsPanic {
         _: String,
         _: Value,
         _: CancellationToken,
-    ) -> Result<Value, rsi_agent_program::ProgramError> {
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
         unreachable!()
     }
 }
@@ -154,23 +164,23 @@ struct Noncooperative {
     pid: std::sync::atomic::AtomicUsize,
 }
 #[async_trait]
-impl ProgramRpc for Noncooperative {
-    fn definitions(&self) -> Value {
-        json!(["gate"])
+impl ProgramToolDispatcher for Noncooperative {
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
+        tools(["gate"])
     }
     async fn call(
         &self,
         _: String,
         args: Value,
         _: CancellationToken,
-    ) -> Result<Value, rsi_agent_program::ProgramError> {
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
         self.pid.store(
             usize::try_from(args["pid"].as_u64().unwrap()).unwrap(),
             std::sync::atomic::Ordering::SeqCst,
         );
         self.entered.notify_one();
         self.release.cancelled().await;
-        Err("handler released".into())
+        Err(ToolError::Execution("handler released".into()))
     }
 }
 
@@ -278,7 +288,7 @@ impl Fixture {
             bindings: Arc::default(),
         })
     }
-    async fn prepare(&self, script: &str, rpc: Arc<dyn ProgramRpc>) -> AdmittedProgram {
+    async fn prepare(&self, script: &str, rpc: Arc<dyn ProgramToolDispatcher>) -> AdmittedProgram {
         self.prepare_with_token(script, rpc, CancellationToken::new())
             .await
     }
@@ -309,7 +319,7 @@ impl Fixture {
     async fn prepare_with_token(
         &self,
         script: &str,
-        rpc: Arc<dyn ProgramRpc>,
+        rpc: Arc<dyn ProgramToolDispatcher>,
         cancellation: CancellationToken,
     ) -> AdmittedProgram {
         let execution = self.execution(
@@ -347,18 +357,18 @@ impl Fixture {
 #[derive(Debug, Default)]
 struct Echo;
 #[async_trait]
-impl ProgramRpc for Echo {
-    fn definitions(&self) -> Value {
-        json!(["echo"])
+impl ProgramToolDispatcher for Echo {
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
+        tools(["echo"])
     }
     async fn call(
         &self,
         method: String,
         value: Value,
         _: CancellationToken,
-    ) -> Result<Value, rsi_agent_program::ProgramError> {
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
         assert_eq!(method, "echo");
-        Ok(value)
+        ToolResult::new(value, vec![], false).map(Arc::new)
     }
 }
 #[tokio::test]
@@ -367,7 +377,7 @@ async fn real_node_frames_large_results_and_keeps_curated_output() {
     let fixture = Fixture::new().await;
     let handler = Arc::new(Echo);
     let retained = Arc::downgrade(&handler);
-    let mut program = fixture.prepare("const v = await tools.echo({text:'汉'.repeat(24000)}); ({bytes: Buffer.byteLength(v.text), pid: process.pid, inherited: process.env.NODE_OPTIONS ?? null});", handler).await;
+    let mut program = fixture.prepare("const v = await tools.echo({text:'汉'.repeat(24000)}); ({bytes: Buffer.byteLength(v.value.text), pid: process.pid, inherited: process.env.NODE_OPTIONS ?? null});", handler).await;
     program.start().unwrap();
     let value = tokio::time::timeout(Duration::from_secs(5), program.result())
         .await
@@ -406,7 +416,7 @@ async fn real_node_routes_concurrent_replies_across_utf8_frame_boundaries() {
             r"
 const request = i => ({ i, text: '界'.repeat(i % 2 ? 28000 + i : i) });
 const replies = await Promise.all(Array.from({length: 10}, (_, i) => tools.echo(request(i))));
-replies.every((row, i) => row.i === i && row.text === request(i).text);
+replies.every((row, i) => !row.is_error && row.value.i === i && row.value.text === request(i).text);
 ",
             Arc::new(Echo),
         )
@@ -474,26 +484,26 @@ struct Gate {
     effects: std::sync::atomic::AtomicUsize,
 }
 #[async_trait]
-impl ProgramRpc for Gate {
-    fn definitions(&self) -> Value {
-        json!(["effect", "gate"])
+impl ProgramToolDispatcher for Gate {
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
+        tools(["effect", "gate"])
     }
     async fn call(
         &self,
         method: String,
         _: Value,
         cancellation: CancellationToken,
-    ) -> Result<Value, rsi_agent_program::ProgramError> {
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
         if method == "effect" {
             let n = self
                 .effects
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            return Ok(json!(n + 1));
+            return ToolResult::new(json!(n + 1), vec![], false).map(Arc::new);
         }
         self.entered.notify_one();
         cancellation.cancelled().await;
         self.joined.cancel();
-        Err("cancelled".into())
+        Err(ToolError::Cancelled)
     }
 }
 #[tokio::test]
@@ -504,7 +514,7 @@ async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
     let gate = Arc::new(Gate::default());
     let mut first = fixture
         .prepare(
-            "const retained = await tools.effect({}); retained",
+            "const retained = (await tools.effect({})).value; retained",
             gate.clone(),
         )
         .await;
@@ -518,7 +528,7 @@ async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
 
     let mut program = fixture
         .prepare(
-            "const partial = await tools.effect({}); await tools.gate({}); partial",
+            "const partial = (await tools.effect({})).value; await tools.gate({}); partial",
             gate.clone(),
         )
         .await;
@@ -652,33 +662,33 @@ async fn tool_cancellation_during_confinement_or_after_admission_cannot_launch_n
 #[derive(Debug)]
 struct UncertainRpc;
 #[async_trait]
-impl ProgramRpc for UncertainRpc {
-    fn definitions(&self) -> Value {
-        json!(["effect"])
+impl ProgramToolDispatcher for UncertainRpc {
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
+        tools(["effect"])
     }
     async fn call(
         &self,
         _: String,
         _: Value,
         _: CancellationToken,
-    ) -> Result<Value, rsi_agent_program::ProgramError> {
-        Err(rsi_agent_program::ProgramError::OutcomeUnknown)
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
+        Err(ToolError::OutcomeUnknown)
     }
 }
 #[derive(Debug)]
-struct KnownRefusalRpc(rsi_agent_turn_protocol::TurnError);
+struct KnownRefusalRpc(ToolError);
 #[async_trait]
-impl ProgramRpc for KnownRefusalRpc {
-    fn definitions(&self) -> Value {
-        json!(["effect"])
+impl ProgramToolDispatcher for KnownRefusalRpc {
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
+        tools(["effect"])
     }
     async fn call(
         &self,
         _: String,
         _: Value,
         _: CancellationToken,
-    ) -> Result<Value, rsi_agent_program::ProgramError> {
-        Err(self.0.clone().into())
+    ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
+        Err(self.0.clone())
     }
 }
 #[tokio::test]
@@ -686,9 +696,9 @@ impl ProgramRpc for KnownRefusalRpc {
 async fn actual_node_can_catch_known_rpc_refusals_and_return_a_curated_result() {
     let fixture = Fixture::new().await;
     for refusal in [
-        rsi_agent_turn_protocol::TurnError::Cancelled,
-        rsi_agent_turn_protocol::TurnError::Capacity,
-        rsi_agent_turn_protocol::TurnError::Invalid("known invalid request".into()),
+        ToolError::Cancelled,
+        ToolError::Capacity,
+        ToolError::InvalidInput("known invalid request".into()),
     ] {
         let mut program = fixture
             .prepare(
@@ -773,7 +783,7 @@ async fn typescript_repl_is_local_to_one_agent_and_workspace_with_no_idle_worker
         invalid.result().await,
         Err(rsi_agent_program::ProgramError::Failed(message)) if message.to_lowercase().contains("return")
     ));
-    let first = run(&fixture, "const item: { count: number } = await tools.echo({count:41}); ({answer:item.count,pid:process.pid})").await;
+    let first = run(&fixture, "const item: { count: number } = (await tools.echo({count:41})).value; ({answer:item.count,pid:process.pid})").await;
     assert_eq!(first, 41);
     assert_eq!(
         run(

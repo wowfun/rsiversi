@@ -107,7 +107,7 @@ pub(super) struct Request {
 }
 #[derive(Debug)]
 struct Dispatch {
-    definitions: Vec<ToolDefinition>,
+    definitions: Arc<[ToolDefinition]>,
     sender: mpsc::UnboundedSender<Request>,
     capacity: Arc<Semaphore>,
 }
@@ -124,15 +124,15 @@ pub(super) fn selected_dispatch(
         }
     });
     ProgramToolCalls(Arc::new(Dispatch {
-        definitions,
+        definitions: definitions.into(),
         sender,
         capacity: Arc::new(Semaphore::new(MAXIMUM_PROGRAM_OUTSTANDING_CALLS)),
     }))
 }
 #[async_trait]
 impl ProgramToolDispatcher for Dispatch {
-    fn definitions(&self) -> &[ToolDefinition] {
-        &self.definitions
+    fn definitions(&self) -> Arc<[ToolDefinition]> {
+        Arc::clone(&self.definitions)
     }
     async fn call(
         &self,
@@ -487,11 +487,13 @@ mod tests {
     async fn permits_cover_abandoned_waiters_and_dequeued_calls_until_completion() {
         let (sender, mut receiver) = mpsc::unbounded_channel();
         let dispatch = Dispatch {
-            definitions: vec![
-                ToolDefinition::new("echo", "Echo a value", serde_json::json!({"type":"object"}))
-                    .unwrap()
-                    .with_program_role(ToolProgramRole::Callable),
-            ],
+            definitions: Arc::new([ToolDefinition::new(
+                "echo",
+                "Echo a value",
+                serde_json::json!({"type":"object"}),
+            )
+            .unwrap()
+            .with_program_role(ToolProgramRole::Callable)]),
             sender,
             capacity: Arc::new(Semaphore::new(MAXIMUM_PROGRAM_OUTSTANDING_CALLS)),
         };

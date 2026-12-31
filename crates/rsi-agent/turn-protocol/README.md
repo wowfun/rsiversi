@@ -635,7 +635,9 @@ the demand pending without consuming an allocation. Idle waits subscribe to
 current descendants and tree membership before rechecking state.
 
 `ProgramToolCalls` is an executor-injected Local extension for one live coordinator
-Tool. Its catalog contains only Callable definitions from that claim's pin.
+Tool. Its dispatcher shares one immutable slice of Callable definitions from
+the claim's pin with the program runtime. Each lookup returns the same slice.
+The program may inspect the catalog before admitting a Job.
 `ToolStartAuthorities` also supplies the resident Session's transient `ProgramScope`
 to the started coordinator. The scope carries JSON bindings across successful
 calls under the same confinement and workspace. It cannot authorize work.

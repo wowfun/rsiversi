@@ -32,10 +32,10 @@ impl ToolExecutor for Coordinator {
         let calls = execution
             .extension::<ProgramToolCalls>()
             .expect("exact coordinator capability");
+        let definitions = calls.0.definitions();
+        assert!(Arc::ptr_eq(&definitions, &calls.0.definitions()));
         assert_eq!(
-            calls
-                .0
-                .definitions()
+            definitions
                 .iter()
                 .map(ToolDefinition::name)
                 .collect::<Vec<_>>(),

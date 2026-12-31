@@ -20,7 +20,6 @@ use rsi_meta::{
 };
 use rsi_process::{DuplexProcessContract, DuplexProcessSpec};
 use rsi_tools_protocol::{ToolExecution, ToolProcess};
-pub use runtime::ProgramRpc;
 use serde::Deserialize;
 use serde_json::Value;
 use std::sync::Arc;
@@ -93,7 +92,7 @@ impl ProgramRuntime {
         timeout_ms: u64,
         execution: &ToolExecution,
         scope: &JobScopeAuthority,
-        rpc: Arc<dyn ProgramRpc>,
+        rpc: Arc<dyn rsi_agent_turn_protocol::ProgramToolDispatcher>,
         process: ToolProcess,
     ) -> Result<AdmittedProgram, ProgramError> {
         if !(1..=tool::MAXIMUM_TIMEOUT_MS).contains(&timeout_ms) {
