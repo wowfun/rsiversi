@@ -1,4 +1,4 @@
-use super::{CoordinateError, ExecutionCoordinates, ExecutionLocation, Result};
+use super::{CoordinateError, ExecutionLocation, Result};
 use rsi_api_protocol::HostEpoch;
 use serde::{Deserialize, Serialize};
 
@@ -145,7 +145,7 @@ impl ExecutionReview {
         plan_sequence: Option<std::num::NonZeroU64>,
         workspace: String,
     ) -> Result<Self> {
-        ExecutionCoordinates::new(binding.location.clone(), workspace.clone())?;
+        binding.location.validate_path(&workspace)?;
         Ok(Self {
             binding,
             plan_sequence,

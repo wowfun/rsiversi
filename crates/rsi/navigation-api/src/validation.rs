@@ -2,7 +2,6 @@ use super::{
     ActivityCursor, ApiError, HostEpoch, NavigationCursor, NavigationEntry, NavigationFilter,
     NavigationPage, PinnedEntry, Result, WorkspaceFilter, matches_query, revision,
 };
-use rsi_agent_session_protocol::ExecutionCoordinates;
 use std::collections::BTreeSet;
 
 pub(super) fn entry(
@@ -13,7 +12,9 @@ pub(super) fn entry(
     value.metadata.validate()?;
     let created = revision(&value.created_at_ms)?;
     let activity = revision(&value.last_activity_ms)?;
-    ExecutionCoordinates::new(value.location.clone(), &value.path)
+    value
+        .location
+        .validate_path(&value.path)
         .map_err(|_| ApiError::Invalid("invalid navigation coordinates".into()))?;
     if let Some(cwd) = &value.working_directory {
         if value.location != rsi_agent_session_protocol::ExecutionLocation::Local {
@@ -21,7 +22,9 @@ pub(super) fn entry(
                 "working directory requires a local Session".into(),
             ));
         }
-        ExecutionCoordinates::new(value.location.clone(), cwd)
+        value
+            .location
+            .validate_path(cwd)
             .map_err(|_| ApiError::Invalid("invalid navigation working directory".into()))?;
     }
     if created == 0

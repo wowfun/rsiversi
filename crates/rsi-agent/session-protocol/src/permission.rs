@@ -184,7 +184,9 @@ impl PermissionScope {
             ));
         }
         if let Some(root) = &self.workspace {
-            super::ExecutionCoordinates::new(self.coordinates.location().clone(), root.clone())
+            self.coordinates
+                .location()
+                .validate_path(root)
                 .map_err(|e| SessionError::Invalid(e.to_string()))?;
         }
         Ok(())

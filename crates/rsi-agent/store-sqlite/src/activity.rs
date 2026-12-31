@@ -116,7 +116,7 @@ fn decode_coordinates_key(raw: &str) -> Result<ExecutionCoordinates> {
     let location = if compact.l == "L" {
         ExecutionLocation::Local
     } else if let Some(target) = compact.l.strip_prefix("S:") {
-        let target = ExecutionTargetId::parse(target.to_owned())
+        let target = ExecutionTargetId::parse(target)
             .map_err(|error| StoreError::Corrupt(format!("indexed execution location: {error}")))?;
         ExecutionLocation::Ssh { target }
     } else {
@@ -124,7 +124,7 @@ fn decode_coordinates_key(raw: &str) -> Result<ExecutionCoordinates> {
             "indexed execution location has unsupported tag".into(),
         ));
     };
-    ExecutionCoordinates::new(location, compact.p.into_owned())
+    ExecutionCoordinates::new(location, compact.p)
         .map_err(|error| StoreError::Corrupt(format!("indexed execution coordinates: {error}")))
 }
 fn compact_cut(blanks: &super::blanks::BlankView<'_>, id: SessionId) -> Result<StoreActivityCut> {

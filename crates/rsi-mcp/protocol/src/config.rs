@@ -292,12 +292,10 @@ impl SshStdio {
             cwd,
             environment,
         } = self;
-        rsi_execution::ExecutionCoordinates::new(
-            rsi_execution::ExecutionLocation::Ssh {
-                target: target.clone(),
-            },
-            cwd,
-        )
+        rsi_execution::ExecutionLocation::Ssh {
+            target: target.clone(),
+        }
+        .validate_path(cwd)
         .map_err(|_| "Invalid MCP target working directory")?;
         validate_process_inputs(arguments, environment)?;
         rsi_execution::TargetProgram {

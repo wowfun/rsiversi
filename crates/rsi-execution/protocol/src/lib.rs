@@ -7,7 +7,7 @@ mod binding;
 pub use binding::{ExecutionBinding, ExecutionPlanIdentity, ExecutionReview};
 
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{borrow::Cow, fmt, sync::Arc};
 
 /// Maximum explicit metadata locations: Local plus 256 target grant selections.
 pub const MAXIMUM_EXPLICIT_LOCATIONS: usize = 257;
@@ -46,12 +46,12 @@ impl ExecutionLocations {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
-pub struct ExecutionTargetId(String);
+pub struct ExecutionTargetId(Arc<str>);
 
 impl ExecutionTargetId {
     /// Validates a target identity before retaining externally decoded data.
-    pub fn parse(value: impl Into<String>) -> Result<Self> {
-        let value = value.into();
+    pub fn parse(value: impl AsRef<str>) -> Result<Self> {
+        let value = value.as_ref();
         if value.len() != 32
             || !value
                 .bytes()
@@ -59,7 +59,7 @@ impl ExecutionTargetId {
         {
             return Err(CoordinateError::Target);
         }
-        Ok(Self(value))
+        Ok(Self(value.into()))
     }
 
     /// Returns the stable registry identity, never a host or credential.
@@ -78,7 +78,9 @@ impl<'de> Deserialize<'de> for ExecutionTargetId {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
-        Self::parse(String::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        #[derive(Deserialize)]
+        struct Raw<'a>(#[serde(borrow)] Cow<'a, str>);
+        Self::parse(Raw::deserialize(deserializer)?.0).map_err(serde::de::Error::custom)
     }
 }
 
@@ -114,25 +116,36 @@ impl<'de> Deserialize<'de> for ExecutionLocation {
     }
 }
 
+impl ExecutionLocation {
+    /// Checks a normalized absolute path in this location's namespace without filesystem I/O.
+    pub fn validate_path(&self, path: &str) -> Result<()> {
+        if !rsi_workspace_path::is_normalized_absolute(path)
+            || (matches!(self, Self::Ssh { .. }) && !path.starts_with('/'))
+        {
+            return Err(CoordinateError::Path);
+        }
+        Ok(())
+    }
+}
+
 /// A target-owned canonical directory spelling, without filesystem or grant authority.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 pub struct ExecutionCoordinates {
     location: ExecutionLocation,
-    path: String,
+    path: Arc<str>,
 }
 
 impl ExecutionCoordinates {
     /// Validates coordinates already canonicalized by their owning filesystem.
     /// Lexical validation does not probe or authorize that filesystem.
-    pub fn new(location: ExecutionLocation, path: impl Into<String>) -> Result<Self> {
-        let path = path.into();
-        if !rsi_workspace_path::is_normalized_absolute(&path)
-            || (matches!(location, ExecutionLocation::Ssh { .. }) && !path.starts_with('/'))
-        {
-            return Err(CoordinateError::Path);
-        }
-        Ok(Self { location, path })
+    pub fn new(location: ExecutionLocation, path: impl AsRef<str>) -> Result<Self> {
+        let path = path.as_ref();
+        location.validate_path(path)?;
+        Ok(Self {
+            location,
+            path: path.into(),
+        })
     }
 
     /// Returns the machine identity without resolving a provider.
@@ -152,9 +165,10 @@ impl<'de> Deserialize<'de> for ExecutionCoordinates {
     ) -> std::result::Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct Raw {
+        struct Raw<'a> {
             location: ExecutionLocation,
-            path: String,
+            #[serde(borrow)]
+            path: Cow<'a, str>,
         }
         let raw = Raw::deserialize(deserializer)?;
         Self::new(raw.location, raw.path).map_err(serde::de::Error::custom)
@@ -244,6 +258,23 @@ mod tests {
         }
         // A Linux reader treats a Windows Service's Local path as bounded text.
         assert!(ExecutionCoordinates::new(ExecutionLocation::Local, "C:\\project").is_ok());
+    }
+
+    #[test]
+    fn cloned_coordinates_share_the_target_and_path() {
+        let target = ExecutionTargetId::parse("a".repeat(32)).unwrap();
+        let other = target.clone();
+        assert!(std::ptr::eq(target.as_str(), other.as_str()));
+        let location = ExecutionLocation::Ssh { target };
+        let original =
+            ExecutionCoordinates::new(location, "/projects/large/working/directory").unwrap();
+        let copy = original.clone();
+        assert!(std::ptr::eq(original.path(), copy.path()));
+        let encoded = serde_json::to_string(&original).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ExecutionCoordinates>(&encoded).unwrap(),
+            original
+        );
     }
 
     #[test]

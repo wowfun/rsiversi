@@ -2071,7 +2071,7 @@ impl SessionHeader {
     pub fn new_local(
         session_id: SessionId,
         created_at_ms: u64,
-        canonical_cwd: impl Into<String>,
+        canonical_cwd: impl AsRef<str>,
         agent_preset_id: AgentPresetId,
         settings: FrozenAgentSettings,
     ) -> Result<Self> {

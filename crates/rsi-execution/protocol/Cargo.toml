@@ -13,7 +13,7 @@ schema = ["dep:schemars", "rsi-api-protocol/schema"]
 schemars = { workspace = true, optional = true }
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-workspace-path = { path = "../../rsi-workspace/path" }
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 thiserror.workspace = true
 
 [dev-dependencies]

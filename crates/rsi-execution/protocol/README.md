@@ -16,6 +16,9 @@ paths, including Windows spelling when decoded on another client. Deserializatio
 checks both members together and rejects unknown fields. It never probes the
 reader's filesystem or establishes that the directory still exists. The target
 filesystem owner must canonicalize a path before issuing these coordinates.
+Callers checking a path without keeping coordinates use `ExecutionLocation::validate_path`.
+Cloned coordinates share the immutable directory spelling and SSH target identity.
+They carry the same wire fields and value ordering as the original.
 
 A directory lookup can carry up to 16 candidates for one location. This
 bound accommodates a complete Workspace environment in one operation.

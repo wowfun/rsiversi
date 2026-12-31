@@ -1,5 +1,5 @@
 //! Explicit target configuration, independent of any Service environment snapshot.
-use crate::{ExecutionCoordinates, ExecutionLocation};
+use crate::ExecutionLocation;
 use rsi_process::{ProcessError, Result};
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +25,8 @@ impl TargetProgram {
     pub fn validate(&self) -> Result<usize> {
         let invalid = || ProcessError::InvalidInput("invalid target program policy".into());
         if self.command.starts_with('/') {
-            ExecutionCoordinates::new(ExecutionLocation::Local, &self.command)
+            ExecutionLocation::Local
+                .validate_path(&self.command)
                 .map_err(|_| invalid())?;
         } else if self.command.is_empty()
             || self.command.len() > 255
