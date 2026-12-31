@@ -289,7 +289,7 @@ fn writer_uses_its_sync_policy_for_the_first_journal_transition() {
 }
 
 #[tokio::test]
-async fn writer_batches_one_mib_of_pages_and_retires_the_wal_on_close() {
+async fn writer_batches_two_mib_of_pages_and_retires_the_wal_on_close() {
     let root = private_tempdir();
     for _ in 0..2 {
         let store = SqliteStore::open(root.path()).unwrap();
@@ -302,7 +302,7 @@ async fn writer_batches_one_mib_of_pages_and_retires_the_wal_on_close() {
                 };
                 assert_eq!(
                     pragma("page_size") * pragma("wal_autocheckpoint"),
-                    1024 * 1024
+                    2 * 1024 * 1024
                 );
                 assert_eq!(pragma("synchronous"), 1);
                 Ok(())

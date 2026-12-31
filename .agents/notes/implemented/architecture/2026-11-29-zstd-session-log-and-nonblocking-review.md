@@ -67,6 +67,15 @@ its existing checkpoint without enumerating Sessions. A large backlog remains
 work for explicit compaction. Purge receipts report the physical free list at
 the time of the read, independently of the durable deletion counts.
 
+Choose the [automatic checkpoint interval](../../../../crates/rsi-agent/store-sqlite/README.md)
+by page bytes. During a conversation, frequent checkpoints copy successive
+versions of the same overflow chain and extend the main file in small pieces.
+On ext4 the extra block that describes those extents can survive truncation
+at close. A larger interval trades more live WAL space and potentially longer
+intervals between syncs for fewer writes. Keep the close barrier and the
+operations that explicitly require full synchronization independent of this
+interval.
+
 The scheduler needs a per-root ordering distinct from the mailbox's queue slot
 when a completion or program notice is promoted. Keeping that cursor on its
 pending message lets SQLite maintain the ready subset as part of the same row
