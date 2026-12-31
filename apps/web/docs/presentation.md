@@ -1692,7 +1692,9 @@ Automation tasks. Escape returns to the conversation and the Open page button
 when available. Keyboard users can cycle through every placement without
 leaving the picker. For a written request, Tab moves to the text field.
 Switching placements on the card keeps its unfinished text available.
-Adding the request to the composer leaves it editable before sending.
+Adding the request opens an editable Agent Mode workspace draft. The
+original Session keeps its proposal, and the draft waits for the user
+to send it.
 
 After the approved answer loads, its navigation entry stays available even
 when the answer scrolls out of view. Undo, switching Sessions or disabling

@@ -93,7 +93,8 @@ export async function checkActionCards(context, origin, locale, compact) {
     assert.equal(await first.locator('h3').innerText(), 'Garden <b>notes</b>');
     const reply = page.locator('.rsi-entry-assistant').first();
     assert.equal(await reply.locator('.rsi-entry-body').innerText(), 'My suggestion');
-    await reply.getByRole('button',{name:locale === 'en' ? 'Copy message' : '复制消息'}).click();
+    const footer = page.locator('[data-action-card="4"] + [data-turn-tail="one"]');
+    await footer.getByRole('button',{name:locale === 'en' ? 'Copy message' : '复制消息'}).click();
     assert.equal(await page.evaluate(() => window.__E2E__.copied),source);
     assert.ok(await first.evaluate((card,min) => card.scrollWidth <= card.clientWidth &&
       [...card.querySelectorAll('button,select')].every(el => el.offsetHeight >= min), compact ? 44 : 36));
@@ -134,7 +135,17 @@ export async function checkActionCards(context, origin, locale, compact) {
     await page.keyboard.press('ArrowDown');
     assert.equal(await request.inputValue(), 'Beside the calendar');
     await draftPage.click();
-    assert.match(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().draft.text),/Beside the calendar/);
+    const draft = await page.evaluate(() => {
+      const {activeSessionId,draft} = window.__E2E__.controller.store.getSnapshot();
+      return {session:activeSessionId, preset:draft.preset?.id, text:draft.text};
+    });
+    assert.equal(draft.session,null);
+    assert.equal(draft.preset,"ptc");
+    assert.match(draft.text,/Beside the calendar/);
+    await page.evaluate(() => window.__E2E__.controller.selectSession("cards"));
+    await button(first,'create-page').waitFor();
+    const initialReads = await page.evaluate(() => window.__E2E__.reads);
+    assert.equal(initialReads,3,"one decision read per visit to the proposal Session");
     const view = page.locator('.rsi-card-page');
     const pageTitle = 'Garden <b>notes</b>';
     const global = page.locator('[data-panel-open="rsi.action-cards.4"]');
@@ -204,7 +215,8 @@ export async function checkActionCards(context, origin, locale, compact) {
       assert.equal(await global.count(),0);
       assert.equal(await tab.count(),0);
     }
-    assert.equal(await page.evaluate(() => window.__E2E__.reads),5);
+    assert.equal(await page.evaluate(() => window.__E2E__.reads),initialReads + 3,
+      "one decision read after reopening each placement");
     await button(second,'review-plugin').press('Enter');
     const dialog = page.locator('.rsi-market-review');
     await dialog.waitFor();

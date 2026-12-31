@@ -95,7 +95,7 @@ const labels = {
 
 let nextSheetId = 0;
 
-export function createLocalPreviewRenderer(hostElement, options = {}) {
+export function createLocalPreviewRenderer(hostElement, options) {
   const doc = hostElement.ownerDocument;
   const win = doc.defaultView || window;
   let sourceView, onRevealLine;

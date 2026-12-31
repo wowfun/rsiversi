@@ -413,7 +413,8 @@ session paths in the [paired visual and operation checks](../parity-bench/README
   page from the configured model. It checks the original answer text, a
   user-selected placement, a stale second client, restart and undo. The
   default browser checks exercise profile recommendations without changing
-  any installed plugin.
+  any installed plugin. They copy the original fenced answer from the
+  [settled Turn footer](../../../apps/web/docs/presentation.md) following the card.
 - The opt-in `live-session-panel.mjs` scenario sends one arithmetic question
   through the composer, checks the settled answer, and reopens that same
   conversation after restarting the Host. It checks docked and narrow overlay

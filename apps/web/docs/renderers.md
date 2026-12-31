@@ -991,7 +991,8 @@ and enforce the complete client composition contract:
     parsers on first use. Files navigators share the legacy XLS parser
     Blob until the last navigator closes. Each XLS tab runs that parser
     in its own opaque-origin `/preview-local.html` frame. HTML stays in
-    that frame too.
+    that frame too. The frame supplies the HTML packer. The inline
+    document host supplies the workbench icon factory for source controls.
     `local-preview.js` displays virtualized
     spreadsheets that keep the mounted cells while scrolling within the same
     row and column window, paginated OOXML, progressive viewport-first

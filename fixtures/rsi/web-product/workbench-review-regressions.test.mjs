@@ -1236,7 +1236,8 @@ async function checkImageViewer(context, origin, locale) {
       host.className = "rsi-inline-preview";
       viewer.append(host);
       document.body.append(viewer);
-      const renderer = createLocalPreviewRenderer(host);
+      const {icon} = await import("/document/assets/primitives/icon.js");
+      const renderer = createLocalPreviewRenderer(host,{icon});
       window.releasedImages = [];
       const revoke = URL.revokeObjectURL;
       URL.revokeObjectURL = url => { window.releasedImages.push(url); revoke(url); };
