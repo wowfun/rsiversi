@@ -132,6 +132,7 @@ impl ModelContext {
 enum AccountingImpact {
     #[default]
     Turns,
+    GlobalOnly,
     Usage,
     Full,
 }
@@ -143,7 +144,6 @@ struct ContextFold {
     budget: ContextBudget,
     credit: ContextCredit,
     header_weight: usize,
-    metadata_weights: BTreeMap<TurnKey, usize>,
     metadata_bytes: usize,
     global_metadata_bytes: usize,
     global_weights: [usize; 3],
@@ -167,7 +167,7 @@ struct ContextFold {
     retained_message_bytes: usize,
     ingesting_source: Option<rsi_agent_session_protocol::SessionId>,
     #[cfg(test)]
-    metadata_recounts: std::cell::Cell<usize>,
+    metadata_recounts: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -179,6 +179,8 @@ struct ProjectedTurn {
     claimed: Vec<SessionFact>,
     #[serde(skip)]
     claimed_bytes: usize,
+    #[serde(skip)]
+    metadata_bytes: usize,
     messages: Vec<Message>,
     message_bytes: usize,
     terminal: bool,
@@ -347,7 +349,6 @@ impl ContextFold {
             budget,
             credit,
             header_weight,
-            metadata_weights: BTreeMap::new(),
             metadata_bytes: 0,
             global_metadata_bytes: 0,
             global_weights: [0; 3],
@@ -371,7 +372,7 @@ impl ContextFold {
             retained_message_bytes: 0,
             ingesting_source: None,
             #[cfg(test)]
-            metadata_recounts: std::cell::Cell::new(0),
+            metadata_recounts: 0,
         })
     }
 
@@ -410,7 +411,6 @@ impl ContextFold {
         Ok(size)
     }
     fn reaccount(&mut self) -> Result<()> {
-        self.metadata_weights.clear();
         self.metadata_bytes = 0;
         self.global_weights = self.semantic().global_weights()?;
         self.global_metadata_bytes = self.global_weight()?;
@@ -419,13 +419,13 @@ impl ContextFold {
             self.global_metadata_bytes,
             self.semantic().measured_global_weight()?
         );
-        for turn in &self.turns {
-            let bytes = self.turn_metadata_weight(turn)?;
+        for index in 0..self.turns.len() {
+            let bytes = self.turn_metadata_weight(index)?;
             self.metadata_bytes = self
                 .metadata_bytes
                 .checked_add(bytes)
                 .ok_or(ContextError::Capacity)?;
-            self.metadata_weights.insert(turn.id.clone(), bytes);
+            self.turns[index].metadata_bytes = bytes;
         }
         self.credit.resize(self.retained_weight()?)
     }
@@ -435,11 +435,14 @@ impl ContextFold {
             sum.checked_add(*weight).ok_or(ContextError::Capacity)
         })
     }
-    fn turn_metadata_weight(&self, turn: &ProjectedTurn) -> Result<usize> {
+    fn turn_metadata_weight(&mut self, index: usize) -> Result<usize> {
         #[cfg(test)]
-        self.metadata_recounts.set(self.metadata_recounts.get() + 1);
-        let identity = 6 * turn.id.encoded_len();
-        let semantic = self.semantic().turn_weight(&turn.id)?;
+        {
+            self.metadata_recounts += 1;
+        }
+        let semantic = self.semantic().turn_weight(&self.turns[index].id)?;
+        let turn = &mut self.turns[index];
+        let identity = 5 * turn.id.encoded_len();
         budget::weight(&(turn.terminal, usize::MAX, &turn.context_input_times))?
             .checked_add(turn.batches.weight()?)
             .and_then(|bytes| bytes.checked_add(turn.claimed_bytes))
@@ -476,7 +479,7 @@ impl ContextFold {
         }
         updated
     }
-    fn reaccount_fact(&mut self, turn: Option<TurnKey>) -> Result<()> {
+    fn reaccount_fact(&mut self, turn: Option<&TurnKey>) -> Result<()> {
         if self.accounting_impact == AccountingImpact::Full {
             return self.reaccount();
         }
@@ -484,26 +487,24 @@ impl ContextFold {
             self.global_weights[1] = self.semantic().usage_weight()?;
             self.global_metadata_bytes = self.global_weight()?;
         }
-        if let Some(turn) = turn {
+        if self.accounting_impact != AccountingImpact::GlobalOnly
+            && let Some(turn) = turn
+        {
             self.reaccount_turn(turn)?;
         }
         self.credit.resize(self.retained_weight()?)
     }
-    fn reaccount_turn(&mut self, id: TurnKey) -> Result<()> {
-        let next = self
-            .turn_index
-            .get(&id)
-            .map(|&index| self.turn_metadata_weight(&self.turns[index]))
-            .transpose()?;
-        let previous = match next {
-            Some(weight) => self.metadata_weights.insert(id, weight),
-            None => self.metadata_weights.remove(&id),
-        };
-        self.metadata_bytes = self
-            .metadata_bytes
-            .checked_sub(previous.unwrap_or_default())
-            .and_then(|bytes| bytes.checked_add(next.unwrap_or_default()))
-            .ok_or(ContextError::Capacity)?;
+    fn reaccount_turn(&mut self, id: &TurnKey) -> Result<()> {
+        if let Some(&index) = self.turn_index.get(id) {
+            let next = self.turn_metadata_weight(index)?;
+            let turn = &mut self.turns[index];
+            self.metadata_bytes = self
+                .metadata_bytes
+                .checked_sub(turn.metadata_bytes)
+                .and_then(|bytes| bytes.checked_add(next))
+                .ok_or(ContextError::Capacity)?;
+            turn.metadata_bytes = next;
+        }
         Ok(())
     }
     fn admit_fact(&mut self, fact: &SessionFact) -> Result<()> {
@@ -543,21 +544,34 @@ impl ContextFold {
     ) -> Result<()> {
         // An existing binding already pays for the largest possible sequence.
         // A visible suffix can also introduce a source, which needs normal admission.
-        if let SessionFactBody::StepPrepared {
-            prompt: None,
-            turn_id,
-            ..
-        }
-        | SessionFactBody::CancelRequested { turn_id, .. }
-        | SessionFactBody::WorkspaceTouched { turn_id, .. }
-        | SessionFactBody::ContextCompactionInstalled { turn_id, .. }
-        | SessionFactBody::ModelStarted { turn_id, .. }
-        | SessionFactBody::ImageIntent { turn_id, .. }
-        | SessionFactBody::ImageStarted { turn_id, .. } = fact.body()
+        let progress = match fact.body() {
+            SessionFactBody::StepPrepared {
+                prompt: None,
+                turn_id,
+                ..
+            }
+            | SessionFactBody::CancelRequested { turn_id, .. }
+            | SessionFactBody::WorkspaceTouched { turn_id, .. }
+            | SessionFactBody::ContextCompactionInstalled { turn_id, .. }
+            | SessionFactBody::ModelStarted { turn_id, .. }
+            | SessionFactBody::ImageIntent { turn_id, .. }
+            | SessionFactBody::ImageStarted { turn_id, .. } => Some((turn_id, false)),
+            SessionFactBody::StepStarted { turn_id, .. }
+            | SessionFactBody::StepEnded { turn_id, .. }
+                if self.step_prompt == StepPrompt::default() =>
+            {
+                Some((turn_id, true))
+            }
+            _ => None,
+        };
+        if let Some((turn_id, step_boundary)) = progress
             && self
                 .semantic_mut()
                 .advance(&TurnKey::new(source, turn_id), fact.seq())
         {
+            if step_boundary {
+                self.invalidate_pending_views();
+            }
             return Ok(());
         }
         self.admit_fact(fact)?;
@@ -568,7 +582,7 @@ impl ContextFold {
             if let Some(key) = &turn {
                 self.semantic_mut().record(key, fact.seq())?;
             }
-            self.reaccount_fact(turn)
+            self.reaccount_fact(turn.as_ref())
         })();
         self.ingesting_source = None;
         if result.is_err() {
@@ -584,7 +598,6 @@ impl ContextFold {
             self.system_message_bytes = 0;
             self.step_prompt = StepPrompt::default();
             self.step_prompt_bytes = 0;
-            self.metadata_weights.clear();
             self.metadata_bytes = 0;
             self.global_metadata_bytes = 0;
             self.retained_messages = 0;
@@ -747,6 +760,7 @@ impl ContextFold {
                 runtime_context: turn.runtime_context,
                 id: turn.id,
                 context_input_times: turn.context_input_times,
+                metadata_bytes: 0,
                 claimed_bytes: turn.claimed.iter().try_fold(0usize, |sum, fact| {
                     sum.checked_add(fact.encoded_len())
                         .ok_or(ContextError::Capacity)
@@ -1107,9 +1121,11 @@ impl ContextFold {
                 ..
             } => {
                 self.set_step_prompt(prompt)?;
+                self.accounting_impact = AccountingImpact::GlobalOnly;
             }
             SessionFactBody::StepStarted { .. } | SessionFactBody::StepEnded { .. } => {
                 self.set_step_prompt(&StepPrompt::default())?;
+                self.accounting_impact = AccountingImpact::GlobalOnly;
             }
             SessionFactBody::ImportedExchange {
                 question, reply, ..
@@ -1151,9 +1167,9 @@ impl ContextFold {
                 snapshot,
                 ..
             } => {
-                return self
-                    .start_model(Some(turn_id), effect_id, purpose.clone(), snapshot)
-                    .map(|()| owner);
+                self.start_model(Some(turn_id), effect_id, purpose.clone(), snapshot)?;
+                self.accounting_impact = AccountingImpact::GlobalOnly;
+                return Ok(owner);
             }
             SessionFactBody::ModelAttemptSettled {
                 turn_id,
@@ -1175,6 +1191,7 @@ impl ContextFold {
                 let message = Message::assistant(vec![MessageContent::Image(descriptor)])
                     .map_err(|error| ContextError::Invalid(error.to_string()))?;
                 self.push_turn_message(turn_id, message)?;
+                self.accounting_impact = AccountingImpact::GlobalOnly;
             }
             SessionFactBody::TurnTerminal { turn_id, .. } => self.finish_turn(turn_id)?,
             SessionFactBody::PluginContextCompacted {
@@ -1372,7 +1389,7 @@ impl ContextFold {
                 let batch = outcomes::prepare_batch(&turn.batches, index, effect_id, &message)?;
                 self.push_turn_message_with(turn_id, message, |turn| {
                     if let Some(batch) = batch {
-                        turn.batches.insert(index, batch);
+                        turn.batches.insert_prepared(index, batch);
                     }
                 })?;
                 Ok(())
@@ -1456,6 +1473,7 @@ impl ContextFold {
             context_input_times: BTreeMap::new(),
             runtime_context: None,
             claimed: Vec::new(),
+            metadata_bytes: 0,
             claimed_bytes: 0,
             messages,
             message_bytes,
@@ -1905,31 +1923,36 @@ mod checkpoint_encoding_tests {
         fold.apply(&[SessionFact::new(1, 1, accounting_acceptance(&turn_id, "task")).unwrap()])
             .unwrap();
         let held = budget.reserve(budget.maximum() - budget.used()).unwrap();
-        fold.metadata_recounts.set(0);
-        let events: Vec<_> = (2..=12)
-            .map(|seq| {
-                SessionFact::new(
-                    seq,
-                    seq,
-                    SessionFactBody::StepPrepared {
-                        turn_id: turn_id.clone(),
-                        step_id: rsi_agent_session_protocol::StepId::new(format!("step-{seq}"))
-                            .unwrap(),
-                        names: std::sync::Arc::default(),
-                        application: None,
-                        prompt: None,
-                    },
-                )
-                .unwrap()
-            })
-            .collect();
-        fold.apply(&events).unwrap();
-        assert_eq!(fold.through_seq(), 12);
-        assert_eq!(fold.metadata_recounts.get(), 0);
+        fold.metadata_recounts = 0;
+        for step in 1..=4 {
+            let step_id = rsi_agent_session_protocol::StepId::new(format!("step-{step}")).unwrap();
+            for body in [
+                SessionFactBody::StepStarted {
+                    turn_id: turn_id.clone(),
+                    step_id: step_id.clone(),
+                },
+                SessionFactBody::StepPrepared {
+                    turn_id: turn_id.clone(),
+                    step_id: step_id.clone(),
+                    names: std::sync::Arc::default(),
+                    application: None,
+                    prompt: None,
+                },
+                SessionFactBody::StepEnded {
+                    turn_id: turn_id.clone(),
+                    step_id,
+                    outcome: rsi_agent_session_protocol::StepOutcome::Completed,
+                },
+            ] {
+                accounting_fact(&mut fold, body);
+            }
+        }
+        assert_eq!(fold.through_seq(), 13);
+        assert_eq!(fold.metadata_recounts, 0);
         assert_eq!(budget.used(), budget.maximum());
         let end = SessionFact::new(
-            13,
-            13,
+            14,
+            14,
             SessionFactBody::TurnTerminal {
                 turn_id,
                 outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
@@ -1941,7 +1964,7 @@ mod checkpoint_encoding_tests {
             fold.apply(std::slice::from_ref(&end)),
             Err(ContextError::Capacity)
         ));
-        assert_eq!(fold.through_seq(), 12);
+        assert_eq!(fold.through_seq(), 13);
         drop(held);
         let current = fold.credit.bytes();
         fold.reaccount().unwrap();
@@ -1954,7 +1977,7 @@ mod checkpoint_encoding_tests {
             .values()
             .next()
             .unwrap();
-        assert_eq!(source["through_seq"], 12);
+        assert_eq!(source["through_seq"], 13);
         fold.apply(&[end]).unwrap();
     }
 
@@ -1994,7 +2017,7 @@ mod checkpoint_encoding_tests {
             let count = fact.claimed_input_count();
             fold.apply(&[fact]).unwrap();
             if count != 0 {
-                fold.metadata_recounts.set(0);
+                fold.metadata_recounts = 0;
                 fold.apply(&[SessionFact::new(
                     seq + 1,
                     seq + 1,
@@ -2040,16 +2063,17 @@ mod checkpoint_encoding_tests {
         let turn_id = TurnId::new("current").unwrap();
         apply(&mut fold, accounting_acceptance(&turn_id, "task"));
         for source in instructions {
-            fold.metadata_recounts.set(0);
-            apply(&mut fold, claim(&turn_id, source, "new"));
-            assert_eq!(fold.metadata_recounts.get(), 2, "only changed Turn owners");
-            let retained = fold.credit.bytes();
-            fold.reaccount().unwrap();
-            assert_eq!(
-                fold.credit.bytes(),
-                retained,
-                "incremental accounting equals full accounting"
-            );
+            for (version, changed) in [("new", 2), ("same-turn", 1)] {
+                apply(&mut fold, claim(&turn_id, source.clone(), version));
+                assert_eq!(fold.metadata_recounts, changed, "only changed Turn owners");
+                let retained = fold.credit.bytes();
+                fold.reaccount().unwrap();
+                assert_eq!(
+                    fold.credit.bytes(),
+                    retained,
+                    "incremental accounting equals full accounting"
+                );
+            }
         }
     }
 
@@ -2200,6 +2224,7 @@ mod checkpoint_encoding_tests {
         let turn_id = TurnId::new("history-127").unwrap();
         let effect_id = EffectId::new("conversation").unwrap();
         let before_intent = fold.retained_weight().unwrap();
+        fold.metadata_recounts = 0;
         accounting_fact(
             &mut fold,
             SessionFactBody::ModelIntent {
@@ -2230,7 +2255,7 @@ mod checkpoint_encoding_tests {
             fold.retained_weight().unwrap() - before_intent,
             fold.pending_models[&effect_id].binding_bytes
         );
-        fold.metadata_recounts.set(0);
+        assert_eq!(fold.metadata_recounts, 0, "only the model binding changed");
         accounting_fact(
             &mut fold,
             SessionFactBody::ModelAttemptSettled {
@@ -2273,7 +2298,7 @@ mod checkpoint_encoding_tests {
                 .unwrap(),
             },
         );
-        assert_eq!(fold.metadata_recounts.get(), 1);
+        assert_eq!(fold.metadata_recounts, 1);
         let retained = fold.credit.bytes();
         fold.reaccount().unwrap();
         assert_eq!(fold.credit.bytes(), retained);

@@ -394,7 +394,7 @@ impl SemanticState {
             self.instructions.retain(|previous_turn, indices| {
                 let before = indices.len();
                 indices.retain(|_, previous| previous != &kind);
-                if indices.len() != before {
+                if previous_turn != turn && indices.len() != before {
                     changed.push(previous_turn.clone());
                 }
                 !indices.is_empty()
@@ -2043,6 +2043,7 @@ mod view_tests {
                     std::num::NonZeroU64::new(7).unwrap(),
                 )]),
                 claimed: Vec::new(),
+                metadata_bytes: 0,
                 claimed_bytes: 0,
                 messages,
                 message_bytes,
@@ -2102,7 +2103,7 @@ mod view_tests {
         ] {
             fold.push_turn_message(&affected.turn, message).unwrap();
         }
-        fold.turns[0].batches.insert(3, batch);
+        fold.turns[0].batches.insert_prepared(3, batch);
         let state = fold.semantic.as_mut().unwrap();
         state.instructions.insert(
             affected.clone(),

@@ -11,16 +11,38 @@ use std::{borrow::Cow, collections::BTreeMap};
 pub(super) struct Batches {
     records: BTreeMap<usize, Batch>,
     #[serde(skip)]
-    cache: std::cell::RefCell<Option<BatchWeights>>,
-    #[serde(skip)]
-    dirty: std::cell::RefCell<std::collections::BTreeSet<usize>>,
+    cache: Option<BatchWeights>,
 }
 #[derive(Clone, Debug, Default)]
 struct BatchWeights {
-    entries: BTreeMap<usize, usize>,
     total: usize,
+    dirty: Vec<usize>,
     #[cfg(test)]
     measurements: usize,
+}
+impl BatchWeights {
+    fn invalidate(&mut self, key: usize, bytes: &mut usize) {
+        if *bytes != 0 {
+            self.total -= std::mem::take(bytes);
+            self.dirty.push(key);
+        }
+    }
+
+    fn charge(&mut self, key: usize, batch: &mut Batch) -> Result<()> {
+        // A JSON map's quoted numeric key plus colon has the same width as
+        // the numeric first member, comma and brackets of this pair.
+        let bytes = crate::budget::weight(&(key, &*batch))?;
+        self.total = self
+            .total
+            .checked_add(bytes)
+            .ok_or(ContextError::Capacity)?;
+        batch.bytes = bytes;
+        #[cfg(test)]
+        {
+            self.measurements += 1;
+        }
+        Ok(())
+    }
 }
 impl std::ops::Deref for Batches {
     type Target = BTreeMap<usize, Batch>;
@@ -40,53 +62,51 @@ impl Batches {
     pub fn new() -> Self {
         Self::default()
     }
-    pub fn insert(&mut self, key: usize, batch: Batch) -> Option<Batch> {
-        self.dirty.get_mut().insert(key);
-        self.records.insert(key, batch)
+    pub(super) fn insert_prepared(&mut self, key: usize, batch: Batch) {
+        self.records.insert(key, batch);
+        if let Some(cache) = &mut self.cache {
+            cache.dirty.push(key);
+        }
     }
-    pub fn get_mut(&mut self, key: usize) -> Option<&mut Batch> {
+    fn get_mut(&mut self, key: usize) -> Option<&mut Batch> {
         let batch = self.records.get_mut(&key)?;
-        self.dirty.get_mut().insert(key);
+        if let Some(cache) = &mut self.cache {
+            cache.invalidate(key, &mut batch.bytes);
+        }
         Some(batch)
     }
     fn find_call_mut(
         &mut self,
-        predicate: impl Fn(&Batch, &str, &Call) -> bool,
+        predicate: impl Fn(&EffectId, &str, &Call) -> bool,
     ) -> Option<&mut Call> {
-        let (key, id) = self.records.iter().find_map(|(&key, batch)| {
-            batch
+        for (&key, batch) in &mut self.records {
+            if let Some((_, call)) = batch
                 .calls
-                .iter()
-                .find_map(|(id, call)| predicate(batch, id, call).then(|| (key, id.clone())))
-        })?;
-        self.get_mut(key)?.calls.get_mut(&id)
-    }
-    pub fn weight(&self) -> Result<usize> {
-        let mut cache = self.cache.borrow_mut();
-        if cache.is_none() {
-            self.dirty.borrow_mut().extend(self.records.keys().copied());
-            *cache = Some(BatchWeights::default());
-        }
-        let cache = cache.as_mut().expect("batch weights initialized above");
-        let mut dirty = self.dirty.borrow_mut();
-        while let Some(key) = dirty.first().copied() {
-            // A JSON map's quoted numeric key plus colon has the same width as
-            // the numeric first member, comma and brackets of this pair.
-            let next = crate::budget::weight(&(key, &self.records[&key]))?;
-            #[cfg(test)]
+                .iter_mut()
+                .find(|(id, call)| predicate(&batch.source, id, call))
             {
-                cache.measurements += 1;
+                if let Some(cache) = &mut self.cache {
+                    cache.invalidate(key, &mut batch.bytes);
+                }
+                return Some(call);
             }
-            let previous = cache.entries.get(&key).copied().unwrap_or(0);
-            let total = cache
-                .total
-                .checked_sub(previous)
-                .and_then(|bytes| bytes.checked_add(next))
-                .ok_or(ContextError::Capacity)?;
-            cache.entries.insert(key, next);
-            cache.total = total;
-            dirty.remove(&key);
         }
+        None
+    }
+    pub fn weight(&mut self) -> Result<usize> {
+        let cache = if let Some(cache) = &mut self.cache {
+            while let Some(&key) = cache.dirty.last() {
+                cache.charge(key, self.records.get_mut(&key).expect("queued batch"))?;
+                cache.dirty.pop();
+            }
+            cache
+        } else {
+            let mut cache = BatchWeights::default();
+            for (&key, batch) in &mut self.records {
+                cache.charge(key, batch)?;
+            }
+            self.cache.insert(cache)
+        };
         cache
             .total
             .checked_add(2)
@@ -97,6 +117,8 @@ impl Batches {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Batch {
+    #[serde(skip)]
+    bytes: usize,
     pub source: EffectId,
     pub calls: BTreeMap<String, Call>,
 }
@@ -153,6 +175,7 @@ pub(super) fn prepare_batch(
         return Err(invalid());
     }
     Ok((!calls.is_empty()).then(|| Batch {
+        bytes: 0,
         source: source.clone(),
         calls,
     }))
@@ -558,8 +581,8 @@ impl ContextFold {
                 let call = self
                     .turn_mut(turn_id)?
                     .batches
-                    .find_call_mut(|batch, id, _| {
-                        &batch.source == source_model_effect_id && id == identity.call_id()
+                    .find_call_mut(|source, id, _| {
+                        source == source_model_effect_id && id == identity.call_id()
                     })
                     .ok_or_else(|| ContextError::Invalid("Tool intent has no model call".into()))?;
                 if call.effect.is_some() || call.settled || call.superseded {
@@ -697,7 +720,10 @@ mod tests {
             .unwrap()
             .unwrap();
         fold.push_turn_message(&turn, message).unwrap();
-        fold.turn_mut(&turn).unwrap().batches.insert(1, batch);
+        fold.turn_mut(&turn)
+            .unwrap()
+            .batches
+            .insert_prepared(1, batch);
         let effect = EffectId::new("tool").unwrap();
         let identity =
             ToolResultIdentity::new("owner", "invocation", "call", "a".repeat(64)).unwrap();
@@ -723,6 +749,7 @@ mod tests {
                 (
                     key,
                     Batch {
+                        bytes: 0,
                         source: EffectId::new(format!("model-{key}")).unwrap(),
                         calls: BTreeMap::from([("call".into(), Call::default())]),
                     },
@@ -733,10 +760,10 @@ mod tests {
             batches.weight().unwrap(),
             serde_json::to_vec(&batches).unwrap().len()
         );
-        assert_eq!(batches.cache.borrow().as_ref().unwrap().measurements, 100);
+        assert_eq!(batches.cache.as_ref().unwrap().measurements, 100);
         for iteration in 0..100 {
             batches
-                .find_call_mut(|batch, _, _| batch.source.as_str() == "model-50")
+                .find_call_mut(|source, _, _| source.as_str() == "model-50")
                 .unwrap()
                 .started = iteration % 2 == 0;
             assert_eq!(
@@ -744,15 +771,48 @@ mod tests {
                 serde_json::to_vec(&batches).unwrap().len()
             );
             assert_eq!(
-                batches.cache.borrow().as_ref().unwrap().measurements,
+                batches.cache.as_ref().unwrap().measurements,
                 101 + iteration
             );
         }
         let encoded = serde_json::to_vec(&batches).unwrap();
-        let restored: Batches = serde_json::from_slice(&encoded).unwrap();
+        let mut restored: Batches = serde_json::from_slice(&encoded).unwrap();
         assert_eq!(restored.weight().unwrap(), encoded.len());
-        assert_eq!(restored.cache.borrow().as_ref().unwrap().measurements, 100);
+        assert_eq!(restored.cache.as_ref().unwrap().measurements, 100);
         assert_eq!(serde_json::to_vec(&restored).unwrap(), encoded);
+    }
+
+    #[test]
+    fn batch_changes_are_queued_once_and_new_entries_do_not_rescan_old_ones() {
+        let mut batches = Batches::new();
+        let insert = |batches: &mut Batches, key| {
+            batches.insert_prepared(
+                key,
+                Batch {
+                    bytes: 0,
+                    source: EffectId::new(format!("model-{key}")).unwrap(),
+                    calls: BTreeMap::from([("call".into(), Call::default())]),
+                },
+            );
+        };
+        for index in 0..10 {
+            insert(&mut batches, index);
+        }
+        batches.weight().unwrap();
+        insert(&mut batches, 10);
+        for index in [1, 10, 3, 1] {
+            let call = batches
+                .get_mut(index)
+                .unwrap()
+                .calls
+                .get_mut("call")
+                .unwrap();
+            call.started = !call.started;
+        }
+        let expected = serde_json::to_vec(&batches).unwrap().len();
+        assert_eq!(batches.weight().unwrap(), expected);
+        assert_eq!(batches.weight().unwrap(), expected);
+        assert_eq!(batches.cache.as_ref().unwrap().measurements, 13);
     }
 
     #[test]
@@ -950,7 +1010,10 @@ mod tests {
         .unwrap()
         .unwrap();
         fold.push_turn_message(&turn, message).unwrap();
-        fold.turn_mut(&turn).unwrap().batches.insert(index, batch);
+        fold.turn_mut(&turn)
+            .unwrap()
+            .batches
+            .insert_prepared(index, batch);
         let result = Message::tool_result(
             "call",
             vec![MessageContent::Text {
@@ -1038,9 +1101,10 @@ mod tests {
         .unwrap();
         let mut batches = Batches::new();
         for index in 0..2 {
-            batches.insert(
+            batches.insert_prepared(
                 index,
                 Batch {
+                    bytes: 0,
                     source: EffectId::new(format!("model-{index}")).unwrap(),
                     calls: BTreeMap::from([("call".into(), Call::default())]),
                 },
@@ -1097,7 +1161,10 @@ mod tests {
         .unwrap();
         batch.calls.get_mut("call").unwrap().settled = true;
         fold.push_turn_message(&turn, message).unwrap();
-        fold.turn_mut(&turn).unwrap().batches.insert(1, batch);
+        fold.turn_mut(&turn)
+            .unwrap()
+            .batches
+            .insert_prepared(1, batch);
         let bytes = fold.checkpoint_bytes().unwrap();
         assert!(
             matches!(ContextFold::from_checkpoint(fold.header.clone(), crate::ContextLimits::default(), &bytes, crate::ContextBudget::default()), Err(ContextError::Invalid(reason)) if reason.contains("outcome provenance"))
@@ -1129,7 +1196,10 @@ mod tests {
         .unwrap()
         .unwrap();
         fold.push_turn_message(&turn_id, message).unwrap();
-        fold.turn_mut(&turn_id).unwrap().batches.insert(1, batch);
+        fold.turn_mut(&turn_id)
+            .unwrap()
+            .batches
+            .insert_prepared(1, batch);
         let result = |id| {
             Message::tool_result(
                 id,

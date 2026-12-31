@@ -565,7 +565,8 @@ length `C`. Each cursor owns admission for the immutable Header shared with
 cursor. Opening the default cursor reserves `2H` for the Header and system
 message, then adjusts to `S`. Opening therefore needs `max(2H, S)`. An event
 that only advances an existing source cursor stays at `S`. Both sequence
-positions are already charged at their widest encoding. Applying a Fact
+positions are already charged at their widest encoding. This includes Step
+boundaries when the prompt already has its Header default. Applying a Fact
 that changes retained content temporarily raises the fold's credit to
 `3S + 8F`. A projection or request adds
 `4S + O` while retaining the fold,
@@ -604,20 +605,23 @@ caches immutable Header, pending model bindings and per-Turn metadata.
 Restoring a semantic checkpoint validates its builder binding and recomputes all
 retained message and Turn accounting; it skips the per-Fact ingestion admissions. A newly enabled semantic state
 is accounted before the cursor is returned.
-Ordinary ingestion refreshes only the changed Turn. Batch metadata caches each
-encoded entry and remeasures only batches mutably accessed since the last charge;
-adding a batch does not rescan prior batches. Restore and compaction rebuild that
-derived cache from their complete replacement.
+Each Turn holds its metadata charge alongside its retained messages. Ordinary
+ingestion replaces that charge in the fold total. Each Tool batch holds its
+encoded entry size. A change removes that size from the Turn's batch total and
+queues the entry once for measurement. New batches join the queue without
+rescanning earlier batches. Restore and compaction rebuild these charges from
+their replacement records. Only the records enter a checkpoint.
 Instruction replacement refreshes only the current Turn and earlier Turns whose
 protected instruction coordinates changed; it does not reserialize unrelated
-Tool batches. Installed summaries rebuild bounded metadata. Six
-encoded Turn identity weights cover owned index keys. A qualified key's weight
+Tool batches. Installed summaries rebuild bounded metadata. Five encoded Turn
+identity weights cover the Turn itself, its position and the source,
+instruction and last-human indexes. A qualified key's weight
 is the two validated ASCII identifier lengths plus its fixed JSON framing.
 Semantic fragments and batches use measured canonical weights.
 
-Fact ingestion carries an explicit accounting impact: changed Turns, global usage,
-or a complete replacement after a summary is actually installed. Conversation
-settlement updates only its Turn and the variable-length usage projection. Identity and
+Step prompts, pending model bindings and image output change the fold's other
+charges without remeasuring Turn metadata. Conversation settlement updates only
+its Turn and the variable-length usage projection. Identity and
 installed-summary weights remain cached separately; full recount remains the
 restore/summary path and the deterministic accounting oracle.
 
