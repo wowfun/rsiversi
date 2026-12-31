@@ -1196,6 +1196,7 @@ async fn automatic_title_uses_the_first_human_text_once_across_restart() {
         .filter(|request| request.get("tools").is_none());
     let title = auxiliary.next().expect("one tool-free title request");
     assert!(auxiliary.next().is_none());
+    assert_eq!(title["max_tokens"], 4096);
     let messages = title["messages"].as_array().unwrap();
     assert_eq!(messages.len(), 2);
     assert_eq!(messages[0]["role"], "system");

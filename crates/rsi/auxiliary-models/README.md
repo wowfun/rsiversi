@@ -29,6 +29,8 @@ in its own language. The ordinary first-prompt label remains available during
 generation. Disabling Navigation skips titles and leaves the other selectors
 available. The title request contains up to 4 KiB of human text, no tools,
 attachments, working directory, previous transcript or hidden reasoning.
+Select the effort and the output limit (up to 4096 tokens within the model's
+reserve) before measuring the two messages against the request limit.
 Frame the text as a single JSON string after an explicit request for a title
 in the message's original language. The model should name the topic without
 translating or answering the message. A language mismatch does not trigger a

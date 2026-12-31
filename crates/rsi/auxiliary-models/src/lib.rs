@@ -10,8 +10,8 @@ use rsi_agent_session_protocol::{ModelSelection, SessionHeader, SessionId, TurnI
 use rsi_agent_turn_protocol::{ModelSupport, ModelSupportContract};
 use rsi_ai_protocol::{
     ContentDelta, ContentStart, FinishReason, LanguageCall, LanguageCallContract,
-    LanguageCallOrigin, LanguageEvent, LanguageRequest, LanguageSettings, LanguageStream,
-    LanguageStreamValidator, Message, ModelRef,
+    LanguageCallOrigin, LanguageEvent, LanguageRequest, LanguageRequestOptions, LanguageSettings,
+    LanguageStream, LanguageStreamValidator, Message, ModelRef, ResponseFormat, ToolChoice,
 };
 use rsi_meta::{
     ActivationPlan, ConfigValue, Context, MetaError, PluginFactory, PreparedActivation,
@@ -175,12 +175,22 @@ async fn title(
         .with_optional_reasoning_effort(selection.reasoning_effort)
         .with_max_output_tokens(output)
         .ok()?;
-    let request = LanguageRequest::new(vec![
-        Message::system_text(INSTRUCTIONS).ok()?,
-        Message::user_text(title_message(prompt)).ok()?,
-    ])
-    .ok()?
-    .with_settings(settings)
+    let options = LanguageRequestOptions::new(
+        Vec::new(),
+        ToolChoice::Auto,
+        Vec::new(),
+        ResponseFormat::Text,
+        settings,
+        Vec::new(),
+    )
+    .ok()?;
+    let request = LanguageRequest::new_with_options(
+        vec![
+            Message::system_text(INSTRUCTIONS).ok()?,
+            Message::user_text(title_message(prompt)).ok()?,
+        ],
+        options,
+    )
     .ok()?;
     let origin = LanguageCallOrigin {
         active_session: true,
