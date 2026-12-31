@@ -21,6 +21,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap};
 use std::ops::Bound::{Excluded, Unbounded};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) const BLANK_UNIT_NAME: &str = "rsi.agent.blanks";
 const BLANK_UNIT_VERSION: u32 = 1;
@@ -61,12 +62,34 @@ struct BlankEntry {
 struct BlankState {
     templates: BTreeMap<String, TemplateEntry>,
     sessions: BTreeMap<SessionId, BlankEntry>,
-    pending_prunes: BTreeSet<Address>,
+    // A retired key cannot become live again until a save resolves its pending delete.
+    pending_prunes: Vec<Retired>,
+}
+
+#[derive(Debug)]
+enum Retired {
+    Blank(SessionId),
+    Template(String),
+}
+
+impl Retired {
+    fn deletion(&self) -> Mutation {
+        let address = match self {
+            Self::Blank(id) => Address::record(TABLE_BLANKS, id.as_str()),
+            Self::Template(key) => Address::record(TABLE_TEMPLATES, key),
+        }
+        .expect("retired keys were admitted by the blank unit");
+        Mutation {
+            address,
+            value: None,
+        }
+    }
 }
 
 pub(super) struct BlankStore {
     unit: Option<Arc<dyn KvUnit>>,
     state: RwLock<BlankState>,
+    has_sessions: AtomicBool,
     write_gate: tokio::sync::Mutex<()>,
 }
 
@@ -129,25 +152,6 @@ impl BlankTemplate {
 }
 
 impl BlankState {
-    fn remove_promoted<'a>(&mut self, ids: impl IntoIterator<Item = &'a SessionId>) -> bool {
-        let mut removed_any = false;
-        for id in ids {
-            let Some(entry) = self.sessions.remove(id) else {
-                continue;
-            };
-            removed_any = true;
-            if let Ok(address) = Address::record(TABLE_BLANKS, id.as_str()) {
-                self.pending_prunes.insert(address);
-            }
-            if self.release_template(&entry.template_key)
-                && let Ok(address) = Address::record(TABLE_TEMPLATES, &entry.template_key)
-            {
-                self.pending_prunes.insert(address);
-            }
-        }
-        removed_any
-    }
-
     fn template_for(
         &self,
         header: &SessionHeader,
@@ -275,7 +279,7 @@ impl super::SqliteStore {
             return None;
         }
         // The first catalog may have appeared while acquiring the compact view.
-        let blanks = self.inner.blanks.view();
+        let blanks = self.inner.blanks.lookup();
         self.inner.connections.get().is_none().then_some(blanks)
     }
 
@@ -283,7 +287,7 @@ impl super::SqliteStore {
         &self,
         mut ids: impl Iterator<Item = &'a SessionId>,
     ) -> Option<BlankView<'_>> {
-        let view = self.inner.blanks.view();
+        let view = self.inner.blanks.lookup();
         (self.inner.connections.get().is_none()
             || !view.is_empty() && ids.all(|id| view.contains(id)))
         .then_some(view)
@@ -304,6 +308,7 @@ impl BlankStore {
     pub(super) fn disabled() -> Self {
         Self {
             unit: None,
+            has_sessions: AtomicBool::new(false),
             state: RwLock::new(BlankState::default()),
             write_gate: tokio::sync::Mutex::new(()),
         }
@@ -356,19 +361,16 @@ impl BlankStore {
             );
         }
 
-        // Queue any orphaned 0-refcount template entries for cleanup.
-        state.templates.retain(|key, entry| {
-            if entry.refcount > 0 {
-                return true;
-            }
-            if let Ok(address) = Address::record(TABLE_TEMPLATES, key) {
-                state.pending_prunes.insert(address);
-            }
-            false
-        });
+        for (key, _) in state
+            .templates
+            .extract_if(.., |_, entry| entry.refcount == 0)
+        {
+            state.pending_prunes.push(Retired::Template(key));
+        }
 
         Ok(Self {
             unit: Some(opened.unit),
+            has_sessions: AtomicBool::new(!state.sessions.is_empty()),
             state: RwLock::new(state),
             write_gate: tokio::sync::Mutex::new(()),
         })
@@ -378,20 +380,31 @@ impl BlankStore {
         self.unit.is_some()
     }
 
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, BlankState> {
+        self.state
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn lookup(&self) -> BlankView<'_> {
+        BlankView(
+            self.has_sessions
+                .load(Ordering::Acquire)
+                .then(|| self.read()),
+        )
+    }
+
+    // Mixed readers must hold an empty view until SQLite pins its snapshot.
     pub(super) fn view(&self) -> BlankView<'_> {
-        BlankView(self.unit.as_ref().map(|_| {
-            self.state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        }))
+        BlankView(self.unit.as_ref().map(|_| self.read()))
     }
 
     pub(super) fn contains(&self, id: &SessionId) -> bool {
-        self.view().contains(id)
+        self.lookup().contains(id)
     }
 
     pub(super) fn get(&self, id: &SessionId) -> Option<SessionHeader> {
-        self.view().get(id).cloned()
+        self.lookup().get(id).cloned()
     }
 
     pub(super) fn compare_saved(
@@ -399,7 +412,7 @@ impl BlankStore {
         header: &SessionHeader,
         previous: Option<&AgentPresetId>,
     ) -> Result<Option<rsi_agent_store_protocol::BlankWrite>> {
-        self.view()
+        self.lookup()
             .get(header.session_id())
             .map(|existing| {
                 rsi_agent_store_protocol::BlankWrite::compare(
@@ -409,6 +422,35 @@ impl BlankStore {
                 )
             })
             .transpose()
+    }
+
+    fn remove_promoted<'a>(
+        &self,
+        state: &mut BlankState,
+        ids: impl IntoIterator<Item = &'a SessionId>,
+    ) -> bool {
+        let ids = ids.into_iter();
+        let count = ids.size_hint().0;
+        state
+            .pending_prunes
+            .reserve(count + count.min(state.templates.len()));
+        let mut removed_any = false;
+        for id in ids {
+            let Some((id, entry)) = state.sessions.remove_entry(id) else {
+                continue;
+            };
+            removed_any = true;
+            state.pending_prunes.push(Retired::Blank(id));
+            if state.release_template(&entry.template_key) {
+                state
+                    .pending_prunes
+                    .push(Retired::Template(entry.template_key));
+            }
+        }
+        if removed_any && state.sessions.is_empty() {
+            self.has_sessions.store(false, Ordering::Release);
+        }
+        removed_any
     }
 
     /// Schedules stubs superseded by a catalog entry or tombstone for pruning.
@@ -428,7 +470,7 @@ impl BlankStore {
             }
             drop(stmt);
             snapshot.commit().map_err(sql_error)?;
-            state.remove_promoted(&promoted);
+            self.remove_promoted(&mut state, &promoted);
         }
         Ok(!state.pending_prunes.is_empty())
     }
@@ -445,10 +487,7 @@ impl BlankStore {
         let session_id = header.session_id().clone();
         let address = Address::record(TABLE_BLANKS, session_id.as_str()).map_err(storage_error)?;
         let (template_key, new_template, changes) = {
-            let state = self
-                .state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = self.read();
             let mut changes = Vec::with_capacity(state.pending_prunes.len() + 2);
             let (key, template) = state.template_for(&header, &mut changes)?;
             if let Some(old) = state.sessions.get(&session_id)
@@ -462,13 +501,12 @@ impl BlankStore {
                 });
             }
             for pending in &state.pending_prunes {
-                if pending != &address
-                    && !(pending.table() == TABLE_TEMPLATES && pending.key() == key)
-                {
-                    changes.push(Mutation {
-                        address: pending.clone(),
-                        value: None,
-                    });
+                let replaced = match pending {
+                    Retired::Blank(id) => id == &session_id,
+                    Retired::Template(template) => template == &key,
+                };
+                if !replaced {
+                    changes.push(pending.deletion());
                 }
             }
             changes.push(Mutation {
@@ -513,6 +551,8 @@ impl BlankStore {
             },
         ) {
             state.release_template(&old.template_key);
+        } else if state.sessions.len() == 1 {
+            self.has_sessions.store(true, Ordering::Release);
         }
         Ok(())
     }
@@ -523,7 +563,7 @@ impl BlankStore {
         ids: impl IntoIterator<Item = &'a SessionId>,
     ) -> Result<BTreeSet<SessionId>> {
         let mut promoted = BTreeSet::new();
-        let blanks = self.view();
+        let blanks = self.lookup();
         if blanks.is_empty() {
             return Ok(promoted);
         }
@@ -560,11 +600,11 @@ impl BlankStore {
                 && let Some(id) = promoted.first()
                 && let Ok(true) = in_catalog(&transaction, id)
             {
-                state.remove_promoted(promoted);
+                self.remove_promoted(&mut state, promoted);
             }
             return Err(error);
         }
-        Ok(state.remove_promoted(promoted))
+        Ok(self.remove_promoted(&mut state, promoted))
     }
 
     /// Best-effort durable deletion of promoted blank stubs after `SQLite` has already committed.
@@ -573,32 +613,21 @@ impl BlankStore {
             return;
         };
         let _gate = self.write_gate.lock().await;
-        let to_prune: Vec<Address> = {
-            let state = self
-                .state
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mutations: Vec<_> = {
+            let state = self.read();
             if state.pending_prunes.is_empty() {
                 return;
             }
-            state.pending_prunes.iter().cloned().collect()
+            state.pending_prunes.iter().map(Retired::deletion).collect()
         };
-        let mutations: Vec<Mutation> = to_prune
-            .iter()
-            .cloned()
-            .map(|address| Mutation {
-                address,
-                value: None,
-            })
-            .collect();
+        let sent = mutations.len();
         if unit.write(mutations).await.is_ok() {
-            let mut guard = self
-                .state
+            // The gate excludes saves and other flushes. New promotions only append.
+            self.state
                 .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for address in to_prune {
-                guard.pending_prunes.remove(&address);
-            }
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pending_prunes
+                .drain(..sent);
         }
     }
 }
@@ -760,6 +789,7 @@ mod tests {
     #[derive(Debug)]
     struct MemoryBlankUnit {
         descriptor: UnitDescriptor,
+        pause: Option<Arc<tokio::sync::Semaphore>>,
         records: Arc<Mutex<BTreeMap<Address, EncodedValue>>>,
     }
 
@@ -769,6 +799,7 @@ mod tests {
             (
                 Self {
                     descriptor: unit_descriptor(),
+                    pause: None,
                     records: Arc::clone(&records),
                 },
                 records,
@@ -781,6 +812,7 @@ mod tests {
             OpenedUnit {
                 unit: Arc::new(Self {
                     descriptor: unit_descriptor(),
+                    pause: None,
                     records,
                 }),
                 snapshot: UnitSnapshot {
@@ -817,6 +849,10 @@ mod tests {
         }
 
         async fn write(&self, changes: Vec<Mutation>) -> rsi_storage::Result<()> {
+            let _permit = match &self.pause {
+                Some(pause) => Some(pause.acquire().await.map_err(|_| StorageError::Closed)?),
+                None => None,
+            };
             let mut guard = self.records.lock().unwrap();
             for change in changes {
                 match change.value {
@@ -830,6 +866,43 @@ mod tests {
             }
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn cleanup_retires_only_the_confirmed_prefix_across_promotion_and_failure() {
+        let (mut unit, records) = MemoryBlankUnit::new();
+        let mut store =
+            BlankStore::from_opened(MemoryBlankUnit::open_from(records.clone())).unwrap();
+        let first = test_header("first");
+        let second = test_header("second");
+        store.save(first.clone()).await.unwrap();
+        store.save(second.clone()).await.unwrap();
+        let resume = Arc::new(tokio::sync::Semaphore::new(0));
+        unit.pause = Some(resume.clone());
+        let normal = store.unit.replace(Arc::new(unit));
+        let retire = |header: &SessionHeader| {
+            assert!(
+                store.remove_promoted(&mut store.state.write().unwrap(), [header.session_id()])
+            );
+        };
+        retire(&first);
+        tokio::join!(biased;
+            store.flush_prunes(),
+            async {
+                retire(&second);
+                resume.add_permits(1);
+            },
+        );
+        let reopened =
+            || BlankStore::from_opened(MemoryBlankUnit::open_from(records.clone())).unwrap();
+        assert!(!reopened().contains(first.session_id()));
+        assert!(reopened().contains(second.session_id()));
+        resume.close();
+        store.flush_prunes().await;
+        assert!(reopened().contains(second.session_id()));
+        store.unit = normal;
+        store.flush_prunes().await;
+        assert!(records.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -879,13 +952,10 @@ mod tests {
         let store = open();
         store.save(header.clone()).await.unwrap();
         assert_eq!(open().get(header.session_id()), Some(header.clone()));
-        assert!(
-            store
-                .state
-                .write()
-                .unwrap()
-                .remove_promoted(std::slice::from_ref(header.session_id()))
-        );
+        assert!(store.remove_promoted(
+            &mut store.state.write().unwrap(),
+            std::slice::from_ref(header.session_id())
+        ));
         let next = test_header("next-blank");
         store.save(next.clone()).await.unwrap();
         store.flush_prunes().await;
@@ -1210,7 +1280,32 @@ mod tests {
         assert!(matches!(first, Err(StoreError::Corrupt(_))));
         assert!(!in_catalog(&snapshot, &draft).unwrap());
         assert!(in_catalog(&writer, &draft).unwrap());
-        assert!(!blanks.contains(&draft));
+        let empty = blanks.lookup();
+        assert!(blanks.state.try_write().is_ok());
+        assert!(!empty.contains(&draft));
+    }
+
+    #[tokio::test]
+    async fn empty_lookup_skips_the_guard_but_a_catalog_snapshot_still_excludes_writes() {
+        let (_, records) = MemoryBlankUnit::new();
+        let blanks = BlankStore::from_opened(MemoryBlankUnit::open_from(records.clone())).unwrap();
+        let header = test_header("empty");
+        let id = header.session_id();
+        {
+            let empty = blanks.lookup();
+            assert!(blanks.state.try_write().is_ok());
+            assert!(!empty.contains(id));
+            let snapshot = blanks.view();
+            assert!(blanks.state.try_write().is_err());
+            assert!(snapshot.is_empty());
+        }
+        blanks.save(header.clone()).await.unwrap();
+        let reopened = BlankStore::from_opened(MemoryBlankUnit::open_from(records)).unwrap();
+        for store in [&blanks, &reopened] {
+            let view = store.lookup();
+            assert!(store.state.try_write().is_err());
+            assert_eq!(view.get(id), Some(&header));
+        }
     }
 
     async fn check_mixed_reads(reopened: &SqliteStore, promoted: &SessionId, blank: &SessionId) {

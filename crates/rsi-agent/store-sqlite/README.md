@@ -256,7 +256,11 @@ errors. A miss observes any previously completed promotion in SQLite. The
 first durable Fact/control append, checkpoint
 write, or maintenance operation touching a blank Session atomically inserts its
 Header into `sessions.sqlite3` within the same writer transaction before pruning
-the stub. The transaction borrows candidate identities from the request,
+the stub. Cleanup queues each retired stub or template once, in retirement
+order. Only the prefix confirmed by a successful storage write is removed.
+Later promotions stay queued. An interrupted or failed cleanup leaves the
+pending deletes for the next write or recovery on reopen.
+The transaction borrows candidate identities from the request,
 including fork ancestry. Only compact matches enter the promotion set.
 An identity reached through multiple branches is inserted once. An aborted
 promotion leaves the compact entry available. Promotions commit and retire
@@ -264,8 +268,14 @@ the in-memory entries under the same compact-store write lock. If SQLite
 reports an error after commit, an autocommit lookup under that lock can
 confirm the atomic promotion. Confirmed catalog rows then take precedence
 over compact stubs on live reads as well as reopen. No such lock is needed to commit an ordinary
-catalog write. Access, activity and history selections take one compact view
-across the start of their SQLite read snapshot. A selection answered entirely
+catalog write.
+
+Point lookups, promotion checks and compact-only preflight use a published
+presence bit. A miss on an empty compact store needs no read guard. The writer
+publishes the first insertion and the last retirement under the write guard.
+Access, activity and history selections that combine sources always hold
+the compact view across the start of their SQLite read snapshot, even when
+no compact entry is present. A selection answered entirely
 by compact entries uses no catalog reader. History releases the view before
 cold replay or Fact I/O. Listings use the same boundary, so a promoted
 Session cannot appear twice or disappear between sources. ID pages seek
