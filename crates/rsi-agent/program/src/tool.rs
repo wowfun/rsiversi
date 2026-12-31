@@ -1,5 +1,10 @@
 use crate::{ProgramError, ProgramRpc, ProgramRuntime, ProgramRuntimeContract};
 use async_trait::async_trait;
+use rsi_agent_composition_protocol::{ContributionResult, PromptInput};
+use rsi_agent_prompt_assembly::{
+    PromptRegistryContract, PromptSection, PromptText, TextDeclaration, TextProvider,
+};
+use rsi_agent_session_protocol::ContributionId;
 use rsi_agent_turn_protocol::ProgramToolCalls;
 use rsi_jobs::{Jobs, JobsContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
@@ -31,11 +36,15 @@ impl PluginFactory for ProgramToolsFactory {
     async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
         let definition = ToolDefinition::new(
             "run_code",
-            "Execute TypeScript with shell-equivalent permissions. Use top-level await tools.name(args) for the listed bindings. End with the expression to report as JSON (up to 256 KiB). Use await import() for modules. Top-level JSON bindings are local to this Agent while resident. The timeout includes nested calls and approvals. Background and promoted shell jobs can outlive this program and Turn.",
+            "Execute TypeScript REPL statements with shell-equivalent permissions. Never use top-level return. Display a value with a bare final expression (JSON up to 256 KiB). Console output goes to stderr. Use await import() for modules. Top-level JSON bindings are local to this Agent while resident. The timeout includes nested calls and approvals. Background and promoted shell jobs can outlive this program and Turn.",
             json!({
                 "type": "object",
                 "properties": {
-                    "code": {"type": "string", "maxLength": rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES},
+                    "code": {
+                        "type": "string",
+                        "maxLength": rsi_agent_session_protocol::MAXIMUM_PROGRAM_SCRIPT_BYTES,
+                        "description": "Use top-level await and erasable TypeScript syntax. Example program: const value = await tools.name(args); value"
+                    },
                     "description": {"type": "string", "description": "Briefly describe what the program does."},
                     "timeout_ms": {"type": "integer", "minimum": 1, "maximum": MAXIMUM_TIMEOUT_MS, "default": DEFAULT_TIMEOUT_MS},
                     "sandbox_permissions": {"type": "string", "enum": ["workspace-write", "danger-full-access"], "description": "One approval and justification cover this invocation and its nested shell and workspace writes up to that access level."},
@@ -57,17 +66,64 @@ impl PluginFactory for ProgramToolsFactory {
                 }),
             })
             .map_err(meta)?;
+        let guidance = if let Some(registry) =
+            plan.context().lookup_local::<PromptRegistryContract>()
+        {
+            Some(
+                registry
+                    .section(
+                        plan.context(),
+                        PromptSection {
+                            declaration: TextDeclaration {
+                                name: ContributionId::new("rsi.program").expect("static section"),
+                                order: 100.0,
+                                text: PromptText::Provider(Arc::new(Instructions)),
+                                interpolate: false,
+                            },
+                            complete: false,
+                        },
+                    )
+                    .await
+                    .map_err(meta)?,
+            )
+        } else {
+            None
+        };
         plan.defer(
             "withdraw program Tools",
             Box::new(move || {
                 Box::pin(async move {
-                    drop(lease);
+                    drop((lease, guidance));
                     Ok(())
                 })
             }),
         )
     }
 }
+
+#[derive(Debug)]
+struct Instructions;
+
+impl TextProvider for Instructions {
+    fn resolve(&self, input: &PromptInput<'_>) -> ContributionResult<Option<String>> {
+        let offered = |name: &str, role| {
+            input.tools.iter().any(|tool| tool == name)
+                && (input.known_tool_role)(name) == Some(role)
+        };
+        if !offered("run_code", ToolProgramRole::Coordinator) {
+            return Ok(Some(String::new()));
+        }
+        let example = if offered("read", ToolProgramRole::Callable) {
+            r#" For example, `const r = await tools.read({file_path: "README.md"}); r.content[0].text` shows numbered text. The line count is in `r.value.total_lines`."#
+        } else {
+            ""
+        };
+        Ok(Some(format!(
+            "For run_code, write TypeScript REPL statements. SDK calls resolve to objects with value, content and is_error. To display a result, put the expression alone at the end.{example} Do not use a top-level return or console.log."
+        )))
+    }
+}
+
 fn meta(error: impl std::fmt::Display) -> MetaError {
     MetaError::Activation(error.to_string())
 }

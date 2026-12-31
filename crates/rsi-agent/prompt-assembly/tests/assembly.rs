@@ -53,7 +53,7 @@ fn input<'a>(
         instructions: &[],
         external_sections: &[],
         tools: &[],
-        known_tool: &|_| false,
+        known_tool_role: &|_| None,
     }
 }
 fn prompt(assembly: PromptAssembly) -> String {
@@ -570,8 +570,8 @@ async fn configured_positions_survive_request_changes_and_only_the_rest_sorts() 
     .unwrap();
     let mut input = input(&header, &model, None);
     let known = ["a", "b", "m", "z", "c"].map(str::to_owned);
-    let known_tool = |name: &str| known.iter().any(|n| n == name);
-    input.known_tool = &known_tool;
+    let known_tool = |name: &str| known.iter().any(|n| n == name).then(Default::default);
+    input.known_tool_role = &known_tool;
     input.tools = &known;
     let cancel = CancellationToken::new();
     let first = registry.presentation(&input, &cancel).await.unwrap();
@@ -613,8 +613,8 @@ async fn order_uses_pre_restriction_names_without_granting_authority() {
     let known = ["a", "hidden", "m", "z"];
     let mut input = input(&header, &model, None);
     input.tools = &tools;
-    let known_tool = |name: &str| known.contains(&name);
-    input.known_tool = &known_tool;
+    let known_tool = |name: &str| known.contains(&name).then(Default::default);
+    input.known_tool_role = &known_tool;
     assert_eq!(
         registry
             .presentation(&input, &CancellationToken::new())
@@ -623,7 +623,7 @@ async fn order_uses_pre_restriction_names_without_granting_authority() {
             .tool_order,
         ["z", "a", "m"]
     );
-    input.known_tool = &|_| false;
+    input.known_tool_role = &|_| None;
     assert!(
         registry
             .presentation(&input, &CancellationToken::new())

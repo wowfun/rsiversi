@@ -392,14 +392,12 @@ impl AgentCompositionPin {
         names
     }
 
-    /// Checks presentation vocabulary, including a delegated claim's hidden names.
-    pub fn knows_tool(&self, name: &str) -> bool {
-        self.binding.tools.program_role(name).is_some()
-            || self
-                .binding
-                .unrestricted_tools
-                .as_ref()
-                .is_some_and(|tools| tools.program_role(name).is_some())
+    /// Looks up presentation vocabulary, including a delegated claim's hidden names.
+    pub fn known_tool_role(&self, name: &str) -> Option<rsi_tools_protocol::ToolProgramRole> {
+        self.binding
+            .tools
+            .program_role(name)
+            .or_else(|| self.binding.unrestricted_tools.as_ref()?.program_role(name))
     }
 
     /// Returns the exact immutable domain definitions frozen with this generation.

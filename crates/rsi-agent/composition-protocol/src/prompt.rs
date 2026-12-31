@@ -107,8 +107,9 @@ pub struct PromptInput<'a> {
     pub external_sections: &'a [NamedPromptSection],
     /// Already admitted names; the Tool owner retains schemas and execution authority.
     pub tools: &'a [String],
-    /// Checks a configured presentation name without exposing execution authority.
-    pub known_tool: &'a (dyn Fn(&str) -> bool + Sync),
+    /// Presentation vocabulary includes names hidden by delegation.
+    /// Only names in `tools` are available on this Step.
+    pub known_tool_role: &'a (dyn Fn(&str) -> Option<rsi_tools_protocol::ToolProgramRole> + Sync),
 }
 
 impl fmt::Debug for PromptInput<'_> {

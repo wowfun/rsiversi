@@ -88,10 +88,10 @@ records contributor attribution on the resulting sections.
 
 An optional `PromptAssembler` is captured with the immutable composition generation
 and its exact scope. Its borrowed input contains the Header, actual model selection,
-ordered native guidance, admitted Tool names and a membership check for
-presentation names. The check consults the current runtime and, on delegated
-claims, its unrestricted source. Schema payloads stay with the Tool/model-options owner; assembly needs no
-schema copy. Providers run outside framework locks with request cancellation. The result
+ordered native guidance, admitted Tool names and a lookup of their program
+roles. For presentation order the lookup includes hidden names from a delegated
+claim's unrestricted source. A section that describes a Tool also checks the
+admitted names for this Step. Schema payloads stay with their owner. Providers run outside framework locks with request cancellation. The result
 contains resolved sections, ordinary runtime-context inputs and a presentation order
 over admitted names. It has no domain writer, Tool executor or new Tool authority.
 Unknown or duplicate presentation names fail before publication; execution selection

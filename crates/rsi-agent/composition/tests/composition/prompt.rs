@@ -76,7 +76,7 @@ async fn real_prompt_registry_is_private_to_overlapping_generations() {
                     instructions: &[],
                     external_sections: &[],
                     tools: &[],
-                    known_tool: &|_| false,
+                    known_tool_role: &|_| None,
                 },
                 CancellationToken::new(),
             )
@@ -226,7 +226,7 @@ async fn awaited_prompt_keeps_its_generation_and_scope_across_replacement_and_re
                         instructions: &[],
                         external_sections: &[],
                         tools: &[],
-                        known_tool: &|_| false,
+                        known_tool_role: &|_| None,
                     },
                     cancel,
                 )

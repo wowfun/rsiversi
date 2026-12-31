@@ -34,11 +34,21 @@ The worker's final value and bindings stay provisional through process and
 RPC cleanup. Only successful, uncancelled settlement publishes the bindings
 for the next invocation. Late cancellation discards the provisional value
 and bindings. Uncertain effects retain their unknown outcome.
-The final expression is the canonical Tool result value. Non-JSON locals
-and oversized scope snapshots are discarded independently of that result.
+The [native prompt registry](../prompt-assembly/README.md) includes the
+coordinator's REPL guidance only on Steps that offer it. A concrete read
+example requires a Callable read binding on the same Step. Each RPC returns
+the [Tool result](../../rsi-tools/protocol/README.md). It separates the
+`value`, ordered `content` and `is_error`. For a successful text read, the
+numbered lines are in `content[0].text` and the line count is in
+`value.total_lines`. Custom prompt owners still receive the syntax in the
+Tool declaration.
+Top-level `await` works. A top-level `return` is a syntax error. To report
+the result of an SDK call, end with the expression `await tools.name(args)`.
+The final expression supplies the JSON result. Console output goes to stderr.
+Non-JSON locals and oversized scope snapshots are discarded independently
+of that result.
 If restored state cannot fit the next request frame, the call starts fresh.
-No worker remains
-running between calls.
+No worker remains running between calls.
 It offers no security isolation. A changed execution authority or workspace,
 cancellation, worker failure, or Host restart may drop transient bindings.
 The Host never rebuilds them by rerunning earlier scripts. A completed

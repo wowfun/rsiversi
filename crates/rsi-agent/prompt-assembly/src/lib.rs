@@ -496,7 +496,11 @@ impl PromptRegistry {
                     .push(context.declaration.resolve(input)?);
             }
         }
-        let tool_order = render::ordered_tools(input.tools, input.known_tool, &self.tool_order)?;
+        let tool_order = render::ordered_tools(
+            input.tools,
+            &|name| (input.known_tool_role)(name).is_some(),
+            &self.tool_order,
+        )?;
         let mut registered: Vec<_> = layers
             .iter()
             .flat_map(|layer| layer.transforms.snapshot())

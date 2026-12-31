@@ -2957,6 +2957,8 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "futures-util",
+ "rsi-agent-composition-protocol",
+ "rsi-agent-prompt-assembly",
  "rsi-agent-session-protocol",
  "rsi-agent-turn-protocol",
  "rsi-api-protocol",

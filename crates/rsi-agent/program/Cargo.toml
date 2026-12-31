@@ -10,6 +10,8 @@ publish = false
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 async-trait.workspace = true
 futures-util.workspace = true
+rsi-agent-composition-protocol = { path = "../composition-protocol" }
+rsi-agent-prompt-assembly = { path = "../prompt-assembly" }
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-turn-protocol = { path = "../turn-protocol" }
 rsi-jobs = { path = "../../rsi-jobs/core" }

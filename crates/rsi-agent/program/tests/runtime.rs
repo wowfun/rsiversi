@@ -765,6 +765,14 @@ async fn typescript_repl_is_local_to_one_agent_and_workspace_with_no_idle_worker
     }
 
     let mut fixture = Fixture::new().await;
+    let mut invalid = fixture
+        .prepare("return await tools.echo({count:41})", Arc::new(Echo))
+        .await;
+    invalid.start().unwrap();
+    assert!(matches!(
+        invalid.result().await,
+        Err(rsi_agent_program::ProgramError::Failed(message)) if message.to_lowercase().contains("return")
+    ));
     let first = run(&fixture, "const item: { count: number } = await tools.echo({count:41}); ({answer:item.count,pid:process.pid})").await;
     assert_eq!(first, 41);
     assert_eq!(

@@ -32,6 +32,10 @@ a lone unclosed opener, and never rescans substituted values. Literal sections o
 out. Empty rendered sections disappear; nonempty sections join with blank lines.
 Header, delegation persona and existing native producer IDs have stable default
 positions preserving their original content and order.
+The [program provider](../program/README.md) resolves its instructions
+against the admitted names and roles before rendering. A hidden or reserved
+program has no section in the resulting prompt.
+
 Named sections `rsi.header` and `rsi.delegation` override those defaults through
 the same scoped shadowing rules as other named sections.
 

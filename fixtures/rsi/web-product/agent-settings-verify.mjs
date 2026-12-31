@@ -39,6 +39,15 @@ try {
     async onRequest(body, turn) {
       const tools = (body.tools ?? []).map(t => t.function);
       const program = tools.find(tool => tool.name === 'run_code');
+      const guidance = body.messages.filter(m => m.role === 'system').flatMap(m => m.content)
+        .find(block => block.text?.includes('For run_code,'))?.text;
+      assert.equal(!!guidance, !!program);
+      if (program) {
+        assert.equal(guidance.includes('content[0].text'), !!program.parameters.$defs?.read);
+        assert.match(program.description, /top-level return/i);
+        assert.match(program.description, /final expression/i);
+        assert.match(program.parameters.properties.code.description, /await tools\./);
+      }
       const direct = name => tools.some(tool => tool.name === name);
       const history = direct('history_search') || !!program?.parameters?.$defs?.history_search;
       catalog.push({prompt:turn.prompt, history, program:!!program, read:direct('read'), write:direct('write')});

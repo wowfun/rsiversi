@@ -603,7 +603,7 @@ impl Driver {
                     header: claim.header(), model: selection,
                     scope: Some(scope), instructions: prompt.sections(),
                     external_sections,
-                    tools: &offered, known_tool: &|name| composition.knows_tool(name),
+                    tools: &offered, known_tool_role: &|name| composition.known_tool_role(name),
                 }, run.token.clone()).await?;
                 let prompt = attributed_prompt(prepared.sections, external_sections)?;
                 let mut ordered_names: Vec<_> = prepared.tool_order.iter().map(String::as_str).collect();

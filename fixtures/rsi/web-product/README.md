@@ -75,9 +75,12 @@ DeepSeek environment below and a clean home. Require actual usage, a
 workspace read, a matching shield after reload and zero fixture-provider
 requests. No key is loaded in the default scenario.
 `agent-settings-verify.mjs` takes the same paths and checks the effective
-catalog on each side of a settings change, child-model policy and the
-direct read-only Plan catalog. It forces program and write attempts and
-requires zero starts for both.
+catalog on each side of a settings change, the coordinator's REPL
+instructions on the provider request, child-model policy and the direct
+read-only Plan catalog. The system prompt describes results when the
+coordinator is selected and adds a text example for the read binding.
+The Plan scenario forces program and write attempts and requires zero starts
+for both.
 Single-workspace composer scenarios use the selected default without
 a second registration or a reload. File checks and release signals must
 target the same directory as the conversation. Tests that exercise adding
