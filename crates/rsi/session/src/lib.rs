@@ -1621,7 +1621,7 @@ impl LocalSessionHandle {
         let mut media_bytes: usize = 0;
         for block in content {
             if let AgentMessageContent::Image { media, .. } = block {
-                let bytes = usize::try_from(media.bytes).map_err(|_| {
+                let bytes = usize::try_from(media.bytes()).map_err(|_| {
                     SessionError::Invalid("Session media input is too large".into())
                 })?;
                 media_bytes = media_bytes

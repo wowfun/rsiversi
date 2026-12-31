@@ -208,8 +208,8 @@ pub(crate) fn validate_body(
     stored: &StoredMedia,
 ) -> rsi_media_protocol::Result<()> {
     if stored.reference != *reference
-        || stored.bytes.len() as u64 != reference.bytes
-        || !reference.id.matches_bytes(&stored.bytes)
+        || stored.bytes.len() as u64 != reference.bytes()
+        || !reference.id().matches_bytes(&stored.bytes)
     {
         return Err(MediaError::Corrupt(
             "Media body differs from exact reference".into(),

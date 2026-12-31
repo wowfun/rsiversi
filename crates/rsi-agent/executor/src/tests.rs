@@ -233,13 +233,7 @@ fn tool_admission_failures_keep_their_stable_terminal_codes() {
 
 #[test]
 fn finalization_priority_matrix_preserves_partial_media_and_ignores_blockers_for_failures() {
-    let media = MediaRef {
-        id: MediaId::new("a".repeat(64)).unwrap(),
-        mime: "image/png".into(),
-        bytes: 1,
-        width: 1,
-        height: 1,
-    };
+    let media = MediaRef::new(MediaId::new("a".repeat(64)).unwrap(), "image/png", 1, 1, 1).unwrap();
     assert_eq!(
         apply_finalization_failure(
             TurnOutcome::PartialFailed {

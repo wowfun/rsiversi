@@ -978,13 +978,14 @@ async fn tools_media_usage_and_provider_private_replay_are_projected_without_pay
     let store = Arc::new(MemoryStore::new());
     let header = header();
     let identity = ToolResultIdentity::new("owner", "tool-effect", "call", "b".repeat(64)).unwrap();
-    let media = rsi_media_protocol::MediaRef {
-        id: rsi_media_protocol::MediaId::new("c".repeat(64)).unwrap(),
-        mime: "image/png".into(),
-        bytes: 123,
-        width: 2,
-        height: 2,
-    };
+    let media = rsi_media_protocol::MediaRef::new(
+        rsi_media_protocol::MediaId::new("c".repeat(64)).unwrap(),
+        "image/png",
+        123,
+        2,
+        2,
+    )
+    .unwrap();
     let replay = ProviderExtension::new("test", 1, json!({"private":"opaque-secret"})).unwrap();
     append(
         &store,
@@ -1061,7 +1062,7 @@ async fn tools_media_usage_and_provider_private_replay_are_projected_without_pay
         assert!(
             text.contains("ordinary tool data")
                 && text.contains("saved result")
-                && text.contains(&media.id.to_string())
+                && text.contains(media.id().as_str())
         );
         assert!(text.contains("input_tokens") && text.contains("20"));
         assert!(!text.contains("opaque-secret"));

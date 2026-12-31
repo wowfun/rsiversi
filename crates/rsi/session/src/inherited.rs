@@ -167,7 +167,7 @@ async fn message(
                             let part_text = match part {
                                 InputPart::Text(value) => value,
                                 InputPart::File(file) => file.name(),
-                                InputPart::Image(media, _) => media.mime.as_str(),
+                                InputPart::Image(media, _) => media.mime(),
                             };
                             if append_part(&mut text, part_text) {
                                 truncated = true;
@@ -196,7 +196,7 @@ async fn message(
                     &mut text,
                     match part {
                         rsi_tools_protocol::ToolContent::Text { text } => text,
-                        rsi_tools_protocol::ToolContent::Image { media } => &media.mime,
+                        rsi_tools_protocol::ToolContent::Image { media } => media.mime(),
                     },
                 )
             });

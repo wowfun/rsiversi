@@ -72,8 +72,8 @@ async fn local_object_survives_reactivation_and_tampering_fails_closed() {
     assert_eq!(media.read(&reference).await.unwrap().reference, reference);
     let path = root
         .join("objects")
-        .join(&reference.id.as_str()[..2])
-        .join(format!("{}.rsi-media", reference.id));
+        .join(&reference.id().as_str()[..2])
+        .join(format!("{}.rsi-media", reference.id()));
     let mut bytes = fs::read(&path).unwrap();
     let newline = bytes.iter().position(|&byte| byte == b'\n').unwrap();
     assert_eq!(
@@ -84,7 +84,7 @@ async fn local_object_survives_reactivation_and_tampering_fails_closed() {
     let mut declared = serde_json::to_value(&reference).unwrap();
     for (key, value) in [
         ("id", json!("0".repeat(64))),
-        ("bytes", json!(reference.bytes + 1)),
+        ("bytes", json!(reference.bytes() + 1)),
     ] {
         let original = declared[key].take();
         declared[key] = value;
@@ -146,8 +146,8 @@ async fn object_symlink_is_rejected_without_reading_its_target() {
         .unwrap();
     let path = root
         .join("objects")
-        .join(&reference.id.as_str()[..2])
-        .join(format!("{}.rsi-media", reference.id));
+        .join(&reference.id().as_str()[..2])
+        .join(format!("{}.rsi-media", reference.id()));
     let victim = temporary.path().join("outside-object");
     fs::copy(&path, &victim).unwrap();
     fs::remove_file(&path).unwrap();

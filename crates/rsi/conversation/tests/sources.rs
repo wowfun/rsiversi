@@ -420,13 +420,14 @@ fn check_fields(body: SessionFactBody, fields: &[(FactField, &str)]) {
     }
 }
 fn media() -> rsi_media_protocol::MediaRef {
-    rsi_media_protocol::MediaRef {
-        id: rsi_media_protocol::MediaId::new("d".repeat(64)).unwrap(),
-        mime: "image/png".into(),
-        bytes: 7,
-        width: 1,
-        height: 1,
-    }
+    rsi_media_protocol::MediaRef::new(
+        rsi_media_protocol::MediaId::new("d".repeat(64)).unwrap(),
+        "image/png",
+        7,
+        1,
+        1,
+    )
+    .unwrap()
 }
 
 #[test]

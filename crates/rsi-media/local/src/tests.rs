@@ -50,8 +50,8 @@ async fn shard_symlink_is_rejected_for_reads_and_publication() {
     let temporary = tempfile::tempdir().unwrap();
     let root = temporary.path().join("cas");
     let (backend, reference) = fixture(&root, 4096);
-    let media = backend.get(&reference.id).await.unwrap();
-    let shard = object_path(&root, &reference.id)
+    let media = backend.get(reference.id()).await.unwrap();
+    let shard = object_path(&root, reference.id())
         .parent()
         .unwrap()
         .to_owned();
@@ -59,7 +59,7 @@ async fn shard_symlink_is_rejected_for_reads_and_publication() {
     fs::rename(&shard, &outside).unwrap();
     symlink(&outside, &shard).unwrap();
     assert!(matches!(
-        backend.get(&reference.id).await,
+        backend.get(reference.id()).await,
         Err(MediaError::Corrupt(_))
     ));
     assert!(matches!(
@@ -77,14 +77,20 @@ async fn retained_cas_authority_survives_replacement_of_its_absolute_name() {
     let (backend, reference) = fixture(&root, 4096);
     fs::rename(&root, &retained).unwrap();
     fs::create_dir(&root).unwrap();
-    let mut media = backend.get(&reference.id).await.unwrap();
+    let mut media = backend.get(reference.id()).await.unwrap();
     media.bytes = bytes::Bytes::from_static(b"new immutable object");
-    media.reference.id = MediaId::new(hex::encode(Sha256::digest(&media.bytes))).unwrap();
-    media.reference.bytes = media.bytes.len() as u64;
+    media.reference = MediaRef::new(
+        MediaId::of_bytes(&media.bytes),
+        "image/png",
+        media.bytes.len() as u64,
+        1,
+        1,
+    )
+    .unwrap();
     backend.put(media.clone()).await.unwrap();
-    assert!(object_path(&retained, &media.reference.id).is_file());
+    assert!(object_path(&retained, media.reference.id()).is_file());
     assert_eq!(
-        backend.get(&media.reference.id).await.unwrap().bytes,
+        backend.get(media.reference.id()).await.unwrap().bytes,
         media.bytes
     );
     assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
@@ -95,7 +101,7 @@ fn a_new_shard_receipt_syncs_both_namespace_entries_after_the_object_is_readable
     let original = tempfile::tempdir().unwrap();
     let (backend, reference) = fixture(original.path(), 4096);
     let reads = ByteBudget::default();
-    let media = backend.store.get(&reference.id, &reads).unwrap();
+    let media = backend.store.get(reference.id(), &reads).unwrap();
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("cas");
     let retained = fresh.path().join("retained");
@@ -103,11 +109,14 @@ fn a_new_shard_receipt_syncs_both_namespace_entries_after_the_object_is_readable
     assert!(!store.ancestry_synced.load(Ordering::Relaxed));
     fs::rename(&root, &retained).unwrap();
     fs::write(&root, b"replacement").unwrap();
-    let path = object_path(&retained, &reference.id);
+    let path = object_path(&retained, reference.id());
     let mut synced = Vec::new();
     store
         .put_with_sync(&media, &reads, |directory| {
-            assert_eq!(store.get(&reference.id, &reads).unwrap().bytes, media.bytes);
+            assert_eq!(
+                store.get(reference.id(), &reads).unwrap().bytes,
+                media.bytes
+            );
             synced.push(directory.dir_metadata()?.ino());
             Ok(())
         })
@@ -129,9 +138,9 @@ fn failed_publication_sync_keeps_the_object_unknown_until_an_identical_retry() {
         let temporary = tempfile::tempdir().unwrap();
         let (backend, reference) = fixture(temporary.path(), 4096);
         let store = &backend.store;
-        let path = object_path(temporary.path(), &reference.id);
+        let path = object_path(temporary.path(), reference.id());
         let reads = ByteBudget::default();
-        let media = store.get(&reference.id, &reads).unwrap();
+        let media = store.get(reference.id(), &reads).unwrap();
         fs::remove_file(&path).unwrap();
         let parent = fs::metadata(temporary.path().join("objects"))
             .unwrap()
@@ -146,7 +155,10 @@ fn failed_publication_sync_keeps_the_object_unknown_until_an_identical_retry() {
             }),
             Err(MediaError::Api(rsi_api_protocol::ApiError::OutcomeUnknown))
         ));
-        assert_eq!(store.get(&reference.id, &reads).unwrap().bytes, media.bytes);
+        assert_eq!(
+            store.get(reference.id(), &reads).unwrap().bytes,
+            media.bytes
+        );
         let mut synced = Vec::new();
         store
             .put_with_sync(&media, &reads, |directory| {
@@ -165,8 +177,15 @@ fn failed_publication_sync_keeps_the_object_unknown_until_an_identical_retry() {
 #[tokio::test]
 async fn put_admits_before_hashing_and_rejects_a_bad_digest_before_publication() {
     let temporary = tempfile::tempdir().unwrap();
-    let (backend, mut reference) = fixture(temporary.path(), 4096);
-    reference.id = MediaId::new("0".repeat(64)).unwrap();
+    let (backend, reference) = fixture(temporary.path(), 4096);
+    let reference = MediaRef::new(
+        MediaId::new("0".repeat(64)).unwrap(),
+        reference.mime(),
+        reference.bytes(),
+        reference.width(),
+        reference.height(),
+    )
+    .unwrap();
     let media = StoredMedia {
         reference: reference.clone(),
         bytes: bytes::Bytes::from_static(b"backend verifies immutable bytes, not raster decoding"),
@@ -181,19 +200,20 @@ async fn put_admits_before_hashing_and_rejects_a_bad_digest_before_publication()
         backend.put(media).await,
         Err(MediaError::Corrupt(_))
     ));
-    assert!(!object_path(temporary.path(), &reference.id).exists());
+    assert!(!object_path(temporary.path(), reference.id()).exists());
 }
 
 fn fixture(root: &Path, budget: usize) -> (Backend, MediaRef) {
     let store = Arc::new(unix::Store::open(root).unwrap());
     let bytes = bytes::Bytes::from_static(b"backend verifies immutable bytes, not raster decoding");
-    let reference = MediaRef {
-        id: MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
-        mime: "image/png".into(),
-        bytes: bytes.len() as u64,
-        width: 1,
-        height: 1,
-    };
+    let reference = MediaRef::new(
+        MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
+        "image/png",
+        bytes.len() as u64,
+        1,
+        1,
+    )
+    .unwrap();
     let media = StoredMedia {
         reference: reference.clone(),
         bytes,
@@ -214,25 +234,25 @@ async fn canonical_views_keep_the_complete_file_allocation_until_the_last_slice_
     let temporary = tempfile::tempdir().unwrap();
     let (mut backend, reference) = fixture(temporary.path(), 4096);
     let file_bytes = usize::try_from(
-        std::fs::metadata(object_path(temporary.path(), &reference.id))
+        std::fs::metadata(object_path(temporary.path(), reference.id()))
             .unwrap()
             .len(),
     )
     .unwrap();
     backend.reads = ByteBudget::new(file_bytes).unwrap();
-    let stored = backend.get(&reference.id).await.unwrap();
+    let stored = backend.get(reference.id()).await.unwrap();
     assert_eq!(backend.reads.used(), file_bytes);
     assert!(file_bytes > stored.bytes.len());
     let slice = stored.bytes.slice(1..2);
     drop(stored);
     assert!(matches!(
-        backend.get(&reference.id).await,
+        backend.get(reference.id()).await,
         Err(MediaError::AdmissionFull(_))
     ));
     assert_eq!(backend.reads.used(), file_bytes);
     drop(slice);
     assert_eq!(backend.reads.used(), 0);
-    assert!(backend.get(&reference.id).await.is_ok());
+    assert!(backend.get(reference.id()).await.is_ok());
     assert_eq!(backend.reads.used(), 0);
 }
 
@@ -246,25 +266,25 @@ async fn concurrent_reads_charge_each_complete_file_until_its_last_slice_drops()
     let temporary = tempfile::tempdir().unwrap();
     let (mut backend, reference) = fixture(temporary.path(), 4096);
     let file_bytes = usize::try_from(
-        std::fs::metadata(object_path(temporary.path(), &reference.id))
+        std::fs::metadata(object_path(temporary.path(), reference.id()))
             .unwrap()
             .len(),
     )
     .unwrap();
     backend.reads = ByteBudget::new(file_bytes * 2).unwrap();
     backend.io = Arc::new(tokio::sync::Semaphore::new(2));
-    let (first, second) = tokio::join!(backend.get(&reference.id), backend.get(&reference.id));
+    let (first, second) = tokio::join!(backend.get(reference.id()), backend.get(reference.id()));
     let (first, second) = (first.unwrap(), second.unwrap());
     assert_eq!(backend.reads.used(), file_bytes * 2);
     let slice = first.bytes.slice(1..2);
     drop(first);
     assert!(matches!(
-        backend.get(&reference.id).await,
+        backend.get(reference.id()).await,
         Err(MediaError::AdmissionFull(_))
     ));
     drop(slice);
     assert_eq!(backend.reads.used(), file_bytes);
-    assert!(backend.get(&reference.id).await.is_ok());
+    assert!(backend.get(reference.id()).await.is_ok());
     drop(second);
     assert_eq!(backend.reads.used(), 0);
 }
@@ -303,7 +323,7 @@ fn cancelled_blocking_waiter(put: bool) {
                     })
                     .await
             } else {
-                backend.get(&reference.id).await.map(|_| ())
+                backend.get(reference.id()).await.map(|_| ())
             }
         });
         assert!(
@@ -316,7 +336,7 @@ fn cancelled_blocking_waiter(put: bool) {
         drop(operation);
         assert_eq!(backend.io.available_permits(), 0);
         assert!(matches!(
-            backend.get(&reference.id).await,
+            backend.get(reference.id()).await,
             Err(MediaError::AdmissionFull(_))
         ));
         release.send(()).unwrap();
@@ -329,6 +349,6 @@ fn cancelled_blocking_waiter(put: bool) {
         .await
         .unwrap();
         assert_eq!(backend.reads.used(), 0);
-        assert!(backend.get(&reference.id).await.is_ok());
+        assert!(backend.get(reference.id()).await.is_ok());
     });
 }

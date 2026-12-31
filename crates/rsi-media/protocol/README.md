@@ -36,6 +36,10 @@ checks the new metadata without rescanning the MIME type. Semantic consumers
 rely on these invariants and check their own media-kind relationships.
 A durable `MediaRef` names a published PNG, JPEG, WebP or GIF
 by the digest of its final encoded bytes, length, MIME type and dimensions.
+Construction and deserialization admit all five fields together. They are
+immutable thereafter. An image projection shares the reference's validated
+identity and MIME text with its descriptor. Consumers still enforce occurrence
+and aggregate limits, and readers check the actual object against the reference.
 `MediaObjectReader` verifies objects by identity. An optional
 `PublishedImagesContract` supplies objects owned by a separately mounted
 publisher. The Media service checks the caller's metadata against the object.

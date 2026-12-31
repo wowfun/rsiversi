@@ -7,7 +7,7 @@
 use async_trait::async_trait;
 use rsi_meta_contract::LocalContract;
 use serde::{Deserialize, Serialize};
-use std::fmt;
+use std::{borrow::Cow, fmt, sync::Arc};
 use thiserror::Error;
 
 mod files;
@@ -45,7 +45,7 @@ pub enum MediaKind {
 #[serde(deny_unknown_fields)]
 pub struct MediaDescriptor {
     kind: MediaKind,
-    mime_type: String,
+    mime_type: Arc<str>,
     byte_len: u64,
     sha256: MediaId,
     width: Option<u32>,
@@ -60,9 +60,10 @@ impl<'de> Deserialize<'de> for MediaDescriptor {
     {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct WireDescriptor {
+        struct WireDescriptor<'a> {
             kind: MediaKind,
-            mime_type: String,
+            #[serde(borrow)]
+            mime_type: Cow<'a, str>,
             byte_len: u64,
             sha256: MediaId,
             width: Option<u32>,
@@ -73,7 +74,7 @@ impl<'de> Deserialize<'de> for MediaDescriptor {
         let wire = WireDescriptor::deserialize(deserializer)?;
         let descriptor = Self {
             kind: wire.kind,
-            mime_type: wire.mime_type,
+            mime_type: wire.mime_type.into(),
             byte_len: wire.byte_len,
             sha256: wire.sha256,
             width: wire.width,
@@ -91,9 +92,9 @@ impl MediaDescriptor {
     /// Creates locator-free media identity from kind, MIME type, length, and SHA-256.
     pub fn new(
         kind: MediaKind,
-        mime_type: impl Into<String>,
+        mime_type: impl Into<Arc<str>>,
         byte_len: u64,
-        sha256: impl Into<String>,
+        sha256: impl AsRef<str>,
     ) -> Result<Self> {
         let descriptor = Self {
             kind,
@@ -208,14 +209,10 @@ impl MediaDescriptor {
         match self.kind {
             MediaKind::Image => {
                 let invalid_dimensions = self.width.is_some() != self.height.is_some()
-                    || self.width.zip(self.height).is_some_and(|(width, height)| {
-                        rsi_counters::observe!(Budgets);
-                        width == 0
-                            || height == 0
-                            || width > MAXIMUM_IMAGE_DIMENSION
-                            || height > MAXIMUM_IMAGE_DIMENSION
-                            || u64::from(width) * u64::from(height) > MAXIMUM_IMAGE_PIXELS
-                    });
+                    || self
+                        .width
+                        .zip(self.height)
+                        .is_some_and(|(width, height)| !valid_dimensions(width, height));
                 if self.duration_ms.is_some() || invalid_dimensions {
                     return Err(MediaError::InvalidInput(
                         "image metadata must contain optional bounded dimensions and no duration"
@@ -239,15 +236,18 @@ impl MediaDescriptor {
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(transparent)]
-pub struct MediaId(String);
+pub struct MediaId(Arc<str>);
 
 impl<'de> Deserialize<'de> for MediaId {
     fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
     where
         D: serde::Deserializer<'de>,
     {
-        String::deserialize(deserializer)
-            .and_then(|value| Self::new(value).map_err(serde::de::Error::custom))
+        #[derive(Deserialize)]
+        #[serde(transparent)]
+        struct Wire<'a>(#[serde(borrow)] Cow<'a, str>);
+        let value = Wire::deserialize(deserializer)?;
+        Self::new(value.0).map_err(serde::de::Error::custom)
     }
 }
 
@@ -259,7 +259,7 @@ impl MediaId {
 
     /// Encodes an already computed digest, including a completed streaming hash.
     pub fn from_sha256(digest: [u8; 32]) -> Self {
-        Self(rsi_counters::observe!(Encoding, hex::encode(digest)))
+        Self(encoded_digest(digest))
     }
 
     /// Checks a complete canonical payload against this identity.
@@ -275,8 +275,8 @@ impl MediaId {
     }
 
     /// Validates an exact lowercase SHA-256 string.
-    pub fn new(value: impl Into<String>) -> Result<Self> {
-        let value = value.into();
+    pub fn new(value: impl AsRef<str>) -> Result<Self> {
+        let value = value.as_ref();
         rsi_counters::observe!(Verification);
         if value.len() != 64
             || !value
@@ -287,13 +287,22 @@ impl MediaId {
                 "MediaId must be a lowercase SHA-256 digest".into(),
             ));
         }
-        Ok(Self(value))
+        Ok(Self(value.into()))
     }
 
     /// Borrows the exact digest.
     pub fn as_str(&self) -> &str {
         &self.0
     }
+}
+
+fn encoded_digest(digest: [u8; 32]) -> Arc<str> {
+    let mut encoded = [0; 64];
+    rsi_counters::observe!(Encoding, hex::encode_to_slice(digest, &mut encoded))
+        .expect("exact hexadecimal length");
+    std::str::from_utf8(&encoded)
+        .expect("hexadecimal ASCII")
+        .into()
 }
 
 fn digest(bytes: &[u8]) -> [u8; 32] {
@@ -368,53 +377,52 @@ pub struct ImageDimensions {
 #[serde(deny_unknown_fields)]
 pub struct MediaRef {
     /// Content identity of final canonical bytes.
-    pub id: MediaId,
+    id: MediaId,
     /// MIME type of the published encoded raster.
-    pub mime: String,
+    mime: Arc<str>,
     /// Exact final byte length.
-    pub bytes: u64,
+    bytes: u64,
     /// Decoded width in pixels.
-    pub width: u32,
+    width: u32,
     /// Decoded height in pixels.
-    pub height: u32,
+    height: u32,
 }
 
 impl<'de> Deserialize<'de> for MediaRef {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
-        struct WireMediaRef {
+        struct Wire<'a> {
             id: MediaId,
-            mime: String,
+            #[serde(borrow)]
+            mime: Cow<'a, str>,
             bytes: u64,
             width: u32,
             height: u32,
         }
-
-        let wire = WireMediaRef::deserialize(deserializer)?;
-        let reference = Self {
-            id: wire.id,
-            mime: wire.mime,
-            bytes: wire.bytes,
-            width: wire.width,
-            height: wire.height,
-        };
-        reference
-            .validate()
-            .map(|()| reference)
+        let wire = Wire::deserialize(deserializer)?;
+        Self::new(wire.id, &wire.mime, wire.bytes, wire.width, wire.height)
             .map_err(serde::de::Error::custom)
     }
 }
 
+fn valid_dimensions(width: u32, height: u32) -> bool {
+    rsi_counters::observe!(Budgets);
+    width != 0
+        && height != 0
+        && width <= MAXIMUM_IMAGE_DIMENSION
+        && height <= MAXIMUM_IMAGE_DIMENSION
+        && u64::from(width) * u64::from(height) <= MAXIMUM_IMAGE_PIXELS
+}
+
 impl MediaRef {
-    /// Validates closed current image-reference invariants.
-    pub fn validate(&self) -> Result<()> {
+    /// Admits image metadata. Reading the object still requires matching its contents.
+    pub fn new(id: MediaId, mime: &str, bytes: u64, width: u32, height: u32) -> Result<Self> {
         rsi_counters::observe!(Verification);
         if !matches!(
-            self.mime.as_str(),
+            mime,
             "image/png" | "image/jpeg" | "image/webp" | "image/gif"
         ) {
             return Err(MediaError::InvalidInput(
@@ -422,24 +430,57 @@ impl MediaRef {
             ));
         }
         rsi_counters::observe!(Budgets);
-        if self.bytes == 0 || self.bytes > MAXIMUM_IMAGE_DESCRIPTOR_BYTES {
+        if bytes == 0 || bytes > MAXIMUM_IMAGE_DESCRIPTOR_BYTES {
             return Err(MediaError::InvalidInput(
                 "MediaRef byte length is out of bounds".into(),
             ));
         }
-        let pixels = u64::from(self.width) * u64::from(self.height);
-        rsi_counters::observe!(Budgets);
-        if self.width == 0
-            || self.height == 0
-            || self.width > MAXIMUM_IMAGE_DIMENSION
-            || self.height > MAXIMUM_IMAGE_DIMENSION
-            || pixels > MAXIMUM_IMAGE_PIXELS
-        {
+        if !valid_dimensions(width, height) {
             return Err(MediaError::InvalidInput(
                 "MediaRef dimensions are out of bounds".into(),
             ));
         }
-        Ok(())
+        Ok(Self {
+            id,
+            mime: mime.into(),
+            bytes,
+            width,
+            height,
+        })
+    }
+
+    /// Content identity of the published bytes.
+    pub fn id(&self) -> &MediaId {
+        &self.id
+    }
+    /// MIME type of the published raster.
+    pub fn mime(&self) -> &str {
+        &self.mime
+    }
+    /// Exact encoded length in bytes.
+    pub const fn bytes(&self) -> u64 {
+        self.bytes
+    }
+    /// Decoded width in pixels.
+    pub const fn width(&self) -> u32 {
+        self.width
+    }
+    /// Decoded height in pixels.
+    pub const fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Projects the validated raster metadata for a model request.
+    pub fn descriptor(&self) -> MediaDescriptor {
+        MediaDescriptor {
+            kind: MediaKind::Image,
+            mime_type: self.mime.clone(),
+            byte_len: self.bytes,
+            sha256: self.id.clone(),
+            width: Some(self.width),
+            height: Some(self.height),
+            duration_ms: None,
+        }
     }
 }
 

@@ -26,7 +26,7 @@ impl MediaBackend for MemoryBackend {
             .objects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = objects.get(&media.reference.id) {
+        if let Some(existing) = objects.get(media.reference.id()) {
             if existing.reference != media.reference || existing.bytes != media.bytes {
                 return Err(MediaError::Corrupt(
                     "same MediaId was published with different content".into(),
@@ -34,7 +34,7 @@ impl MediaBackend for MemoryBackend {
             }
             return Ok(());
         }
-        objects.insert(media.reference.id.clone(), media);
+        objects.insert(media.reference.id().clone(), media);
         Ok(())
     }
 }
@@ -61,13 +61,12 @@ fn objects_get(
 }
 
 fn validate_stored_media(media: &StoredMedia) -> Result<()> {
-    media.reference.validate()?;
-    if media.bytes.len() as u64 != media.reference.bytes {
+    if media.bytes.len() as u64 != media.reference.bytes() {
         return Err(MediaError::Corrupt(
             "media bytes do not match their declared length".into(),
         ));
     }
-    if !media.reference.id.matches_bytes(&media.bytes) {
+    if !media.reference.id().matches_bytes(&media.bytes) {
         return Err(MediaError::Corrupt(
             "media bytes do not match their SHA-256 identity".into(),
         ));

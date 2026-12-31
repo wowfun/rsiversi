@@ -1073,7 +1073,7 @@ async fn independent_media_upload_survives_message_rejection_and_host_restart() 
     let reference = remote.import_image(source.clone()).await.unwrap();
     assert_eq!(remote.import_image(source).await.unwrap(), reference);
     let canonical = remote.read(&reference).await.unwrap();
-    assert_eq!((reference.width, reference.height), (1, 1));
+    assert_eq!((reference.width(), reference.height()), (1, 1));
     assert!(
         sessions
             .list_recent(None, 16)

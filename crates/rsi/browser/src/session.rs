@@ -567,18 +567,15 @@ impl SessionBrowser {
                     }
                     "screenshot import unavailable"
                 })?;
-            media
-                .validate()
-                .map_err(|_| "invalid screenshot identity")?;
-            if media.bytes > MAXIMUM_SCREENSHOT_BYTES as u64
-                || media.width != 1280
-                || media.height != 720
-                || media.mime != "image/png"
+            if media.bytes() > MAXIMUM_SCREENSHOT_BYTES as u64
+                || media.width() != 1280
+                || media.height() != 720
+                || media.mime() != "image/png"
             {
                 return Err("invalid canonical viewport PNG");
             }
             entry.imported.fetch_sub(
-                MAXIMUM_SCREENSHOT_BYTES as u64 - media.bytes,
+                MAXIMUM_SCREENSHOT_BYTES as u64 - media.bytes(),
                 Ordering::SeqCst,
             );
             *entry.screenshot.lock().expect("browser screenshot") = Some(media);
@@ -743,13 +740,14 @@ mod tests {
     }
     #[cfg(unix)]
     fn canonical_image() -> MediaRef {
-        MediaRef {
-            id: rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
-            mime: "image/png".into(),
-            bytes: 1024,
-            width: 1280,
-            height: 720,
-        }
+        MediaRef::new(
+            rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
+            "image/png",
+            1024,
+            1280,
+            720,
+        )
+        .unwrap()
     }
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
@@ -799,10 +797,10 @@ mod tests {
                 MAXIMUM_SCREENSHOT_BYTES as u64,
             ),
             (
-                Ok(MediaRef {
-                    width: 1,
-                    ..canonical_image()
-                }),
+                Ok(
+                    MediaRef::new(canonical_image().id().clone(), "image/png", 1024, 1, 720)
+                        .unwrap(),
+                ),
                 MAXIMUM_SCREENSHOT_BYTES as u64,
             ),
             (Ok(canonical_image()), 1024),

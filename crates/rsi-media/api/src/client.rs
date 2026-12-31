@@ -33,7 +33,7 @@ impl Media for MediaClient {
             Ok(ApiOutput::Reply(message)) if message.binary.is_none() => {
                 let reference: MediaRef = serde_json::from_slice(message.json.as_bytes())
                     .map_err(|_| MediaError::Api(ApiError::OutcomeUnknown))?;
-                if reference.bytes > options.maximum_output_bytes {
+                if reference.bytes() > options.maximum_output_bytes {
                     return Err(MediaError::Api(ApiError::OutcomeUnknown));
                 }
                 Ok(reference)
@@ -44,7 +44,6 @@ impl Media for MediaClient {
         }
     }
     async fn read(&self, reference: &MediaRef) -> rsi_media_protocol::Result<StoredMedia> {
-        reference.validate()?;
         let spec = Operation::Read.spec();
         let input = self
             .api
@@ -56,7 +55,7 @@ impl Media for MediaClient {
             Ok(ApiOutput::Stream(_)) => return Err(malformed()),
             Err(ApiError::Domain(bytes)) => {
                 let error = failure(&bytes, false)?;
-                if matches!(&error, MediaError::NotFound(id) if *id != reference.id) {
+                if matches!(&error, MediaError::NotFound(id) if id != reference.id()) {
                     return Err(malformed());
                 }
                 return Err(error);

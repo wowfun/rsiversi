@@ -370,7 +370,10 @@ async fn two_api_reads_reach_the_provider_before_release_and_cancellation_restor
     else {
         panic!("finite read replies")
     };
-    assert_eq!(first.binary.as_ref().unwrap().len() as u64, reference.bytes);
+    assert_eq!(
+        first.binary.as_ref().unwrap().len() as u64,
+        reference.bytes()
+    );
     // Replies retain wire allocations, but no longer consume provider scratch.
     let third = invoke(&reference);
     let fourth = invoke(&reference);
@@ -378,15 +381,21 @@ async fn two_api_reads_reach_the_provider_before_release_and_cancellation_restor
     drop(third);
     drop(fourth);
     active_reads(&media, 0).await;
-    let mut wrong = reference.clone();
-    wrong.bytes = 1;
+    let wrong = MediaRef::new(
+        reference.id().clone(),
+        reference.mime(),
+        1,
+        reference.width(),
+        reference.height(),
+    )
+    .unwrap();
     let corrupt = invoke(&wrong);
     active_reads(&media, 1).await;
     media.release.add_permits(1);
     assert!(matches!(corrupt.await, Err(ApiError::Domain(_))));
     assert_eq!(
         second.binary.as_ref().unwrap().len() as u64,
-        reference.bytes
+        reference.bytes()
     );
     drop(first);
     drop(second);
@@ -410,11 +419,11 @@ async fn real_cas_and_independent_plugins_preserve_publication_retention_and_res
     let media = client.root().lookup_local::<MediaContract>().unwrap();
     let reference = import_pair(media.as_ref()).await;
     let stored = media.read(&reference).await.unwrap();
-    assert_eq!(stored.bytes.len() as u64, reference.bytes);
+    assert_eq!(stored.bytes.len() as u64, reference.bytes());
     let slice = stored.bytes.slice(0..1);
-    assert_eq!(connection.received.used() as u64, reference.bytes);
+    assert_eq!(connection.received.used() as u64, reference.bytes());
     drop(stored);
-    assert_eq!(connection.received.used() as u64, reference.bytes);
+    assert_eq!(connection.received.used() as u64, reference.bytes());
     drop(slice);
     assert_eq!(connection.received.used(), 0);
     assert!(matches!(
@@ -489,11 +498,18 @@ async fn reply_loss_does_not_replay_and_bad_read_metadata_or_bytes_never_escape(
         assert_eq!(connection.received.used(), 0);
     }
     let media = MediaClient::new(Arc::new(Connection::new(dispatch, Corruption::None)));
-    let mut unknown = reference.clone();
-    unknown.id = rsi_media_protocol::MediaId::new("0".repeat(64)).unwrap();
+    let id = rsi_media_protocol::MediaId::new("0".repeat(64)).unwrap();
+    let unknown = MediaRef::new(
+        id.clone(),
+        reference.mime(),
+        reference.bytes(),
+        reference.width(),
+        reference.height(),
+    )
+    .unwrap();
     assert_eq!(
         media.read(&unknown).await.unwrap_err(),
-        MediaError::NotFound(unknown.id)
+        MediaError::NotFound(id)
     );
     assert!(server.shutdown().await.is_clean());
 }

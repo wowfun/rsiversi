@@ -130,10 +130,10 @@ components as `Corrupt`. Native backends share the immutable object publication
 algorithm; platform code owns root acquisition, private permissions and the
 namespace handle used for publication and synchronization.
 The backend admits at most 64 I/O tasks before scheduling blocking work. A
-put checks reference shape and declared length before admission, then verifies
-only the digest on the admitted blocking worker before touching durable objects.
-When admission is full, a shape-valid put returns `AdmissionFull` before checking
-its digest; malformed reference shape or length still rejects before admission.
+put receives a [validated reference](../protocol/README.md) and compares its
+declared length with the body before admission. It verifies the digest on the
+admitted worker before touching durable objects. With no available slot, a
+length-matched put returns `AdmissionFull` without hashing the body.
 A read reserves its bounded declared file length before allocation and rejects
 length changes. Its 64 MiB read pool remains charged with the returned allocation's
 last clone or slice, including the header retained by a canonical-body view.

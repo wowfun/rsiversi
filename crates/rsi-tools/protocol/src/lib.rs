@@ -913,22 +913,15 @@ impl ToolResult {
         }
         let mut text_bytes = 0_usize;
         for content in &self.content {
-            match content {
-                ToolContent::Text { text } => {
-                    validate_safe_text("tool result text", text, MAXIMUM_TOOL_TEXT_BYTES, true)?;
-                    observe!(Budgets);
-                    text_bytes = text_bytes.checked_add(text.len()).ok_or_else(|| {
-                        ToolError::InvalidInput("tool result text length overflow".into())
-                    })?;
-                    if text_bytes > MAXIMUM_TOOL_TEXT_BYTES {
-                        return Err(ToolError::InvalidInput(
-                            "tool result text is too large".into(),
-                        ));
-                    }
+            if let ToolContent::Text { text } = content {
+                validate_safe_text("tool result text", text, MAXIMUM_TOOL_TEXT_BYTES, true)?;
+                observe!(Budgets);
+                text_bytes += text.len();
+                if text_bytes > MAXIMUM_TOOL_TEXT_BYTES {
+                    return Err(ToolError::InvalidInput(
+                        "tool result text is too large".into(),
+                    ));
                 }
-                ToolContent::Image { media } => media
-                    .validate()
-                    .map_err(|error| ToolError::InvalidInput(error.to_string()))?,
             }
         }
         observe!(Budgets);

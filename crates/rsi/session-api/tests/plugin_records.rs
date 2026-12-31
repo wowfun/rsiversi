@@ -331,7 +331,7 @@ impl Media for NoMedia {
         unreachable!()
     }
     async fn read(&self, r: &MediaRef) -> rsi_media_protocol::Result<StoredMedia> {
-        Err(MediaError::NotFound(r.id.clone()))
+        Err(MediaError::NotFound(r.id().clone()))
     }
 }
 

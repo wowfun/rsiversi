@@ -591,10 +591,7 @@ pub fn validate_session_input(content: &[SessionInput]) -> Result<()> {
                 })?;
             }
             SessionInput::Image { media, .. } => {
-                media
-                    .validate()
-                    .map_err(|error| SessionError::Invalid(error.to_string()))?;
-                let bytes = usize::try_from(media.bytes).map_err(|_| {
+                let bytes = usize::try_from(media.bytes()).map_err(|_| {
                     SessionError::Invalid("Session media byte length is unsupported".into())
                 })?;
                 image_bytes = image_bytes.checked_add(bytes).ok_or_else(|| {

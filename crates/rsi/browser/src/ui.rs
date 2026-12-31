@@ -142,7 +142,7 @@ impl SurfaceRenderer for Surface {
                 .map_err(error)?;
             let binding = result.binding.ok_or(UiError::Retired)?;
             let media = result.screenshot.ok_or(UiError::Retired)?;
-            if name != format!("{}.{}.png", binding.browser_id, media.id) {
+            if name != format!("{}.{}.png", binding.browser_id, media.id()) {
                 return Err(UiError::Retired);
             }
             owner
@@ -257,13 +257,13 @@ fn view(result: &SessionResult) -> UiView {
 fn model(result: &SessionResult) -> UiModel {
     let mut model = UiModel::standard(view(result));
     if let (Some(binding), Some(media)) = (&result.binding, &result.screenshot) {
-        let name = format!("{}.{}.png", binding.browser_id, media.id);
+        let name = format!("{}.{}.png", binding.browser_id, media.id());
         model.sources.push(ModelSource {
             name: name.clone(),
             title: "Current browser screenshot".into(),
             media_type: "image/png".into(),
         });
-        model.data = json!({"image":{"source":name,"bytes":media.bytes,"width":media.width,"height":media.height}});
+        model.data = json!({"image":{"source":name,"bytes":media.bytes(),"width":media.width(),"height":media.height()}});
     }
     model
 }

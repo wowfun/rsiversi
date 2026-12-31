@@ -118,13 +118,14 @@ pub(super) async fn capture(store: &SqliteStore, root: &Path) {
     // the separate Media import/normalization writer or its publication policy.
     let png = hex::decode("89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c63304898f01f0004040220e4f2a5820000000049454e44ae426082").unwrap();
     std::fs::write(root.join("media-fixture.png"), &png).unwrap();
-    let media = MediaRef {
-        id: MediaId::new(hex::encode(Sha256::digest(&png))).unwrap(),
-        mime: "image/png".into(),
-        bytes: png.len() as u64,
-        width: 1,
-        height: 1,
-    };
+    let media = MediaRef::new(
+        MediaId::new(hex::encode(Sha256::digest(&png))).unwrap(),
+        "image/png",
+        png.len() as u64,
+        1,
+        1,
+    )
+    .unwrap();
     let mut result = ToolResult::new(
         json!({"opaque": [null, true, 1.25, "中", {"z": 1, "a": 2}]}),
         vec![

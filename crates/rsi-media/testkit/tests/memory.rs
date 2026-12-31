@@ -25,13 +25,8 @@ async fn memory_backend_rejects_bytes_that_do_not_match_their_reference() {
         .unwrap();
     let result = backend
         .put(StoredMedia {
-            reference: MediaRef {
-                id: MediaId::new("a".repeat(64)).unwrap(),
-                mime: "image/png".into(),
-                bytes: 4,
-                width: 1,
-                height: 1,
-            },
+            reference: MediaRef::new(MediaId::new("a".repeat(64)).unwrap(), "image/png", 4, 1, 1)
+                .unwrap(),
             bytes: bytes::Bytes::from_static(b"nope"),
         })
         .await;

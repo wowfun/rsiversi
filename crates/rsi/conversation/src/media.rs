@@ -22,7 +22,10 @@ impl<'a> MediaSource<'a> {
     pub fn label(self) -> String {
         format!(
             "[Image · {} · {}×{} · {} bytes]",
-            self.media.mime, self.media.width, self.media.height, self.media.bytes
+            self.media.mime(),
+            self.media.width(),
+            self.media.height(),
+            self.media.bytes()
         )
     }
 }

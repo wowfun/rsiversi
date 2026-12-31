@@ -83,7 +83,12 @@ struct Backend {
 #[async_trait]
 impl MediaBackend for Backend {
     async fn put(&self, media: StoredMedia) -> Result<()> {
-        verify_shape(&media)?;
+        rsi_counters::observe!(Verification);
+        if media.bytes.len() as u64 != media.reference.bytes() {
+            return Err(MediaError::Corrupt(
+                "media byte length does not match its reference".into(),
+            ));
+        }
         rsi_counters::observe!(Budgets);
         let permit = self
             .io
@@ -191,6 +196,7 @@ fn object_path(root: &Path, id: &MediaId) -> PathBuf {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ObjectHeader<'a> {
+    #[serde(borrow)]
     mime: Cow<'a, str>,
     width: u32,
     height: u32,
@@ -203,9 +209,9 @@ struct ObjectHeader<'a> {
 impl<'a> From<&'a MediaRef> for ObjectHeader<'a> {
     fn from(reference: &'a MediaRef) -> Self {
         Self {
-            mime: Cow::Borrowed(&reference.mime),
-            width: reference.width,
-            height: reference.height,
+            mime: Cow::Borrowed(reference.mime()),
+            width: reference.width(),
+            height: reference.height(),
             id: None,
             bytes: None,
         }
@@ -229,22 +235,26 @@ fn decode_object(mut bytes: bytes::Bytes, expected_id: &MediaId) -> Result<Store
             "object path identity does not match its header".into(),
         ));
     }
-    let mime = header.mime.into_owned();
+    let length = (bytes.len() - newline - 1) as u64;
+    if header.bytes.is_some_and(|declared| declared != length) {
+        return Err(MediaError::Corrupt(
+            "media byte length does not match its header".into(),
+        ));
+    }
+    let reference = MediaRef::new(
+        expected_id.clone(),
+        &header.mime,
+        length,
+        header.width,
+        header.height,
+    )
+    .map_err(|error| match error {
+        MediaError::InvalidInput(message) => MediaError::Corrupt(message),
+        other => other,
+    })?;
     bytes.advance(newline + 1);
-    let reference = MediaRef {
-        id: header.id.unwrap_or_else(|| expected_id.clone()),
-        mime,
-        width: header.width,
-        height: header.height,
-        bytes: header.bytes.unwrap_or(bytes.len() as u64),
-    };
     let media = StoredMedia { reference, bytes };
-    verify_shape(&media)
-        .and_then(|()| verify_digest(&media))
-        .map_err(|error| match error {
-            MediaError::InvalidInput(message) => MediaError::Corrupt(message),
-            other => other,
-        })?;
+    verify_digest(&media)?;
     Ok(media)
 }
 
@@ -287,19 +297,9 @@ fn publication_unknown() -> MediaError {
 
 fn verify_digest(media: &StoredMedia) -> Result<()> {
     rsi_counters::observe!(Verification);
-    if !media.reference.id.matches_bytes(&media.bytes) {
+    if !media.reference.id().matches_bytes(&media.bytes) {
         return Err(MediaError::Corrupt(
             "media bytes do not match their SHA-256 identity".into(),
-        ));
-    }
-    Ok(())
-}
-fn verify_shape(media: &StoredMedia) -> Result<()> {
-    media.reference.validate()?;
-    rsi_counters::observe!(Verification);
-    if media.bytes.len() as u64 != media.reference.bytes {
-        return Err(MediaError::Corrupt(
-            "media byte length does not match its reference".into(),
         ));
     }
     Ok(())
@@ -411,18 +411,19 @@ mod windows_tests {
         let bytes = bytes::Bytes::from_static(
             b"canonical body identity belongs to the caller's normalizer",
         );
-        let reference = MediaRef {
-            id: MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
-            mime: "image/png".into(),
-            bytes: bytes.len() as u64,
-            width: 1,
-            height: 1,
-        };
+        let reference = MediaRef::new(
+            MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
+            "image/png",
+            bytes.len() as u64,
+            1,
+            1,
+        )
+        .unwrap();
         let media = StoredMedia {
             reference: reference.clone(),
             bytes: bytes.clone(),
         };
-        let shard = object_path(&root, &reference.id)
+        let shard = object_path(&root, reference.id())
             .parent()
             .unwrap()
             .to_owned();
@@ -443,13 +444,13 @@ mod windows_tests {
             Err(MediaError::Api(rsi_api_protocol::ApiError::OutcomeUnknown))
         ));
         assert_eq!(sync_count, 2);
-        assert_eq!(backend.get(&reference.id).await.unwrap().bytes, bytes);
+        assert_eq!(backend.get(reference.id()).await.unwrap().bytes, bytes);
         backend.put(media.clone()).await.unwrap();
         backend.put(media).await.unwrap();
-        assert_eq!(backend.get(&reference.id).await.unwrap().bytes, bytes);
-        let path = object_path(&root, &reference.id);
+        assert_eq!(backend.get(reference.id()).await.unwrap().bytes, bytes);
+        let path = object_path(&root, reference.id());
         std::fs::write(&path, b"corrupt").unwrap();
-        assert!(backend.get(&reference.id).await.is_err());
+        assert!(backend.get(reference.id()).await.is_err());
         assert!(std::fs::rename(&root, temporary.path().join("moved")).is_err());
         drop(backend);
         std::fs::rename(&root, temporary.path().join("moved")).unwrap();

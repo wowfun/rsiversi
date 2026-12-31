@@ -106,11 +106,6 @@ impl CommandResult {
                 "command result contains more than {MAXIMUM_COMMAND_MEDIA_REFS} Media references"
             )));
         }
-        for media in &self.media {
-            media
-                .validate()
-                .map_err(|error| CommandError::InvalidInput(error.to_string()))?;
-        }
         Ok(())
     }
 }

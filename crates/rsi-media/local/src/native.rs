@@ -32,7 +32,7 @@ impl VerifiedMediaCacheState {
     fn position(&self, id: &MediaId) -> Option<usize> {
         self.entries
             .iter()
-            .position(|entry| entry.media.reference.id == *id)
+            .position(|entry| entry.media.reference.id() == id)
     }
 
     fn remove(&mut self, index: usize) {
@@ -65,7 +65,7 @@ impl VerifiedMediaCache {
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(index) = state.position(&media.reference.id) {
+        if let Some(index) = state.position(media.reference.id()) {
             state.remove(index);
         }
         rsi_counters::observe!(Budgets);
@@ -188,7 +188,7 @@ impl Store {
             self.objects.sync_parent_entries().map_err(io_error)?;
             self.ancestry_synced.store(true, Ordering::Relaxed);
         }
-        let id = &media.reference.id;
+        let id = media.reference.id();
         let shard = directory(&self.objects, &id.as_str()[..2])?;
         #[cfg(windows)]
         let pinned = shard.pin_namespace().map_err(io_error)?;
@@ -355,13 +355,14 @@ mod tests {
         assert_eq!(residue.extension().unwrap(), "tmp");
         assert_eq!(std::fs::read(residue).unwrap(), bytes);
         let media = StoredMedia {
-            reference: super::super::MediaRef {
-                id: id.clone(),
-                mime: "image/png".into(),
-                bytes: bytes.len() as u64,
-                width: 1,
-                height: 1,
-            },
+            reference: super::super::MediaRef::new(
+                id.clone(),
+                "image/png",
+                bytes.len() as u64,
+                1,
+                1,
+            )
+            .unwrap(),
             bytes,
         };
         let store = Store::open(&root).unwrap();
@@ -392,17 +393,18 @@ mod tests {
             usize::try_from(MAXIMUM_VERIFIED_MEDIA_BYTES).unwrap()
         ]);
         let media = StoredMedia {
-            reference: super::super::MediaRef {
-                id: MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
-                mime: "image/png".into(),
-                bytes: bytes.len() as u64,
-                width: 1,
-                height: 1,
-            },
+            reference: super::super::MediaRef::new(
+                MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap(),
+                "image/png",
+                bytes.len() as u64,
+                1,
+                1,
+            )
+            .unwrap(),
             bytes,
         };
         store.put(&media, &budget).unwrap();
-        let read = store.get(&media.reference.id, &budget).unwrap();
+        let read = store.get(media.reference.id(), &budget).unwrap();
         assert_eq!(read.bytes.len(), media.bytes.len());
         assert!(budget.used() > read.bytes.len());
         assert!(store.verified_cache.0.lock().unwrap().entries.is_empty());
@@ -417,13 +419,14 @@ mod tests {
         let bytes = bytes::Bytes::from_static(b"cached immutable media payload bytes");
         let id = MediaId::new(hex::encode(Sha256::digest(&bytes))).unwrap();
         let media = StoredMedia {
-            reference: super::super::MediaRef {
-                id: id.clone(),
-                mime: "image/png".into(),
-                bytes: bytes.len() as u64,
-                width: 1,
-                height: 1,
-            },
+            reference: super::super::MediaRef::new(
+                id.clone(),
+                "image/png",
+                bytes.len() as u64,
+                1,
+                1,
+            )
+            .unwrap(),
             bytes: bytes.clone(),
         };
         let store = Store::open(&root).unwrap();

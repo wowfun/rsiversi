@@ -132,7 +132,8 @@ Later projections reuse that exact size while still charging each occurrence.
 Target-specific Tool image fallback rebuilds only affected Tool
 results. Complete-request validation still bounds the projection. Checkpoint
 decoding validates each message before the fold checks Turn relationships and
-retained bytes. The allocation test covers request preparation, the checkpoint
+retained bytes. User, Tool and generated images use the
+[Media reference's descriptor](../../rsi-media/protocol/README.md) directly. The allocation test covers request preparation, the checkpoint
 envelope, restored projection and peak bytes for a 24-turn history.
 
 The single deep module for prompt projection, incremental model context, and

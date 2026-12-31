@@ -689,10 +689,7 @@ fn validate_input_content(
                     SessionError::Invalid("Agent message text size overflowed".into())
                 })?;
             }
-            AgentMessageContent::File { .. } => {}
-            AgentMessageContent::Image { media, .. } => media
-                .validate()
-                .map_err(|error| SessionError::Invalid(error.to_string()))?,
+            AgentMessageContent::File { .. } | AgentMessageContent::Image { .. } => {}
             AgentMessageContent::Reference { reference } => {
                 reference.validate()?;
                 reference_count += 1;
@@ -2620,11 +2617,6 @@ impl TurnOutcome {
                         "partial image outcome must contain 1..={MAX_IMAGE_OUTPUTS} Media references"
                     )));
                 }
-                for reference in media {
-                    reference
-                        .validate()
-                        .map_err(|error| SessionError::Invalid(error.to_string()))?;
-                }
                 validate_identifier("turn failure code", code)?;
                 validate_safe_text(
                     "turn failure message",
@@ -3165,15 +3157,13 @@ impl SessionFactBody {
                 AiCapability::Image,
                 "Agent image intent must target the Image capability",
             ),
-            Self::ImageOutput { index, media, .. } => {
+            Self::ImageOutput { index, .. } => {
                 if *index >= u32::from(MAX_IMAGE_OUTPUTS) {
                     return Err(SessionError::Invalid(
                         "image output index exceeds the protocol bound".into(),
                     ));
                 }
-                media
-                    .validate()
-                    .map_err(|error| SessionError::Invalid(error.to_string()))
+                Ok(())
             }
             Self::StepStarted { .. }
             | Self::StepInputsPrepared { .. }

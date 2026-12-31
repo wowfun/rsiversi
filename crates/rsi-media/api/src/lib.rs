@@ -45,15 +45,10 @@ impl ApiHandler for Handler {
             Operation::Import => {
                 let (source, options) = wire::parse_import(&input.into_bytes())?;
                 match self.media.import_image_with_options(source, options).await {
-                    Ok(reference) => {
-                        reference.validate().map_err(|_| {
-                            ApiError::Backend("invalid published Media reference".into())
-                        })?;
-                        Ok(ApiOutput::Reply(ApiMessage {
-                            json: capacity.encode(&reference).map_err(encoding_failed)?,
-                            binary: None,
-                        }))
-                    }
+                    Ok(reference) => Ok(ApiOutput::Reply(ApiMessage {
+                        json: capacity.encode(&reference).map_err(encoding_failed)?,
+                        binary: None,
+                    })),
                     Err(error) => Err(ApiError::Domain(
                         capacity
                             .encode(&map_failure(error)?)

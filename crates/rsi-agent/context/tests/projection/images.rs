@@ -22,13 +22,14 @@ fn profile(capability: ImageToolResultCapability) -> LanguageProfile {
 }
 
 fn image_history() -> Vec<SessionFact> {
-    let media = MediaRef {
-        id: MediaId::new("a".repeat(64)).unwrap(),
-        mime: "image/png".into(),
-        bytes: 120,
-        width: 2,
-        height: 3,
-    };
+    let media = MediaRef::new(
+        MediaId::new("a".repeat(64)).unwrap(),
+        "image/png",
+        120,
+        2,
+        3,
+    )
+    .unwrap();
     let result = ToolResult::new(
         json!({"opaque":"original"}),
         vec![
@@ -61,13 +62,14 @@ fn image_history() -> Vec<SessionFact> {
 
 #[test]
 fn maximum_image_result_keeps_every_image_and_spill_notice_after_restore() {
-    let media = MediaRef {
-        id: MediaId::new("a".repeat(64)).unwrap(),
-        mime: "image/png".into(),
-        bytes: 120,
-        width: 2,
-        height: 3,
-    };
+    let media = MediaRef::new(
+        MediaId::new("a".repeat(64)).unwrap(),
+        "image/png",
+        120,
+        2,
+        3,
+    )
+    .unwrap();
     let mut result = ToolResult::new(
         json!({}),
         vec![ToolContent::Image { media }; rsi_tools_protocol::MAXIMUM_TOOL_CONTENT_ITEMS],

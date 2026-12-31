@@ -1,8 +1,6 @@
 use image::{ImageBuffer, ImageFormat, Rgba};
 use rsi_media::MediaFactory;
-use rsi_media_protocol::{
-    MediaContract, MediaDescriptor, MediaError, MediaKind, MediaReadContract,
-};
+use rsi_media_protocol::{MediaContract, MediaError, MediaReadContract};
 use rsi_media_testkit::MemoryMediaBackendFactory;
 use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
 use serde_json::{Value, json};
@@ -90,7 +88,7 @@ async fn caller_encoding_limit_and_mime_mismatch_fail_before_backend_publication
         .import_image_with_options(
             png.into(),
             ImageImportOptions {
-                maximum_output_bytes: reference.bytes,
+                maximum_output_bytes: reference.bytes(),
                 source_mime: Some("image/png".into()),
             },
         )
@@ -147,17 +145,12 @@ async fn different_source_encodings_normalize_to_one_durable_identity() {
     let bmp_ref = media.import_image(bytes::Bytes::from(bmp)).await.unwrap();
     assert_eq!(png_ref, bmp_ref);
     let stored = media.read(&png_ref).await.unwrap();
-    assert_eq!(stored.bytes.len(), usize::try_from(png_ref.bytes).unwrap());
+    assert_eq!(
+        stored.bytes.len(),
+        usize::try_from(png_ref.bytes()).unwrap()
+    );
     assert!(!format!("{stored:?}").contains("137, 80, 78, 71"));
-    let descriptor = MediaDescriptor::new(
-        MediaKind::Image,
-        png_ref.mime.clone(),
-        png_ref.bytes,
-        png_ref.id.as_str(),
-    )
-    .unwrap()
-    .with_image_dimensions(png_ref.width, png_ref.height)
-    .unwrap();
+    let descriptor = png_ref.descriptor();
     let read = runtime.root().lookup_local::<MediaReadContract>().unwrap();
     assert_eq!(
         read.read_descriptor(&descriptor).await.unwrap().bytes,

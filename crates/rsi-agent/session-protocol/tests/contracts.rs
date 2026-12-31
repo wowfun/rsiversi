@@ -1264,13 +1264,14 @@ fn review_writes_only_a_sealed_outcome_for_an_admitted_source() {
 
 #[test]
 fn withholding_detail_preserves_coordinates_code_and_partial_outputs() {
-    let media = MediaRef {
-        id: MediaId::new("c".repeat(64)).unwrap(),
-        mime: "image/png".into(),
-        bytes: 123,
-        width: 2,
-        height: 3,
-    };
+    let media = MediaRef::new(
+        MediaId::new("c".repeat(64)).unwrap(),
+        "image/png",
+        123,
+        2,
+        3,
+    )
+    .unwrap();
     let terminal = |partial, message: &str| {
         let code = "provider.failed".to_owned();
         let message = message.to_owned();
@@ -1309,13 +1310,7 @@ fn withholding_detail_preserves_coordinates_code_and_partial_outputs() {
 fn image_request_intent_outputs_and_partial_failure_are_bounded_refs_only() {
     let turn_id = TurnId::new("turn-image").unwrap();
     let effect_id = EffectId::new("effect-image").unwrap();
-    let media = MediaRef {
-        id: MediaId::new("d".repeat(64)).unwrap(),
-        mime: "image/png".into(),
-        bytes: 4,
-        width: 1,
-        height: 1,
-    };
+    let media = MediaRef::new(MediaId::new("d".repeat(64)).unwrap(), "image/png", 4, 1, 1).unwrap();
     let bodies = [
         SessionFactBody::ImageRequested {
             turn_id: turn_id.clone(),
@@ -1378,13 +1373,14 @@ fn image_request_intent_outputs_and_partial_failure_are_bounded_refs_only() {
 fn tool_result_fact_persists_media_reference_without_media_bytes() {
     let identity =
         ToolResultIdentity::new("tool-f1-g1-r1", "effect-1", "call-1", "b".repeat(64)).unwrap();
-    let media = MediaRef {
-        id: MediaId::new("c".repeat(64)).unwrap(),
-        mime: "image/png".into(),
-        bytes: 123,
-        width: 2,
-        height: 3,
-    };
+    let media = MediaRef::new(
+        MediaId::new("c".repeat(64)).unwrap(),
+        "image/png",
+        123,
+        2,
+        3,
+    )
+    .unwrap();
     let result = ToolResult::new(
         json!({"ok": true}),
         vec![
@@ -1416,7 +1412,7 @@ fn tool_result_fact_persists_media_reference_without_media_bytes() {
     assert_eq!(decoded, fact);
     assert_eq!(decoded.encoded_len(), bytes.len());
     assert!(!String::from_utf8(bytes).unwrap().contains("data"));
-    assert_eq!(media.id.as_str(), "c".repeat(64));
+    assert_eq!(media.id().as_str(), "c".repeat(64));
 }
 
 #[test]

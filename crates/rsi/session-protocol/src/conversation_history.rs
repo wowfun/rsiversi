@@ -1739,13 +1739,16 @@ mod tests {
                 Some(PartialFailed {
                     code: "image.failed".into(),
                     message: "Partial".into(),
-                    media: vec![rsi_media_protocol::MediaRef {
-                        id: rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
-                        mime: "image/png".into(),
-                        bytes: 1,
-                        width: 1,
-                        height: 1,
-                    }],
+                    media: vec![
+                        rsi_media_protocol::MediaRef::new(
+                            rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
+                            "image/png",
+                            1,
+                            1,
+                            1,
+                        )
+                        .unwrap(),
+                    ],
                 }),
                 true,
             ),

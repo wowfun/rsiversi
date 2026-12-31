@@ -36,7 +36,6 @@ use rsi_ai_protocol::LanguageRequest;
 use rsi_ai_protocol::{
     ContentBlock, LanguageAssemblyError, LanguageRequestOptions, Message, MessageContent,
 };
-use rsi_media_protocol::{MediaDescriptor, MediaKind};
 use rsi_tools_protocol::{ToolContent, ToolResult};
 use serde::{Deserialize, Serialize};
 use std::borrow::{Borrow, Cow};
@@ -1194,7 +1193,7 @@ impl ContextFold {
             | SessionFactBody::ToolRejected { .. }
             | SessionFactBody::ToolResult { .. } => self.apply_tool_outcome(body)?,
             SessionFactBody::ImageOutput { turn_id, media, .. } => {
-                let descriptor = media_descriptor(media)?;
+                let descriptor = media.descriptor();
                 let message = Message::assistant(vec![MessageContent::Image(descriptor)])
                     .map_err(|error| ContextError::Invalid(error.to_string()))?;
                 self.push_turn_message(turn_id, message)?;
@@ -1634,14 +1633,14 @@ fn rejected_tool_message(
 }
 
 fn tool_message(call_id: &str, result: &ToolResult) -> Result<Message> {
-    let mut content = Vec::new();
+    let mut content = Vec::with_capacity(result.content.len().max(1));
     for item in &result.content {
         match item {
             ToolContent::Text { text } => {
                 content.push(MessageContent::Text { text: text.clone() });
             }
             ToolContent::Image { media } => {
-                content.push(MessageContent::Image(media_descriptor(media)?));
+                content.push(MessageContent::Image(media.descriptor()));
             }
         }
     }
@@ -1661,7 +1660,7 @@ fn input_message(
     seq: u64,
     local_execution: bool,
 ) -> Result<Message> {
-    let content = input_content(content, seq, 0, local_execution)?;
+    let content = input_content(content, seq, 0, local_execution);
     match source.input_role() {
         rsi_agent_session_protocol::PreparedInputRole::Developer => {
             let text = content
@@ -1685,35 +1684,22 @@ fn input_content(
     seq: u64,
     offset: usize,
     local_execution: bool,
-) -> Result<Vec<MessageContent>> {
+) -> Vec<MessageContent> {
     content
         .iter()
         .enumerate()
         .map(|(index, content)| match content {
-            AgentMessageContent::Text { text } => Ok(MessageContent::Text { text: text.clone() }),
-            AgentMessageContent::File { file } => Ok(MessageContent::File {
+            AgentMessageContent::Text { text } => MessageContent::Text { text: text.clone() },
+            AgentMessageContent::File { file } => MessageContent::File {
                 file: file.clone(),
                 local_execution,
-            }),
-            AgentMessageContent::Image { media, .. } => {
-                media_descriptor(media).map(MessageContent::Image)
-            }
-            AgentMessageContent::Reference { reference } => Ok(MessageContent::Text {
+            },
+            AgentMessageContent::Image { media, .. } => MessageContent::Image(media.descriptor()),
+            AgentMessageContent::Reference { reference } => MessageContent::Text {
                 text: reference.prompt_text(seq, offset + index),
-            }),
+            },
         })
         .collect()
-}
-
-fn media_descriptor(media: &rsi_media_protocol::MediaRef) -> Result<MediaDescriptor> {
-    MediaDescriptor::new(
-        MediaKind::Image,
-        media.mime.clone(),
-        media.bytes,
-        media.id.as_str(),
-    )
-    .and_then(|descriptor| descriptor.with_image_dimensions(media.width, media.height))
-    .map_err(|error| ContextError::Invalid(error.to_string()))
 }
 
 fn measure_retained(message: &mut Message) -> Result<usize> {

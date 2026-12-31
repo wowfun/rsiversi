@@ -1254,13 +1254,10 @@ async fn through_turn_accepts_only_determinate_settlements_including_after_reope
             Some(PartialFailed {
                 code: "image.failure".into(),
                 message: "partial".into(),
-                media: vec![MediaRef {
-                    id: MediaId::new("a".repeat(64)).unwrap(),
-                    mime: "image/png".into(),
-                    bytes: 1,
-                    width: 1,
-                    height: 1,
-                }],
+                media: vec![
+                    MediaRef::new(MediaId::new("a".repeat(64)).unwrap(), "image/png", 1, 1, 1)
+                        .unwrap(),
+                ],
             }),
             true,
         ),

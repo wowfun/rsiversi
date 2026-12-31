@@ -1414,7 +1414,7 @@ pub(crate) fn write_text_event(
                 if let ToolContent::Image { media } = content {
                     write_media_reference(
                         stdout,
-                        media.id.as_str(),
+                        media.id().as_str(),
                         wrote_text,
                         text_ends_newline,
                     )?;
@@ -1423,7 +1423,7 @@ pub(crate) fn write_text_event(
             Ok(())
         }
         SessionFactBody::ImageOutput { media, .. } => {
-            write_media_reference(stdout, media.id.as_str(), wrote_text, text_ends_newline)
+            write_media_reference(stdout, media.id().as_str(), wrote_text, text_ends_newline)
         }
         _ => Ok(()),
     }

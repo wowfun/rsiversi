@@ -56,6 +56,34 @@ fn descriptor_updates_and_wire_inputs_apply_the_same_metadata_bounds() {
 }
 
 #[test]
+fn image_references_bind_metadata_at_construction_and_share_it_with_descriptors() {
+    let id = MediaId::new("a".repeat(64)).unwrap();
+    for (mime, bytes, width, height) in [
+        ("image/bmp", 1, 1, 1),
+        ("image/png", 0, 1, 1),
+        ("image/jpeg", MAXIMUM_IMAGE_DESCRIPTOR_BYTES + 1, 1, 1),
+        ("image/gif", 1, 0, 1),
+        ("image/webp", 1, 1, MAXIMUM_IMAGE_DIMENSION + 1),
+        ("image/webp", 1, 10_000, 10_001),
+    ] {
+        assert!(MediaRef::new(id.clone(), mime, bytes, width, height).is_err());
+        let wire = serde_json::json!({"id": id, "mime":mime, "bytes":bytes, "width":width, "height":height});
+        assert!(serde_json::from_value::<MediaRef>(wire).is_err());
+    }
+    for mime in ["image/png", "image/webp", "image/jpeg", "image/gif"] {
+        let image = MediaRef::new(id.clone(), mime, 128, 2, 3).unwrap();
+        let descriptor = image.descriptor();
+        assert_eq!(descriptor.dimensions(), Some((2, 3)));
+        assert_eq!(descriptor.byte_len(), image.bytes());
+        assert!(std::ptr::eq(image.id().as_str(), descriptor.sha256()));
+        assert!(std::ptr::eq(image.mime(), descriptor.mime_type()));
+        let expected = serde_json::json!({"id": id, "mime":mime, "bytes":128,"width":2,"height":3});
+        assert_eq!(serde_json::to_value(&image).unwrap(), expected);
+        assert_eq!(serde_json::from_value::<MediaRef>(expected).unwrap(), image);
+    }
+}
+
+#[test]
 fn durable_media_descriptors_require_canonical_lowercase_mime_types() {
     let descriptor = format!(
         r#"{{"kind":"image","mime_type":"image/PNG","byte_len":1,"sha256":"{}","width":null,"height":null,"duration_ms":null}}"#,

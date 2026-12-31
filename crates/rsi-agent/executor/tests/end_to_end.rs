@@ -632,17 +632,18 @@ impl Media for MediaFixture {
         let digest = char::from(b'c' + u8::try_from(index).unwrap())
             .to_string()
             .repeat(64);
-        Ok(MediaRef {
-            id: MediaId::new(digest).unwrap(),
-            mime: "image/png".into(),
-            bytes: u64::try_from(source.len()).unwrap(),
-            width: 1,
-            height: 1,
-        })
+        Ok(MediaRef::new(
+            MediaId::new(digest).unwrap(),
+            "image/png",
+            u64::try_from(source.len()).unwrap(),
+            1,
+            1,
+        )
+        .unwrap())
     }
 
     async fn read(&self, reference: &MediaRef) -> rsi_media_protocol::Result<StoredMedia> {
-        Err(MediaError::NotFound(reference.id.clone()))
+        Err(MediaError::NotFound(reference.id().clone()))
     }
 }
 

@@ -193,8 +193,7 @@ impl Media for Service {
     }
 
     async fn read(&self, reference: &MediaRef) -> Result<StoredMedia> {
-        reference.validate()?;
-        let stored = self.get(&reference.id).await?;
+        let stored = self.get(reference.id()).await?;
         rsi_counters::observe!(Verification);
         if stored.reference != *reference {
             return Err(MediaError::Corrupt(
@@ -216,10 +215,10 @@ impl MediaRead for Service {
         let stored = self.get(descriptor.id()).await?;
         rsi_counters::observe!(Verification);
         let dimensions_match = descriptor.dimensions().is_none_or(|(width, height)| {
-            stored.reference.width == width && stored.reference.height == height
+            stored.reference.width() == width && stored.reference.height() == height
         });
-        if descriptor.mime_type() != stored.reference.mime
-            || descriptor.byte_len() != stored.reference.bytes
+        if descriptor.mime_type() != stored.reference.mime()
+            || descriptor.byte_len() != stored.reference.bytes()
             || !dimensions_match
         {
             return Err(MediaError::Corrupt(
@@ -372,13 +371,13 @@ fn codec_task_error(error: &tokio::task::JoinError) -> MediaError {
 
 fn normalize(decoder: impl ImageDecoder, limit: u64) -> Result<StoredMedia> {
     let (bytes, width, height) = canonical_png(decoder, limit)?;
-    let reference = MediaRef {
-        id: MediaId::of_bytes(&bytes),
-        mime: "image/png".into(),
-        bytes: bytes.len() as u64,
+    let reference = MediaRef::new(
+        MediaId::of_bytes(&bytes),
+        "image/png",
+        bytes.len() as u64,
         width,
         height,
-    };
+    )?;
     Ok(StoredMedia {
         reference,
         bytes: bytes.into(),
@@ -582,7 +581,7 @@ mod tests {
                     } else {
                         drop(held);
                         let stored = import.await.unwrap();
-                        assert!(stored.reference.id.matches_bytes(&stored.bytes));
+                        assert!(stored.reference.id().matches_bytes(&stored.bytes));
                         assert_eq!(
                             stored.bytes,
                             super::normalize_artifact_png(&source, 1, 1024).unwrap()

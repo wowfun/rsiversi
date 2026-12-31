@@ -142,16 +142,9 @@ impl MediaObjectReader for LocalAttachmentReader {
                 image::ImageReader::with_format(std::io::Cursor::new(bytes.as_ref()), format)
                     .into_dimensions()
                     .map_err(corrupt)?;
-            let reference = MediaRef {
-                id,
-                mime: format.to_mime_type().into(),
-                bytes: bytes.len() as u64,
-                width,
-                height,
-            };
-            reference
-                .validate()
-                .map_err(|error| MediaError::Corrupt(error.to_string()))?;
+            let reference =
+                MediaRef::new(id, format.to_mime_type(), bytes.len() as u64, width, height)
+                    .map_err(|error| MediaError::Corrupt(error.to_string()))?;
             Ok(StoredMedia { reference, bytes })
         })
         .await

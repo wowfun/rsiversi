@@ -949,7 +949,7 @@ impl Media for UnavailableMedia {
     }
 
     async fn read(&self, reference: &MediaRef) -> rsi_media_protocol::Result<StoredMedia> {
-        Err(MediaError::NotFound(reference.id.clone()))
+        Err(MediaError::NotFound(reference.id().clone()))
     }
 }
 
@@ -1281,32 +1281,25 @@ fn session_input_validation_is_complete_before_any_backend_operation() {
     ] {
         assert!(validate_session_input(&[SessionInput::Text { text }]).is_err());
     }
-    assert!(
-        validate_session_input(&[SessionInput::Image {
-            presentation: None,
-            media: MediaRef {
-                id: rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
-                mime: "image/png".into(),
-                bytes: 0,
-                width: 1,
-                height: 1
-            },
-        }])
-        .is_err()
-    );
+    let invalid = serde_json::json!({
+        "kind": "image",
+        "media": {"id":"a".repeat(64), "mime": "image/png", "bytes": 0, "width":1, "height":1},
+    });
+    assert!(serde_json::from_value::<SessionInput>(invalid).is_err());
     validate_session_input(&[
         SessionInput::Text {
             text: "inspect".into(),
         },
         SessionInput::Image {
             presentation: None,
-            media: MediaRef {
-                id: rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
-                mime: "image/png".into(),
-                bytes: 3,
-                width: 1,
-                height: 1,
-            },
+            media: MediaRef::new(
+                rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
+                "image/png",
+                3,
+                1,
+                1,
+            )
+            .unwrap(),
         },
     ])
     .unwrap();

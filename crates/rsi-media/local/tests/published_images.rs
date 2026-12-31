@@ -1,7 +1,5 @@
 use rsi_media_local::{LocalAttachmentReaderFactory, LocalMediaBackendFactory};
-use rsi_media_protocol::{
-    MediaContract, MediaDescriptor, MediaError, MediaId, MediaKind, MediaReadContract, MediaRef,
-};
+use rsi_media_protocol::{MediaContract, MediaError, MediaId, MediaReadContract, MediaRef};
 use rsi_meta::{PluginFactory, ResolvedFactory, Runtime, UpdateMode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -43,15 +41,7 @@ async fn reads_exact_object(runtime: &Runtime, reference: &MediaRef, bytes: &[u8
     let stored = media.read(reference).await.unwrap();
     assert_eq!(&stored.reference, reference);
     assert_eq!(stored.bytes.as_ref(), bytes);
-    let descriptor = MediaDescriptor::new(
-        MediaKind::Image,
-        &reference.mime,
-        reference.bytes,
-        reference.id.as_str(),
-    )
-    .unwrap()
-    .with_image_dimensions(reference.width, reference.height)
-    .unwrap();
+    let descriptor = reference.descriptor();
     let reader = runtime.root().lookup_local::<MediaReadContract>().unwrap();
     assert_eq!(
         reader
@@ -76,13 +66,14 @@ async fn media_reads_original_publisher_bytes_and_reports_corruption_at_its_sour
         .unwrap();
     let bytes = jpeg.into_inner();
     let digest = hex::encode(Sha256::digest(&bytes));
-    let reference = MediaRef {
-        id: MediaId::new(&digest).unwrap(),
-        mime: "image/jpeg".into(),
-        bytes: bytes.len() as u64,
-        width: 4,
-        height: 3,
-    };
+    let reference = MediaRef::new(
+        MediaId::new(&digest).unwrap(),
+        "image/jpeg",
+        bytes.len() as u64,
+        4,
+        3,
+    )
+    .unwrap();
     let path = published.join("objects").join(&digest[..2]).join(&digest);
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, &bytes).unwrap();
@@ -90,10 +81,14 @@ async fn media_reads_original_publisher_bytes_and_reports_corruption_at_its_sour
     let native_shard = native.join("objects").join(&digest[..2]);
     assert!(!native_shard.exists());
     let media = runtime.root().lookup_local::<MediaContract>().unwrap();
-    let wrong = MediaRef {
-        width: 2,
-        ..reference.clone()
-    };
+    let wrong = MediaRef::new(
+        reference.id().clone(),
+        reference.mime(),
+        reference.bytes(),
+        2,
+        reference.height(),
+    )
+    .unwrap();
     assert!(matches!(
         media.read(&wrong).await,
         Err(MediaError::Corrupt(_))

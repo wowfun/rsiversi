@@ -48,8 +48,8 @@ pub(crate) async fn result(
                         .ok()
                 }
                 .await;
-                if let Some(image) = image.filter(|image| image.bytes <= remaining) {
-                    remaining -= image.bytes;
+                if let Some(image) = image.filter(|image| image.bytes() <= remaining) {
+                    remaining -= image.bytes();
                     content.push(ToolContent::Image { media: image });
                 } else {
                     projection_failed = true;
@@ -191,9 +191,9 @@ mod tests {
         let ToolContent::Image { media: reference } = &result.content[1] else {
             panic!("image was not imported")
         };
-        assert_eq!((reference.width, reference.height), (2, 3));
+        assert_eq!((reference.width(), reference.height()), (2, 3));
         let stored = media.read(reference).await.unwrap();
-        assert_eq!(stored.bytes.len() as u64, reference.bytes);
+        assert_eq!(stored.bytes.len() as u64, reference.bytes());
 
         let embedded = json!({"content":[{"type":"resource","resource":{"uri":"fixture://picture","mimeType":"image/png","blob":encoded}}]});
         let imported = tool_result(media.as_ref(), "fixture", "image", embedded.clone()).await;
@@ -246,13 +246,14 @@ mod tests {
                     "output budget".into(),
                 ));
             }
-            Ok(rsi_media_protocol::MediaRef {
-                id: rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
-                mime: "image/png".into(),
-                width: 1,
-                height: 1,
+            Ok(rsi_media_protocol::MediaRef::new(
+                rsi_media_protocol::MediaId::new("a".repeat(64)).unwrap(),
+                "image/png",
                 bytes,
-            })
+                1,
+                1,
+            )
+            .unwrap())
         }
         async fn read(
             &self,

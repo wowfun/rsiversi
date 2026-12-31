@@ -181,7 +181,7 @@ fn prepared(
 ) -> Result<Option<Message>> {
     // Journal identity remains even when a rewrite empties a message. Native
     // Language requests omit content-less messages instead of rejecting a hook.
-    let mut content = input_content(message.content(), seq, offset, local_execution)?;
+    let mut content = input_content(message.content(), seq, offset, local_execution);
     content.retain(|part| !matches!(part, MessageContent::Text { text } if text.is_empty()));
     if content.is_empty() {
         return Ok(None);
