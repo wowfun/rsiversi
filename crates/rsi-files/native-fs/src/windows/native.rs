@@ -482,53 +482,41 @@ fn set_child_name(
     replace: bool,
     class: u32,
 ) -> io::Result<()> {
-    let pointer = std::mem::size_of::<Handle>();
-    let root_offset = pointer;
-    let length_offset = root_offset + pointer;
-    let name_offset = length_offset + 4;
-    let size = name_offset + destination.len() * 2;
-    let name_bytes = u32::try_from(destination.len() * 2).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "rename name exceeds native limit",
-        )
-    })?;
-    let information_bytes = u32::try_from(size).map_err(|_| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "rename buffer exceeds native limit",
-        )
-    })?;
-    let mut storage = vec![0usize; size.div_ceil(pointer)];
-    // SAFETY: The owned zeroed word allocation is pointer-aligned and spans at
-    // least size bytes. The FileRenameInformation header uses native pointer
-    // alignment; the exact UTF-16 suffix starts immediately after FileNameLength.
-    let bytes = unsafe { std::slice::from_raw_parts_mut(storage.as_mut_ptr().cast::<u8>(), size) };
-    if class == 65 {
-        // FILE_RENAME_REPLACE_IF_EXISTS | FILE_RENAME_POSIX_SEMANTICS. Existing
-        // delete-sharing readers keep their object; private writer pins still block.
-        bytes[..4].copy_from_slice(&3_u32.to_ne_bytes());
-    } else {
-        bytes[0] = u8::from(replace);
+    // FILE_LINK_INFORMATION and FILE_RENAME_INFORMATION share this layout.
+    #[repr(C)]
+    struct ChildName {
+        flags: u32,
+        root: Handle,
+        length: u32,
+        name: [u16; names::MAX_COMPONENT_UNITS],
     }
-    bytes[root_offset..length_offset]
-        .copy_from_slice(&(parent.as_raw_handle() as usize).to_ne_bytes());
-    bytes[length_offset..name_offset].copy_from_slice(&name_bytes.to_ne_bytes());
-    for (chunk, unit) in bytes[name_offset..].chunks_exact_mut(2).zip(destination) {
-        chunk.copy_from_slice(&unit.to_ne_bytes());
-    }
+
+    let length = std::mem::size_of_val(destination);
+    let mut info = ChildName {
+        // FileRenameInformationEx replaces with POSIX semantics so existing
+        // delete-sharing readers keep their object. Otherwise only the low
+        // byte (ReplaceIfExists) is set on little-endian Windows.
+        flags: if class == 65 { 3 } else { u32::from(replace) },
+        root: parent.as_raw_handle(),
+        length: u32::try_from(length).expect("bounded component"),
+        name: [0; names::MAX_COMPONENT_UNITS],
+    };
+    info.name[..destination.len()].copy_from_slice(destination);
+    // NT requires at least sizeof the structure with FileName[1], including
+    // tail padding. FileNameLength counts only the actual UTF-16 bytes.
+    let size =
+        (std::mem::offset_of!(ChildName, name) + length).next_multiple_of(align_of::<ChildName>());
     let mut status = StatusBlock::default();
-    // SAFETY: Both owned native handles and the aligned bounded rename buffer
-    // remain live through the synchronous call. Rename (10), extended rename (65)
-    // and link (11) use the retained RootDirectory and a single relative name,
-    // without an absolute path reopen. The extended header uses a four-byte Flags
-    // field in the same aligned union as ordinary ReplaceIfExists.
+    // SAFETY: The synchronous call borrows both live handles and a writable
+    // status block. For rename (10/65) and link (11), the aligned prefix of
+    // info covers the fields and one validated relative component. Rounding
+    // the prefix to its C alignment cannot exceed the full structure.
     nt_result(unsafe {
         NtSetInformationFile(
             file.as_raw_handle(),
             &raw mut status,
-            bytes.as_ptr().cast(),
-            information_bytes,
+            (&raw const info).cast(),
+            u32::try_from(size).expect("bounded child name structure"),
             class,
         )
     })

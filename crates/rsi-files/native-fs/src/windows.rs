@@ -69,11 +69,15 @@ impl NamespaceLease {
 }
 
 fn single_name(path: &Path) -> io::Result<Vec<u16>> {
-    let mut names = names::relative(path)?;
-    if names.len() != 1 {
-        return Err(names::invalid("operation requires one component"));
-    }
-    Ok(names.remove(0))
+    use std::os::windows::ffi::OsStrExt as _;
+    // One extra unit distinguishes an overlong name from the longest valid one.
+    let units: Vec<_> = path
+        .as_os_str()
+        .encode_wide()
+        .take(names::MAX_COMPONENT_UNITS + 1)
+        .collect();
+    names::validate_component(&units)?;
+    Ok(units)
 }
 
 /// Version observed on the retained handle; times are native 100 ns units.
@@ -649,14 +653,7 @@ pub fn create_workspace_directory_no_follow(
 }
 
 fn creation_name(name: &std::ffi::OsStr) -> Result<Vec<u16>, DirectoryCreationError> {
-    use std::os::windows::ffi::OsStrExt as _;
-    // Capture one unit beyond the limit to reject overlong input without a full scan.
-    let units: Vec<_> = name
-        .encode_wide()
-        .take(names::MAX_COMPONENT_UNITS + 1)
-        .collect();
-    names::validate_component(&units).map_err(DirectoryCreationError::NotCreated)?;
-    Ok(units)
+    single_name(Path::new(name)).map_err(DirectoryCreationError::NotCreated)
 }
 
 #[cfg(test)]

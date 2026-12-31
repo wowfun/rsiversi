@@ -73,8 +73,13 @@ Windows also exposes explicit rename of a private regular file or private direct
 through its retained parent. The caller selects replacement. The source handle
 must match the requested type and private policy. The parent may have an
 inherited ACL. The caller owns exclusive maintenance admission.
-Windows
-namespace pins support the same operations without reopening absolute names.
+Windows namespace pins support the same operations without reopening absolute names.
+Windows single-child operations admit one component of 1–255 UTF-16 units
+without truncation. Hard links and renames supply its exact byte count,
+even when a one-unit name needs trailing padding to fill the native
+[link](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_link_information)
+or [rename](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntifs/ns-ntifs-_file_rename_information)
+structure.
 Windows can also privatize one owned child directory relative to a retained
 parent. This explicit mutation returns the admitted child handle.
 Single-component empty-directory removal also uses the retained parent and

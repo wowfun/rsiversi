@@ -183,6 +183,51 @@ fn concurrent_namespace_acquisition_shares_one_registered_pin() {
 }
 
 #[test]
+fn hard_links_preserve_the_shortest_and_longest_child_names() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("private");
+    let root = create_absolute_directory_and_sync_no_follow(&path).unwrap();
+    let source = Path::new("staged");
+    create_relative_private_file_no_follow(&root, source)
+        .unwrap()
+        .write_all(b"link")
+        .unwrap();
+    let longest = "界".repeat(255);
+    for invalid in ["", "a/b", r"a\b", &format!("{longest}x")] {
+        assert_eq!(
+            root.link_child(&root, source, Path::new(invalid))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+    for name in ["a", "界", longest.as_str()] {
+        root.link_child(&root, source, Path::new(name)).unwrap();
+        assert_eq!(fs::read(path.join(name)).unwrap(), b"link");
+    }
+}
+
+#[test]
+fn rename_and_replace_accept_one_utf16_unit() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("private");
+    let root = create_absolute_directory_and_sync_no_follow(&path).unwrap();
+    let source = Path::new("staged");
+    let target = Path::new("文");
+    for replace in [false, true] {
+        let body = [u8::from(replace)];
+        create_relative_private_file_no_follow(&root, source)
+            .unwrap()
+            .write_all(&body)
+            .unwrap();
+        root.publish_child(source, target, EntryKind::File, replace)
+            .unwrap();
+        assert_eq!(fs::read(path.join(target)).unwrap(), body);
+        assert!(!path.join(source).exists());
+    }
+}
+
+#[test]
 fn private_staging_links_and_cleanup_use_retained_namespaces() {
     let temporary = tempfile::tempdir().unwrap();
     let path = temporary.path().join("cas");
