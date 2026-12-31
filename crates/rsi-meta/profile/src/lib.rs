@@ -238,13 +238,10 @@ impl ProfileEnvironment {
 
 /// One programmatic desired plugin leaf.
 #[derive(Clone, Debug, PartialEq)]
-pub struct ProfileEntry(Arc<Entry>);
-
-#[derive(Debug, PartialEq)]
-struct Entry {
+pub struct ProfileEntry {
     id: InstanceId,
     plugin: PluginId,
-    config: ConfigValue,
+    config: Arc<ConfigValue>,
 }
 
 impl ProfileEntry {
@@ -254,35 +251,34 @@ impl ProfileEntry {
         plugin: impl Into<PluginId>,
         config: ConfigValue,
     ) -> Self {
-        Self(Arc::new(Entry {
+        Self {
             id: id.into(),
             plugin: plugin.into(),
-            config,
-        }))
+            config: Arc::new(config),
+        }
     }
 
     fn replace_config(&mut self, config: ConfigValue) {
-        if let Some(entry) = Arc::get_mut(&mut self.0) {
-            entry.config = config;
+        if let Some(value) = Arc::get_mut(&mut self.config) {
+            *value = config;
         } else {
-            // The source still owns this entry. Leave its previous payload there.
-            *self = Self::new(self.id().clone(), self.plugin().clone(), config);
+            self.config = Arc::new(config);
         }
     }
 
     /// Stable application identity.
     pub fn id(&self) -> &InstanceId {
-        &self.0.id
+        &self.id
     }
 
     /// Host catalog key.
     pub fn plugin(&self) -> &PluginId {
-        &self.0.plugin
+        &self.plugin
     }
 
     /// Complete literal desired configuration.
     pub fn config(&self) -> &ConfigValue {
-        &self.0.config
+        &self.config
     }
 }
 
@@ -721,6 +717,10 @@ impl CandidateLeaf {
     /// Complete evaluated desired configuration.
     pub fn config(&self) -> &ConfigValue {
         self.entry.config()
+    }
+
+    fn shared_config(&self) -> Arc<ConfigValue> {
+        Arc::clone(&self.entry.config)
     }
 
     /// Ordered enabled ancestor group IDs.

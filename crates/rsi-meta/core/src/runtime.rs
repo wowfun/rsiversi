@@ -211,9 +211,9 @@ struct RetainedConfig {
 }
 
 impl RetainedConfig {
-    fn new_validated(value: ConfigValue, reservation: ResourceReservation) -> Self {
+    fn new_validated(value: Arc<ConfigValue>, reservation: ResourceReservation) -> Self {
         Self {
-            value: Arc::new(value),
+            value,
             _reservation: reservation,
         }
     }

@@ -396,6 +396,76 @@ impl rsi_meta_execution::Backend for MeasuredExecution {
 }
 
 #[tokio::test]
+async fn static_and_controlled_leaves_share_the_compiled_configuration() {
+    #[derive(Debug)]
+    struct Shared {
+        source: ProfileEntry,
+        activations: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl PluginFactory for Shared {
+        fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+            assert!(std::ptr::eq(self.source.config(), desired));
+            Ok(PreparedActivation::unchanged())
+        }
+
+        async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+            assert!(std::ptr::eq(self.source.config(), plan.config().as_ref()));
+            self.activations.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+    }
+
+    let runtime = Runtime::default();
+    let env = ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap();
+    let limits = ProfileLimits::default();
+    let entry = ProfileEntry::new(
+        "shared",
+        "test.share",
+        serde_json::json!({"value":"x".repeat(4096)}),
+    );
+    let factory = Arc::new(Shared {
+        source: entry.clone(),
+        activations: AtomicUsize::new(0),
+    });
+    let resolver = Arc::new(SingleResolver {
+        plugin: "test.share",
+        factory: factory.clone(),
+    });
+    let program = ProfileProgram::from_profile(Profile::new([entry]));
+    let candidate = ProfileCompiler::new(env.clone(), limits.clone())
+        .compile(&program)
+        .unwrap();
+    let generation = ProfileGenerationPlan::resolve(Arc::new(candidate), resolver.clone())
+        .unwrap()
+        .activate(&runtime.root(), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert!(generation.dispose().await.is_clean());
+
+    let profile =
+        rsi_meta_profile::ProfileBootstrap::prepare(&runtime, resolver, program, env, limits)
+            .unwrap();
+    let handle = runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "rsi.meta.profile",
+                "test",
+                UpdateMode::RestartRequired,
+                profile.factory(),
+            ),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    assert_eq!(factory.activations.load(Ordering::Relaxed), 2);
+    assert!(handle.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn activation_is_owned_by_one_disposable_wrapper_fiber() {
     let temp = tempfile::tempdir().unwrap();
     let candidate = compiler(temp.path())

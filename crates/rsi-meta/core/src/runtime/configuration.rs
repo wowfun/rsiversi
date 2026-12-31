@@ -42,12 +42,14 @@ impl Runtime {
 }
 
 pub(super) struct OwnedJsonValue {
-    value: Option<Value>,
+    value: Option<Arc<Value>>,
 }
 
 impl OwnedJsonValue {
-    pub(super) fn new(value: Value) -> Self {
-        Self { value: Some(value) }
+    pub(super) fn new(value: impl Into<Arc<Value>>) -> Self {
+        Self {
+            value: Some(value.into()),
+        }
     }
 
     pub(super) fn as_value(&self) -> &Value {
@@ -56,7 +58,7 @@ impl OwnedJsonValue {
             .expect("owned JSON value remains available until consumed")
     }
 
-    pub(super) fn into_inner(mut self) -> Value {
+    pub(super) fn into_inner(mut self) -> Arc<Value> {
         self.value
             .take()
             .expect("owned JSON value can only be consumed once")
@@ -65,7 +67,7 @@ impl OwnedJsonValue {
 
 impl Drop for OwnedJsonValue {
     fn drop(&mut self) {
-        if let Some(value) = self.value.take() {
+        if let Some(value) = self.value.take().and_then(Arc::into_inner) {
             drop_json_value_iteratively(value);
         }
     }

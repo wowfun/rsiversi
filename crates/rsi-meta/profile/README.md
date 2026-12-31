@@ -25,9 +25,12 @@ that exact publication together. Deciding which children to keep or restore
 only reads that lifecycle and never acknowledges a status update. A watcher
 policy update changes the watcher field alone. Once binding completes, installation, convergence and publication share
 one immutable target including its occupied positions. A component's
-settlement is read from its subscribed lifecycle before insertion. The ordered tree, enabled leaves,
-resolved targets and active leaves share immutable entries. A replacement changes
-only the compiled copy of that entry and leaves the frozen source intact.
+settlement is read from its subscribed lifecycle before insertion. Ordered
+entries share their immutable identities and configuration with enabled leaves
+and resolved targets. Both controlled and static activation give the Runtime
+the selected configuration by shared ownership. The Runtime checks its own
+limits and accounts for the full desired value. A patch replaces only the
+compiled configuration and leaves the frozen source intact.
 For an in-memory or linked list of entries, compilation checks each literal
 configuration's depth, then uses one bounded encoding for both its byte
 charge and source identity. Fixed encodings require no serialization.

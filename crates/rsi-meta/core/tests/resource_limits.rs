@@ -411,6 +411,7 @@ fn deep_owned_config_boundaries_reject_or_drop_without_recursing() {
 
     for scenario in [
         "prepare-input",
+        "prepare-shared",
         "prepare-stopped",
         "validate-output",
         "drop-apply",
@@ -455,6 +456,15 @@ fn run_deep_config_scenario(scenario: &str) {
                 ),
                 Err(MetaError::RuntimeShuttingDown)
             ));
+        }
+        "prepare-shared" => {
+            let input = Arc::new(deep_json_value());
+            for value in [Arc::clone(&input), input] {
+                assert!(matches!(
+                    runtime.prepare(crate::resolved(Arc::new(PassiveFactory(spec()))), value),
+                    Err(MetaError::InvalidConfig(message)) if message.contains("nesting")
+                ));
+            }
         }
         "prepare-input" => assert!(matches!(
             runtime.prepare(crate::resolved(Arc::new(PassiveFactory(spec()))), deep_json_value()),

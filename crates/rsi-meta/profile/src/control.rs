@@ -563,7 +563,7 @@ impl ProfileGenerationPlan {
                         return Err(ProfileError::Meta(MetaError::Cancelled));
                     }
                     let proof = runtime
-                        .prepare(factory, leaf.config().clone())
+                        .prepare(factory, leaf.shared_config())
                         .map_err(|error| preparation_error(leaf, error))?;
                     prepared.push(proof);
                 }
@@ -720,7 +720,7 @@ impl ResolvedLeaf {
     async fn activate(&self, context: &Context, notify: &Arc<Notify>) -> Result<FiberHandle> {
         let runtime = context.runtime().clone();
         let factory = self.factory.clone();
-        let config = self.candidate.config().clone();
+        let config = self.candidate.shared_config();
         let prepared = context
             .runtime()
             .execution()

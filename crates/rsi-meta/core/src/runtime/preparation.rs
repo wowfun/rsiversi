@@ -160,7 +160,12 @@ impl Runtime {
     ///
     /// The returned proof belongs to this Runtime and can be consumed by
     /// [`Context::apply_prepared`] without invoking preparation again.
-    pub fn prepare(&self, factory: ResolvedFactory, config: ConfigValue) -> Result<PreparedPlugin> {
+    /// Shared input retains its allocation and undergoes the same admission.
+    pub fn prepare(
+        &self,
+        factory: ResolvedFactory,
+        config: impl Into<Arc<ConfigValue>>,
+    ) -> Result<PreparedPlugin> {
         let config = configuration::OwnedJsonValue::new(config);
         let preparation = self.begin_plugin_preparation()?;
         let (identity, update_mode, implementation) = factory.into_parts();
@@ -568,15 +573,18 @@ mod tests {
         let _entered = executor.enter();
         let runtime = Runtime::default();
         let (factory, prepare_calls, state_drops) = counting_factory(5);
+        let shared = Arc::new(serde_json::json!({"shared": true}));
         let proof = runtime
             .prepare(
                 ResolvedFactory::linked("counted", "1", UpdateMode::Replayable, factory),
-                ConfigValue::Null,
+                Arc::clone(&shared),
             )
             .expect("bounded preparation succeeds");
 
         assert_eq!(prepare_calls.load(Ordering::Acquire), 1);
-        let config_bytes = serde_json::to_vec(&ConfigValue::Null).unwrap().len();
+        assert!(Arc::ptr_eq(&proof.desired.value.value, &shared));
+        assert!(!Arc::ptr_eq(&proof.attempt.config.value, &shared));
+        let config_bytes = serde_json::to_vec(shared.as_ref()).unwrap().len();
         let identity_bytes = "counted".len() + "1".len();
         let requirement_bytes = "x".len() + "y".len() + std::mem::size_of::<ContractVersion>();
         let snapshot = runtime.resource_snapshot();

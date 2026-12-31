@@ -58,8 +58,10 @@ identity or update policy. Application preparation is
 Runtime-bound, fail-fast, and capacity-reserved. The factory's per-attempt
 `prepare` step borrows the Fiber's bounded retained desired configuration
 without a generation Context and returns one single-use `PreparedActivation`.
-The attempt shares the desired configuration unless the factory supplies a
-replacement. It owns exact requirements and at most one opaque safe-Rust
+`Runtime::prepare` accepts an owned or shared configuration and keeps the
+allocation for shared input. Runtime admission and the retained-byte charge
+are the same for both. The attempt shares the desired configuration unless
+the factory supplies a replacement. It owns exact requirements and at most one opaque safe-Rust
 state value. The factory
 declares the state's retained-byte charge; this is a trusted typed-Rust resource
 contract, while configuration and requirement metadata are measured by core.
