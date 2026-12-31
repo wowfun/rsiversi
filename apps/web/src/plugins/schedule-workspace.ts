@@ -983,7 +983,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     title.textContent = t("tasks.schedules");
     back.title = t("plugins.back");
     back.setAttribute("aria-label", back.title);
-    start.replaceChildren(icon(doc, "plus-sm"), t("schedule.short"));
+    start.replaceChildren(icon(doc, "add"), t("schedule.short"));
     start.title = t("schedule.chat");
     chat.replaceChildren(icon(doc, "new-chat"), t("schedule.chat"));
     start.setAttribute("aria-label", start.title);

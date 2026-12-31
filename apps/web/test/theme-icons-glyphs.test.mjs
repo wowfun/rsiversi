@@ -193,7 +193,7 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
   }
 
   for (const name of [
-    "chevron-down", "chevron-right", "trash", "drag-dots", "edit-outline", "plus-sm",
+    "chevron-down", "chevron-right", "trash", "drag-dots", "edit-outline", "add",
     "new-chat", "triangle-right", "folder", "guide-terminal", "guide-files",
     "guide-browser", "guide-more", ...Object.values(pluginArtwork),
     ...Object.values(connectorArtwork), pluginsEmpty,
@@ -205,12 +205,12 @@ test("Inline dual-weight icons render without external sprite fetches", () => {
     assert.equal(svg.children.some(c => c.tagName === "use"), false);
   }
 
-  for (const name of ["chevron-down", "chevron-right"]) {
-    const arrow = icon(doc, name);
-    assert.equal(arrow.getAttribute("stroke-width"), "1");
-    assert.equal(icon(doc, name, "medium").getAttribute("stroke-width"), "1.3");
-    assert.equal(arrow.children[0].getAttribute("stroke-linecap"), "butt");
-    assert.equal(arrow.children[0].getAttribute("vector-effect"), "non-scaling-stroke");
+  for (const name of ["chevron-up", "chevron-down", "chevron-right", "add", "refresh-sm", "search", "close", "sidebar", "split", "new-chat"]) {
+    const glyph = icon(doc, name);
+    assert.equal(glyph.getAttribute("stroke-width"), "1", name);
+    assert.equal(icon(doc, name, "medium").getAttribute("stroke-width"), "1.3", name);
+    assert.equal(glyph.getAttribute("stroke-linecap") ?? "butt", "butt", name);
+    assert(glyph.children.every(path => path.getAttribute("vector-effect") === "non-scaling-stroke"), name);
   }
 
   // Per-render gradient ID substitution keeps two copies of a gradient artwork unique.

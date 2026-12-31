@@ -110,7 +110,7 @@ export function schedulePresets(doc: Document, create: (prompt: string) => void)
     const tile = doc.createElement("span");
     tile.className = "rsi-schedule-tile";
     tile.setAttribute("aria-hidden", "true");
-    const plus = icon(doc, "plus-sm");
+    const plus = icon(doc, "add");
     plus.classList.add("rsi-schedule-tile-plus");
     tile.append(createTileSvg(doc, id), plus);
 

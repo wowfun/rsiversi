@@ -70,7 +70,8 @@ Keep the paler caption color for decorative marks.
 The Workspace heading and the View options group labels use the hint color.
 Keep at least 4.5 to 1 contrast against the sidebar in both built-in themes. Workbench modules
 ship their icons inline as regular and medium SVGs. Directional chevrons
-keep flat ends and 1px regular or 1.3px medium strokes at every size.
+and the panel, Search, Add, Refresh, New chat and Close outlines keep flat ends and
+1px regular or 1.3px medium strokes at every size.
 The document bundle contains no separate icon sprite. File rows and cards render the 48
 embedded `CodeFileType` glyphs plus 11 traditional
 `FileTypeIcon` categories, and external Markdown links identify 34 well-known
@@ -4052,11 +4053,11 @@ window resizes. Align to Add where supported and center the menu within
 the viewport otherwise.
 Back stays visible without hovering and returns to the conversation.
 Arrow keys move focus across the top tabs. Enter or Space selects a tab.
-On compact screens the navigation toggle and Back share a separate 48px
-row above the plugin panel. Closing the drawer restores focus to its toggle.
+On compact screens the navigation toggle and Back use 16px outlines
+in a separate 48px row above the plugin panel. Closing the drawer restores focus to its toggle.
 Tabs wrap before they can push actions offscreen. The compact split
-button keeps its 32px appearance. Refresh and Add use the same 12px
-outer corners as the search field. On touch screens the header controls, Clear
+button keeps its 32px appearance. Refresh and Add use the same medium
+corners as the search field. The Refresh outline sits inside its 32px face. On touch screens the header controls, Clear
 search and Save each provide at least 44 × 44 CSS pixels of touch area.
 Refresh, both Add actions, Clear search and Save keep their rounded
 appearance inside separate rectangular targets. Save keeps its 31px face.
@@ -4065,7 +4066,7 @@ My plugins (`#rsi-plugins-installed`) presents a two-column split workspace
 (`grid-template-columns: var(--mine-sidebar-width, 228px) minmax(0, 1fr)`,
 collapsing to a single column with a mobile back bar below 768px): a sticky left
 navigation rail resizable between 228px and 320px via an 8px `role="separator"`
-handle, containing a 32px `R12` search box and 34px `R12` entry rows (`22×22px`
+handle, containing a 32px `R12` search box with an 11px Search outline and 34px `R12` entry rows (`22×22px`
 artwork icon, title and an update dot or enabled switch only when supported) grouped into
 `data-mine-group="installed"`, `"builtin"` (Subagent, Web search and fetch,
 Agent loop, Shell and Session titles), `"connectors"` (with a `+` `Add MCP
@@ -4108,7 +4109,9 @@ fetching Host data. The padded search label focuses the field. A nonempty
 query puts Clear search next in the tab order. Clearing restores the
 groups and returns focus to the input. On touch devices the label and
 Add MCP server each provide at least 44 × 44 CSS pixels of hit area.
-On phones, use the regular single-pixel chevron inside the row button,
+On touch phones, center the separate Refresh and Add icons 44px apart.
+Keep Add and its menu visually joined with separate touch targets.
+Use the regular single-pixel chevron inside the phone row button,
 so tapping the arrow opens the same detail as tapping the label.
 The server switch stays a separate target. A rail button identifies the current detail
 with `aria-current="page"`, including a custom server opened from the server

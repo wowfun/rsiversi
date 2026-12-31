@@ -24039,6 +24039,14 @@ async function checkPlugins(page, locale, compact) {
           }));
         assert(size.length >= 4);
         assert.deepEqual(size, Array(size.length).fill(true));
+        const corners = await main.locator('header :is([data-action="toggle-navigation"], [data-action="close-plugins"]) svg')
+          .evaluateAll(icons => icons.map(icon => {
+            const { x, y, width, height } = icon.getBoundingClientRect();
+            return [Math.min(x, innerWidth - x - width), y, width, height];
+          }));
+        assert.equal(corners.length, 2);
+        assert.deepEqual(corners[0], corners[1]);
+        assert.deepEqual(corners[0].slice(2), [16, 16]);
         const centers = await actions.evaluateAll(buttons => buttons.map(button => {
           const bounds = button.getBoundingClientRect();
           const icon = button.querySelector('svg').getBoundingClientRect();
@@ -24050,7 +24058,7 @@ async function checkPlugins(page, locale, compact) {
         }));
         assert.equal(centers.length, 3);
         assert(!centers.includes(null));
-        assert.equal(centers[1] - centers[0], 15 + 12 + 16);
+        assert.equal(centers[1] - centers[0], 44);
         assert.equal(centers[2] - centers[1], 32);
         assert(await main.getByRole('tablist').evaluate(list => list.scrollWidth <= list.clientWidth + 1));
       }

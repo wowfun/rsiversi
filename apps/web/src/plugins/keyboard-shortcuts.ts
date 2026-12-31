@@ -87,7 +87,7 @@ export function mountKeyboardShortcuts(
   clearSearch.hidden = true;
   clearSearch.append(icon(doc, "close"));
   clearSearch.setAttribute("aria-label", t("shortcuts.clearSearch"));
-  searchBar.append(icon(doc, "search-sm"), search, clearSearch);
+  searchBar.append(icon(doc, "search"), search, clearSearch);
   searchRow.append(searchBar);
 
   const list = doc.createElement("div");

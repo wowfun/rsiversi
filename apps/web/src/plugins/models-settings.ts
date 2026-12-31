@@ -1330,7 +1330,7 @@ export function createModelsSettingsController(
       addModelBtn.className = "rsi-models-add-model-btn";
       addModelBtn.dataset.action = "add-model-row";
       addModelBtn.disabled = busy;
-      addModelBtn.append(icon(doc, "plus-sm"));
+      addModelBtn.append(icon(doc, "add"));
       addModelBtn.append(t("settings.models.addModelRow"));
 
       modelsFold.body.append(emptyModelsNote, modelListEl, addModelBtn);
@@ -2133,7 +2133,7 @@ export function createModelsSettingsController(
         addBtn.className = "rsi-models-add-btn";
         addBtn.dataset.action = "add-provider";
         addBtn.disabled = Boolean(setupSnap.busyOperation);
-        addBtn.append(icon(doc, "plus-sm"));
+        addBtn.append(icon(doc, "add"));
         addBtn.append(t("settings.models.addProvider"));
         addBtn.addEventListener("click", () => {
           savedDeployment = null;

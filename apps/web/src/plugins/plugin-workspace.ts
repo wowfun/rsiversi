@@ -153,7 +153,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   addBtn.className = "rsi-btn rsi-btn-primary rsi-plugins-add-btn";
   addBtn.dataset.action = "add-plugin";
   const addBtnLabel = doc.createElement("span");
-  addBtn.append(icon(doc, "plus-sm"), addBtnLabel);
+  addBtn.append(icon(doc, "add"), addBtnLabel);
   const addCaret = doc.createElement("button");
   addCaret.type = "button";
   addCaret.className = "rsi-btn rsi-btn-primary rsi-plugins-add-caret";
@@ -223,7 +223,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   filter.type = "search";
   const clearSearch = button("", () => { clearFilter(); filter.focus(); }, "rsi-btn-ghost");
   clearSearch.append(icon(doc, "close"));
-  searchLabel.append(icon(doc, "search-sm"), filter);
+  searchLabel.append(icon(doc, "search"), filter);
   field.append(searchLabel, clearSearch);
   searchWrap.append(field);
 
@@ -260,7 +260,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   const addMcpServerBtn = element("button", "", "rsi-mine-group-action");
   addMcpServerBtn.type = "button";
   addMcpServerBtn.dataset.action = "add-mcp-server";
-  addMcpServerBtn.append(icon(doc, "plus-sm"));
+  addMcpServerBtn.append(icon(doc, "add"));
   addMcpServerBtn.addEventListener("click", () => void openNewServer(), {signal});
   connectorsGroupHead.append(connectorsGroupTitle, addMcpServerBtn);
   connectorsGroup.append(connectorsGroupHead);

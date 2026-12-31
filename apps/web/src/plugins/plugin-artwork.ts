@@ -14,8 +14,8 @@ export const pluginArtwork = {
       { suffix: "b", x1: "14.9894", y1: "9.0697", x2: "14.9894", y2: "21.3063", stops: [["#69B9FF"], ["#324DE2", "1"]] },
     ],
     nodes: [
-      ["rect", 14.9893, 15.1877, 12.2365, 12.2365, 2, { fill: "url(#{{uid}}a)", "fill-opacity": "0.85" }],
-      ["rect", 8.87109, 9.0697, 12.2365, 12.2365, 2, { fill: "url(#{{uid}}b)", "fill-opacity": "0.85" }],
+      ["rect", 14.9893, 15.1877, 12.2365, 12.2365, 2, { fill: "url(#{{uid}}a)", "fill-opacity": "0.8" }],
+      ["rect", 8.87109, 9.0697, 12.2365, 12.2365, 2, { fill: "url(#{{uid}}b)", "fill-opacity": "0.8" }],
     ],
   },
   search: {

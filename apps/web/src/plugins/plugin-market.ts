@@ -53,7 +53,7 @@ export function mountPackageMarket(
     showSource();
     summary.focus();
   }, "rsi-btn rsi-btn-primary");
-  introAddBtn.append(icon(doc, "plus-sm"), introAddLabel);
+  introAddBtn.append(icon(doc, "add"), introAddLabel);
   intro.append(introIconWrap, introTitle, introText, introAddBtn);
   const saved = element("div", "", "rsi-market-saved");
   const form = element("form");

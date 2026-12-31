@@ -22,6 +22,7 @@ interface IconDef {
   readonly strokeWidthRegular?: number;
   readonly strokeWidthMedium?: number;
   readonly nonScaling?: boolean;
+  readonly flat?: boolean;
   readonly gradients?: readonly GradientSpec[];
   readonly nodes: readonly SvgNodeSpec[];
 }
@@ -44,6 +45,24 @@ let gradientUid = 0;
 
 const shieldOutline: SvgNodeSpec = ["path", "M12 2 4 5v6c0 5.5 3.6 9 8 11 4.4-2 8-5.5 8-11V5Z"];
 
+const outline = {
+  viewBox: "0 0 16 16",
+  strokeWidthRegular: 1,
+  strokeWidthMedium: 1.3,
+  nonScaling: true,
+  flat: true,
+};
+
+function panel(divider: number): IconDef {
+  return {
+    ...outline,
+    nodes: [
+      ["rect", 1.5, 1.5, 13, 13, 1],
+      ["path", `M${divider} 1.5V14.5`],
+    ],
+  };
+}
+
 const ICONS = {
   compass: {
     viewBox: "0 0 16 16",
@@ -54,15 +73,7 @@ const ICONS = {
       ["path", "M10.6101 5.39014L8.99014 8.99014L5.39014 10.6101L7.01014 7.01014L10.6101 5.39014Z", {fill:"currentColor", stroke:"none"}],
     ],
   },
-  split: {
-    viewBox: "0 0 16 16",
-    strokeWidthRegular: 1,
-    strokeWidthMedium: 1.25,
-    nodes: [
-      ["path", "M13.5 1.5H2.5C1.94772 1.5 1.5 1.94772 1.5 2.5V13.5C1.5 14.0523 1.94772 14.5 2.5 14.5H13.5C14.0523 14.5 14.5 14.0523 14.5 13.5V2.5C14.5 1.94772 14.0523 1.5 13.5 1.5Z"],
-      ["path", "M8 1.5V14.5"],
-    ],
-  },
+  split: panel(8),
   float: {
     viewBox: "0 0 24 24",
     nodes: [["path", "M5 8H3v13h15v-2"], ["rect", 7, 3, 14, 13, 2]],
@@ -197,18 +208,14 @@ const ICONS = {
     nodes: [["path", "M14 4h6v6m0-6L10 14M9 5H6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-3"]],
   },
   "chevron-down": {
+    ...outline,
     viewBox: "1 1 14 14",
-    strokeWidthRegular: 1,
-    strokeWidthMedium: 1.3,
-    nonScaling: true,
-    nodes: [["path", "M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6", {"stroke-linecap": "butt"}]],
+    nodes: [["path", "M4 6L7.29289 9.29289C7.68342 9.68342 8.31658 9.68342 8.70711 9.29289L12 6"]],
   },
   "chevron-right": {
+    ...outline,
     viewBox: "1 1 14 14",
-    strokeWidthRegular: 1,
-    strokeWidthMedium: 1.3,
-    nonScaling: true,
-    nodes: [["path", "M6 12L9.29289 8.70711C9.68342 8.31658 9.68342 7.68342 9.29289 7.29289L6 4", {"stroke-linecap": "butt"}]],
+    nodes: [["path", "M6 12L9.29289 8.70711C9.68342 8.31658 9.68342 7.68342 9.29289 7.29289L6 4"]],
   },
   trash: {
     viewBox: "0 0 16 16",
@@ -245,11 +252,8 @@ const ICONS = {
       ["path", "M7.7849 8.23878L13.888 2.13574"],
     ],
   },
-  "plus-sm": {
-    viewBox: "0 0 16 16",
-    strokeWidthRegular: 1.2,
-    strokeWidthMedium: 1.5,
-    nonScaling: true,
+  add: {
+    ...outline,
     nodes: [
       ["path", "M8 2V14"],
       ["path", "M2 8H14"],
@@ -279,13 +283,7 @@ const ICONS = {
     viewBox: "0 0 24 24",
     nodes: [["path", "M4 6h1m4 0h11M4 12h1m4 0h11M4 18h1m4 0h11"]],
   },
-  sidebar: {
-    viewBox: "0 0 24 24",
-    nodes: [
-      ["rect", 3, 4, 18, 16, 3],
-      ["path", "M9 4v16"],
-    ],
-  },
+  sidebar: panel(5.5),
   "apps-add": {
     viewBox: "0 0 16 16",
     strokeWidthRegular: 1,
@@ -345,10 +343,7 @@ const ICONS = {
     ],
   },
   "new-chat": {
-    viewBox: "0 0 16 16",
-    strokeWidthRegular: 1.25,
-    strokeWidthMedium: 1.5,
-    nonScaling: true,
+    ...outline,
     nodes: [
       ["path", "M2.37091 11.2501C1.58745 9.89288 1.32067 8.29835 1.61969 6.76006C1.91872 5.22177 2.76342 3.8433 3.99826 2.87846C5.2331 1.91362 6.77494 1.42737 8.33988 1.50925C9.90482 1.59113 11.3875 2.23562 12.5149 3.32406C13.6425 4.41269 14.3387 5.87206 14.4754 7.4334C14.612 8.99474 14.18 10.5529 13.2587 11.8209C12.3375 13.0888 10.9891 13.9813 9.46194 14.3337C8.18691 14.628 6.85895 14.5294 5.64989 14.0605C5.1712 13.8748 4.76962 13.4932 4.26534 13.3967C3.67413 13.2835 2.95257 13.5598 2.03794 14.3337"],
       ["path", "M8 5V11"],
@@ -373,10 +368,7 @@ const ICONS = {
     ],
   },
   search: {
-    viewBox: "0 0 16 16",
-    strokeWidthRegular: 1,
-    strokeWidthMedium: 1.3,
-    nonScaling: true,
+    ...outline,
     nodes: [
       ["path", "M6.58727 11.8586C9.55061 11.8586 11.9529 9.45637 11.9529 6.49304C11.9529 3.5297 9.55061 1.12744 6.58727 1.12744C3.62394 1.12744 1.22168 3.5297 1.22168 6.49304C1.22168 9.45637 3.62394 11.8586 6.58727 11.8586Z"],
       ["path", "M10.2991 10.3933L14.7783 14.8725"],
@@ -420,10 +412,6 @@ const ICONS = {
       ["circle", 12, 12, 9],
       ["path", "M8 12h8m-4-4v8"],
     ],
-  },
-  add: {
-    viewBox: "0 0 24 24",
-    nodes: [["path", "M5 12h14m-7-7v14"]],
   },
   "arrow-up": {
     viewBox: "0 0 24 24",
@@ -557,20 +545,14 @@ const ICONS = {
     nodes: [["rect", 2.5, 2.5, 11, 11, 1]],
   },
   close: {
-    viewBox: "0 0 16 16",
-    strokeWidthRegular: 1.25,
-    strokeWidthMedium: 1.5,
-    nonScaling: true,
+    ...outline,
     nodes: [
       ["path", "M2.5 2.5L13.5 13.5"],
       ["path", "M13.5 2.5L2.5 13.5"],
     ],
   },
   "refresh-sm": {
-    viewBox: "0 0 16 16",
-    strokeWidthRegular: 1.25,
-    strokeWidthMedium: 1.5,
-    nonScaling: true,
+    ...outline,
     nodes: [
       ["path", "M14.5001 8C14.5 9.28552 14.1188 10.5422 13.4045 11.611C12.6903 12.6799 11.6752 13.5129 10.4875 14.0049C9.29982 14.4968 7.99295 14.6255 6.73212 14.3747C5.4713 14.124 4.31314 13.505 3.4041 12.596C2.49514 11.687 1.87614 10.5288 1.62537 9.26798C1.37459 8.00716 1.50331 6.70028 1.99525 5.51261C2.48719 4.32494 3.32025 3.30981 4.3891 2.59557C5.45795 1.88134 6.71458 1.50008 8.0001 1.5C9.9001 1.5 11.7001 2.3 13.0001 3.6L14.5001 5.1"],
       ["path", "M14.4999 1.5V5.1H10.8999"],
@@ -580,14 +562,6 @@ const ICONS = {
     viewBox: "0 0 12 12",
     fillOnly: true,
     nodes: [["path", "M7.4553 1.01221C8.02829 0.676881 8.73746 0.676959 9.31048 1.01221C9.52928 1.14026 9.72631 1.34353 9.98255 1.59978C10.2388 1.85601 10.4421 2.05305 10.5701 2.27185C10.9053 2.84485 10.9054 3.55407 10.5701 4.12703C10.4421 4.34576 10.2387 4.54293 9.98255 4.7991L4.99422 9.78744C4.71024 10.0714 4.50494 10.2832 4.2488 10.4324C3.99266 10.5815 3.70709 10.6557 3.32001 10.7625L2.43268 11.0072C2.08118 11.1042 1.75876 11.1948 1.50071 11.2265C1.2387 11.2585 0.884455 11.2512 0.607798 10.9745C0.331166 10.6979 0.323805 10.3436 0.35587 10.0816C0.387501 9.82358 0.47815 9.50112 0.575111 9.14964L0.819864 8.26232C0.926638 7.87525 1.00083 7.58966 1.14992 7.33353C1.2991 7.07739 1.5109 6.87209 1.79489 6.58811L6.78322 1.59978C7.03941 1.34359 7.23656 1.14027 7.4553 1.01221ZM11.6568 11.13H5.6639L6.72503 10.0689H11.6568V11.13ZM2.54509 7.33831C2.22348 7.65993 2.13155 7.75784 2.06755 7.86768C2.0036 7.97757 1.96369 8.10606 1.84272 8.54454L1.59797 9.43187C1.5011 9.78304 1.44118 10.0065 1.4162 10.1653C1.57504 10.1404 1.79876 10.0814 2.15046 9.98436L3.03779 9.7396C3.47631 9.61863 3.60475 9.57874 3.71464 9.51478C3.82448 9.45077 3.92239 9.35885 4.24401 9.03723L8.04047 5.23998L6.34155 3.54106L2.54509 7.33831ZM8.77473 1.92824C8.53277 1.78664 8.233 1.78664 7.99104 1.92824C7.91987 1.97 7.83628 2.04713 7.53343 2.34998L7.09176 2.79085L8.79068 4.48977L9.23235 4.0489C9.53517 3.74608 9.61232 3.66245 9.65409 3.59128C9.79567 3.34935 9.79564 3.04954 9.65409 2.8076C9.61237 2.73635 9.53565 2.65329 9.23235 2.34998C8.92899 2.04662 8.84598 1.96995 8.77473 1.92824Z"]],
-  },
-  "search-sm": {
-    viewBox: "0 0 14 14",
-    fillOnly: true,
-    nodes: [
-      ["path", "M10.28 5.86536C10.28 3.41381 8.29245 1.42644 5.84094 1.42627C3.38929 1.42627 1.40186 3.4137 1.40186 5.86536C1.40203 8.31686 3.38939 10.3044 5.84094 10.3044C8.29234 10.3043 10.2799 8.31676 10.28 5.86536ZM11.4174 5.86536C11.4172 8.94498 8.92057 11.4416 5.84094 11.4418C2.76117 11.4418 0.263843 8.94509 0.263672 5.86536C0.263672 2.78548 2.76106 0.288086 5.84094 0.288086C8.92067 0.288258 11.4174 2.78559 11.4174 5.86536Z"],
-      ["path", "M13.7372 12.9078L12.9323 13.7127L9.9732 10.7536L10.7781 9.94867L13.7372 12.9078Z"],
-    ],
   },
   terminal: {
     viewBox: "0 0 24 24",
@@ -673,10 +647,8 @@ const ICONS = {
     ],
   },
   "chevron-up": {
+    ...outline,
     viewBox: "1 1 14 14",
-    strokeWidthRegular: 1,
-    strokeWidthMedium: 1.25,
-    nonScaling: true,
     nodes: [["path", "M12 10L8.70711 6.70711C8.31658 6.31658 7.68342 6.31658 7.29289 6.70711L4 10"]],
   },
   "think-outline": {
@@ -912,8 +884,10 @@ function draw(doc: Document, name: string, def: IconDef, weight: IconWeight) {
     svg.setAttribute("fill", "none");
     svg.setAttribute("stroke", "currentColor");
     svg.setAttribute("stroke-width", String(strokeWidth));
-    svg.setAttribute("stroke-linecap", "round");
-    svg.setAttribute("stroke-linejoin", "round");
+    if (!def.flat) {
+      svg.setAttribute("stroke-linecap", "round");
+      svg.setAttribute("stroke-linejoin", "round");
+    }
   }
 
   const uid = def.gradients ? `rsi_art_${++gradientUid}_` : "";

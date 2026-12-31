@@ -1449,7 +1449,7 @@ export function mountModelRow(
           addLevelBtn.className = "rsi-models-add-model-btn";
           addLevelBtn.dataset.action = `add-reasoning-level-${idx}`;
           addLevelBtn.disabled = disabled || !nextUnused || row.reasoning.levels.length >= 16;
-          addLevelBtn.append(icon(doc, "plus-sm"));
+          addLevelBtn.append(icon(doc, "add"));
           addLevelBtn.append(t("settings.models.reasoningAddLevel"));
           addLevelBtn.addEventListener("click", () => {
             if (!nextUnused) return;

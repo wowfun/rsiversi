@@ -500,7 +500,7 @@ export function createTrajectoryView(
   });
   const searchBox = doc.createElement("label");
   searchBox.className = "rsi-trajectory-search";
-  searchBox.append(icon(doc, "search-sm"), filter);
+  searchBox.append(icon(doc, "search"), filter);
   toolbar.append(searchBox);
   host.append(toolbar, track.element, status);
   filter.placeholder = t("trajectory.search");
