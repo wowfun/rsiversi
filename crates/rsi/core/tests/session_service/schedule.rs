@@ -181,15 +181,13 @@ impl rsi_agent_schedule::ScheduleClock for ManualClock {
     fn now_ms(&self) -> u64 {
         *self.time.borrow()
     }
-    async fn wait_until(&self, at: u64, cancellation: CancellationToken) {
+    async fn wait_until(&self, at: u64) {
         self.waiting.send_replace(at);
-        let mut time = self.time.subscribe();
-        loop {
-            if *time.borrow_and_update() >= at {
-                return;
-            }
-            tokio::select! { () = cancellation.cancelled() => return, changed = time.changed() => if changed.is_err() { return; } }
-        }
+        self.time
+            .subscribe()
+            .wait_for(|&now| now >= at)
+            .await
+            .unwrap();
     }
 }
 fn select_clock_profile(fixture: &Fixture) {
@@ -338,7 +336,8 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
     let before_restart = state(&handle).await;
     drop(handle);
     drop(service);
-    assert!(running.shutdown().await.is_clean());
+    let shutdown = running.shutdown().await;
+    assert!(shutdown.is_clean(), "{shutdown:?}");
     let restarted = boot_with_clock(&fixture, clock.clone()).await;
     let service = restarted.session_service().unwrap();
     assert!(
@@ -357,7 +356,8 @@ async fn operator_run_keeps_the_rule_holds_until_idle_and_recovers_its_floor() {
     assert_eq!(after.reservation.unwrap().occurrence_ms, before.due_ms);
     assert_eq!(calls.load(Ordering::SeqCst), 5);
     drop(handle);
-    assert!(restarted.shutdown().await.is_clean());
+    let shutdown = restarted.shutdown().await;
+    assert!(shutdown.is_clean(), "{shutdown:?}");
     provider.abort();
 }
 
@@ -844,6 +844,7 @@ async fn verify_restarted_recurrence(rule: serde_json::Value) {
 
 #[derive(Debug, Default)]
 struct ArmGate {
+    epoch: std::sync::OnceLock<rsi_agent_schedule::ScheduleEpoch>,
     block_disarm: std::sync::atomic::AtomicBool,
     entered: tokio::sync::Notify,
     release: tokio::sync::Notify,
@@ -934,7 +935,7 @@ impl rsi_agent_schedule::ScheduleController for GatedController {
 }
 #[derive(Debug)]
 struct GatedFactory {
-    clock: Arc<ManualClock>,
+    clock: Arc<dyn rsi_agent_schedule::ScheduleClock>,
     gate: Arc<ArmGate>,
 }
 #[async_trait::async_trait]
@@ -961,6 +962,9 @@ impl rsi_meta::PluginFactory for GatedFactory {
     }
     async fn activate(&self, mut plan: rsi_meta::ActivationPlan) -> rsi_meta::Result<()> {
         let service = rsi_schedule::ScheduleService::new(&mut plan, self.clock.clone()).await?;
+        self.gate
+            .epoch
+            .get_or_init(|| rsi_agent_schedule::ScheduleController::epoch(&service));
         plan.provide_local::<rsi_schedule::WorkspaceScheduleContract>(Arc::new(service.clone()))?;
         let cleanup = service.clone();
         plan.provide_local::<rsi_agent_schedule::ScheduleControllerContract>(Arc::new(
@@ -976,6 +980,63 @@ impl rsi_meta::PluginFactory for GatedFactory {
         service.start(None);
         Ok(())
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_during_a_timer_poll_does_not_rearm_a_future_workspace_task() {
+    use std::time::{Duration, Instant};
+
+    #[derive(Debug, Default)]
+    struct ClosingClock {
+        gate: Arc<ArmGate>,
+        entered: tokio::sync::Notify,
+        waits: AtomicUsize,
+    }
+    #[async_trait::async_trait]
+    impl rsi_agent_schedule::ScheduleClock for ClosingClock {
+        fn now_ms(&self) -> u64 {
+            1_000_000
+        }
+        async fn wait_until(&self, _: u64) {
+            if self.waits.load(Ordering::SeqCst) == 0 {
+                // Stop must arrive inside this poll, after the outer cancellation
+                // check. Yielding the future here would exercise a different race.
+                tokio::task::block_in_place(|| {
+                    let epoch = self.gate.epoch.get().unwrap();
+                    self.entered.notify_one();
+                    let start = Instant::now();
+                    while epoch.is_open() {
+                        assert!(start.elapsed() < Duration::from_secs(5));
+                        std::thread::yield_now();
+                    }
+                });
+            }
+            if self.waits.fetch_add(1, Ordering::SeqCst) != 0 {
+                // A repeated wait would otherwise keep the old poll busy forever.
+                std::future::pending::<()>().await;
+            }
+        }
+    }
+
+    let (fixture, provider, _) = clock_fixture(Router::new()).await;
+    let clock = Arc::new(ClosingClock::default());
+    let running = boot_controller_at(
+        fixture.paths.clone(),
+        &fixture.profile,
+        Arc::new(GatedFactory {
+            clock: clock.clone(),
+            gate: clock.gate.clone(),
+        }),
+    )
+    .await;
+    schedule_in_workspace(&running, &fixture, "new_once", 60_000).await;
+    tokio::time::timeout(Duration::from_secs(5), clock.entered.notified())
+        .await
+        .unwrap();
+    let shutdown = running.shutdown().await;
+    assert!(shutdown.is_clean(), "{shutdown:?}");
+    assert_eq!(clock.waits.load(Ordering::SeqCst), 1);
+    provider.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

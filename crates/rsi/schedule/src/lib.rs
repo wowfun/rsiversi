@@ -49,13 +49,13 @@ impl ScheduleClock for UtcClock {
             .and_then(|d| u64::try_from(d.as_millis()).ok())
             .unwrap_or(0)
     }
-    async fn wait_until(&self, at_ms: u64, cancellation: CancellationToken) {
+    async fn wait_until(&self, at_ms: u64) {
         loop {
             let remaining = at_ms.saturating_sub(self.now_ms());
             if remaining == 0 {
                 return;
             }
-            tokio::select! { () = cancellation.cancelled() => return, () = tokio::time::sleep(Duration::from_millis(remaining.min(60_000))) => {} }
+            tokio::time::sleep(Duration::from_millis(remaining.min(60_000))).await;
         }
     }
 }
@@ -812,7 +812,7 @@ impl ScheduleService {
     }
 
     async fn dispatch(&self, failed: &mut BTreeMap<DomainRequestId, u64>) {
-        loop {
+        while !self.inner.stop.is_cancelled() {
             let (next, workspace, mut archives_changed) = {
                 let (changes, archived) = self.archive_view().unzip();
                 let calendar = self.inner.calendar.lock().unwrap();
@@ -848,7 +848,7 @@ impl ScheduleService {
             let Some((session, at)) = next.filter(|(_, at)| *at <= now) else {
                 tokio::select! {
                     () = self.inner.changed.notified() => {},
-                    () = async { self.inner.clock.wait_until(deadline.expect("pending deadline"), self.inner.stop.clone()).await }, if deadline.is_some() => {},
+                    () = async { self.inner.clock.wait_until(deadline.expect("pending deadline")).await }, if deadline.is_some() => {},
                     _ = async { archives_changed.as_mut().expect("navigation available").changed().await }, if archives_changed.is_some() => {},
                 }
                 continue;

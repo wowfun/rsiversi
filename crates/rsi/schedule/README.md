@@ -39,6 +39,10 @@ Restoring a calendar and starting deliveries are distinct. A controller
 that replaces the standard clock must also honor the
 [Host readiness boundary](../core/README.md) before dispatching restored
 work, including when the new Profile omits navigation.
+The dispatcher owns cancellation of clock waits. Dropping a wait cancels
+just that timer. When stop overlaps a clock wake, the dispatcher exits
+before consulting or arming the calendar again, including when a future
+Workspace task remains on disk.
 
 Tool mutation admission captures a Host epoch before persistence. Arming requires
 a matching canonical receipt and the same still-open epoch after persistence.

@@ -48,13 +48,13 @@ impl ScheduleEpoch {
         !self.stopped.is_cancelled()
     }
 }
-/// Injected UTC clock and cancellation-aware wait, independent of Node.
+/// Injected UTC clock, independent of Node.
 #[async_trait]
 pub trait ScheduleClock: fmt::Debug + Send + Sync + 'static {
     /// Current Unix time in milliseconds.
     fn now_ms(&self) -> u64;
-    /// Waits until the absolute UTC deadline, or cancellation.
-    async fn wait_until(&self, at_ms: u64, cancellation: CancellationToken);
+    /// Waits until the absolute UTC deadline. Dropping the future disarms the timer.
+    async fn wait_until(&self, at_ms: u64);
 }
 /// Native Host service consumed by model-facing Schedule Tools.
 #[async_trait]

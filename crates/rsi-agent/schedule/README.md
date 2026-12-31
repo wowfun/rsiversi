@@ -182,8 +182,9 @@ budget. Selecting the reminder of an unsettled accepted reservation also permits
 cleanup after restart, including a consumed one-shot or exhausted allowance; it
 never reactivates a consumed reminder or refunds an accepted round. An overdue one-shot fires at most once. A completed/failed/cancelled
 accepted round remains charged. Human input has priority and eligible Goal and
-Schedule owners alternate. UTC time and timer waits are injectable; deterministic
-tests never use real credentials or long sleeps.
+Schedule owners alternate. UTC time and timer waits are injectable. Dropping a
+clock wait disarms it. Only the [Host dispatcher](../../rsi/schedule/README.md)
+owns the shutdown signal. Deterministic tests use an injected clock.
 
 Model-initiated Schedule mutations guard the observed disabled plan-policy revision at Kernel
 commit admission, including after disarming an earlier controller. A concurrent
