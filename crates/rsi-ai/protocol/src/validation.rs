@@ -32,17 +32,11 @@ pub fn model_display_name(field: &str, value: &str) -> Result<(), String> {
 }
 
 pub(crate) fn tool_name(field: &str, value: &str) -> Result<(), String> {
-    if value.is_empty()
-        || value.len() > MAX_ID_BYTES
-        || !value.bytes().enumerate().all(|(index, byte)| {
-            byte.is_ascii_alphanumeric() || (index > 0 && matches!(byte, b'.' | b'_' | b'-'))
-        })
-    {
-        return Err(format!(
-            "{field} must start with an ASCII alphanumeric and contain only ASCII alphanumerics, '.', '_', or '-'"
-        ));
+    if value.len() > MAX_ID_BYTES {
+        return Err(format!("{field} exceeds {MAX_ID_BYTES} bytes"));
     }
-    Ok(())
+    rsi_tools_protocol::validate_model_tool_name(value)
+        .map_err(|error| format!("invalid {field} ({error})"))
 }
 
 pub(crate) fn encoded_len(value: &(impl serde::Serialize + ?Sized)) -> Result<usize, String> {

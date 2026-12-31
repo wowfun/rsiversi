@@ -629,7 +629,43 @@ fn request_rejects_duplicate_tool_names_before_provider_io() {
 }
 
 #[test]
-fn request_revalidates_imported_tool_definitions_at_the_ai_boundary() {
+fn specific_choice_must_match_a_declared_name_at_the_ai_boundary() {
+    let request = LanguageRequest::new(vec![Message::user_text("hello").unwrap()]).unwrap();
+    for name in ["Lookup", "other", "_lookup", "lookup\n"] {
+        let error = request
+            .clone()
+            .with_tools(vec![lookup()], ToolChoice::Specific(name.into()))
+            .unwrap_err();
+        assert_eq!(error.code(), "request.invalid_tool_choice");
+        assert_eq!(error.field(), "tool_choice");
+    }
+    let name = format!("a.b-c_{}", "z".repeat(rsi_ai_protocol::MAX_ID_BYTES - 6));
+    let tool = ToolDefinition::new(&name, "", json!(true)).unwrap();
+    let request = request
+        .with_tools(vec![tool], ToolChoice::Specific(name))
+        .unwrap();
+    let mut wire = serde_json::to_value(&request).unwrap();
+    let decoded = serde_json::from_value::<LanguageRequest>(wire.clone()).unwrap();
+    assert_eq!(decoded, request);
+    wire["tools"][0]["name"] = json!("other");
+    assert!(serde_json::from_value::<LanguageRequest>(wire).is_err());
+}
+
+#[test]
+fn strict_response_names_follow_tool_grammar_and_the_ai_byte_limit() {
+    let limit = "a".repeat(rsi_ai_protocol::MAX_ID_BYTES);
+    let format = ResponseFormat::json_schema(&limit, None, json!(true)).unwrap();
+    for name in ["", ".schema", "a/b", &format!("{limit}a")] {
+        let error = ResponseFormat::json_schema(name, None, json!(true)).unwrap_err();
+        assert_eq!(error.code(), "response_format.invalid_name");
+        let mut wire = serde_json::to_value(&format).unwrap();
+        wire["name"] = json!(name);
+        assert!(serde_json::from_value::<ResponseFormat>(wire).is_err());
+    }
+}
+
+#[test]
+fn request_applies_narrower_ai_limits_to_imported_tool_definitions() {
     let request =
         LanguageRequest::new(vec![Message::user_text("hello").expect("message")]).expect("request");
 

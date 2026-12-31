@@ -153,11 +153,14 @@ wire.
 
 Language tool declarations always retain a bounded JSON function schema and
 may additionally carry one bounded provider-neutral Lark freeform projection.
-Language admission applies the narrower AI name and node limits to imported
-Tools. It uses the [Tools measurements](../../rsi-tools/protocol/README.md)
-for schema nodes and aggregate schema and grammar bytes. Tools already
-bounds depth at least as tightly as AI. The full options envelope is measured
-with the selected definitions.
+Language admission applies the narrower AI name length and node limits to
+imported Tools. [Tools](../../rsi-tools/protocol/README.md) owns the name
+grammar, schema node count, depth and encoded schema and grammar sizes.
+Request admission checks aggregate sizes and distinct names. A specific
+choice must match a declared name exactly. Raw call and response format names
+use the same grammar with the AI length limit. Constructors and wire decoding
+enforce generation settings before request assembly. The full options envelope
+is measured with the selected definitions.
 Adapters that cannot preserve freeform semantics reject the request during
 Prepare; they must not silently downgrade it to a function call. Every
 normalized tool call records whether the provider emitted function or freeform

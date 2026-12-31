@@ -1147,43 +1147,14 @@ impl ResponseFormat {
         description: Option<String>,
         schema: Value,
     ) -> Result<Self, SemanticError> {
-        let name = name.into();
-        validation::tool_name("response_format.name", &name).map_err(|reason| {
-            SemanticError::new(
-                "response_format.invalid_name",
-                "response_format.name",
-                reason,
-            )
-        })?;
-        if let Some(description) = &description {
-            validation::safe_text(
-                "response_format.description",
-                description,
-                MAX_DESCRIPTION_BYTES,
-                true,
-            )
-            .map_err(|reason| {
-                SemanticError::new(
-                    "response_format.invalid_description",
-                    "response_format.description",
-                    reason,
-                )
-            })?;
-        }
-        if !matches!(schema, Value::Object(_) | Value::Bool(_)) {
-            return Err(SemanticError::new(
-                "response_format.invalid_schema",
-                "response_format.schema",
-                "must be an object or boolean JSON Schema",
-            ));
-        }
-        validate_json("response_format.schema", &schema)?;
-        Ok(Self::JsonSchema {
-            name,
+        let format = Self::JsonSchema {
+            name: name.into(),
             description,
             schema,
             strict: true,
-        })
+        };
+        format.validate()?;
+        Ok(format)
     }
 
     fn validate(&self) -> Result<(), SemanticError> {
@@ -1353,7 +1324,6 @@ impl LanguageRequestOptions {
         settings: LanguageSettings,
         extensions: Vec<ProviderExtension>,
     ) -> Result<Self, SemanticError> {
-        settings.validate()?;
         validate_tools(&tools, &tool_choice)?;
         validate_hosted_tools(&hosted_tools)?;
         response_format.validate()?;
@@ -1734,7 +1704,6 @@ impl LanguageRequest {
     }
 
     fn validate_controls_and_weight(&self) -> Result<usize, SemanticError> {
-        self.data.settings.validate()?;
         validate_tools(&self.data.tools, &self.data.tool_choice)?;
         validate_hosted_tools(&self.data.hosted_tools)?;
         self.data.response_format.validate()?;
@@ -1942,8 +1911,13 @@ fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<
     let mut names = BTreeSet::new();
     let mut schema_bytes = 0usize;
     for tool in tools {
-        validation::tool_name("tools.name", tool.name())
-            .map_err(|reason| SemanticError::new("tool.invalid_name", "tools", reason))?;
+        if tool.name().len() > crate::MAX_ID_BYTES {
+            return Err(SemanticError::new(
+                "tool.invalid_name",
+                "tools",
+                format!("tool name exceeds {} bytes", crate::MAX_ID_BYTES),
+            ));
+        }
         const { assert!(rsi_tools_protocol::MAXIMUM_TOOL_JSON_DEPTH <= crate::MAX_JSON_DEPTH) };
         if tool.input_schema_nodes() > crate::MAX_JSON_NODES {
             return Err(json_error(
@@ -1969,9 +1943,6 @@ fn validate_tools(tools: &[ToolDefinition], tool_choice: &ToolChoice) -> Result<
     }
     match tool_choice {
         ToolChoice::Specific(name) => {
-            validation::tool_name("tool_choice.name", name).map_err(|reason| {
-                SemanticError::new("request.invalid_tool_choice", "tool_choice", reason)
-            })?;
             if !names.contains(name.as_str()) {
                 return Err(SemanticError::new(
                     "request.invalid_tool_choice",
