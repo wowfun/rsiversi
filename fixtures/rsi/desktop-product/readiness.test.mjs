@@ -32,8 +32,14 @@ for (const [name, engine] of Object.entries({chromium, firefox})) {
     try {
       browser = await engine.launch({headless: true});
       const page = await browser.newPage();
+      let loginControls;
+      await page.route('**/api/v2/browser-bootstrap', async route => {
+        loginControls = await page.locator('#login-panel, #receipt').count();
+        await route.continue();
+      });
       await page.goto(`http://127.0.0.1:${server.address().port}/#rsi-launch=${'a'.repeat(64)}`);
       await page.locator('#login-panel').waitFor({state: 'visible'});
+      assert.equal(loginControls, 0, 'a pending launch has no sign-in controls');
       assert.equal(new URL(page.url()).hash, '');
       assert.match(await page.locator('#error').textContent(), /rsi web/);
       assert.equal(await page.locator('#connect-button').isVisible(), true);

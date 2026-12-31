@@ -25,51 +25,56 @@
       </span>
       <p id="status" role="status">Opening RSIversi…</p>
     </div>
-    <p id="error" role="alert" hidden></p>
+    <p id="error" role="alert" tabindex="-1" hidden></p>
     <button type="button" class="primary" id="retry-boot" hidden>Reload</button>
-    <fieldset id="login-panel" aria-labelledby="status" hidden>
-      <div id="session-recovery" class="button-row" hidden>
-        <button id="continue-session" type="button" class="primary">Continue with existing session</button>
-      </div>
-      <form id="pair-form">
-        <label for="pair-code">Invitation code (optional)</label>
-        <div class="button-row">
-          <input id="pair-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
-            autocomplete="off" spellcheck="false">
-          <button type="submit" class="primary">Request to pair</button>
+    <template id="login-controls">
+      <fieldset id="login-panel" aria-labelledby="status">
+        <div id="session-recovery" class="button-row" hidden>
+          <button id="continue-session" type="button" class="primary">Continue with existing session</button>
         </div>
-      </form>
-      <div id="pair-request" hidden>
-        <div role="status">
-          <p id="pair-instruction"></p>
-          <strong id="pair-number"></strong>
+        <form id="pair-form">
+          <label for="pair-code">Invitation code (optional)</label>
+          <div class="button-row">
+            <input id="pair-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+              autocomplete="off" spellcheck="false">
+            <button type="submit" class="primary">Request to pair</button>
+          </div>
+        </form>
+        <div id="pair-request" hidden>
+          <div role="status">
+            <p id="pair-instruction"></p>
+            <strong id="pair-number"></strong>
+          </div>
+          <div class="button-row">
+            <button id="pair-check" type="button" hidden>Check request</button>
+            <button id="pair-cancel" type="button">Cancel request</button>
+          </div>
         </div>
-        <div class="button-row">
-          <button id="pair-check" type="button" hidden>Check request</button>
-          <button id="pair-cancel" type="button">Cancel request</button>
-        </div>
-      </div>
-      <p id="login-heading">
-        <span>Or run this command on the host and paste the receipt below.</span>
-        <code>rsi devices register browser</code>
-      </p>
-      <form id="login-form">
-        <label for="receipt">Device registration receipt or token</label>
-        <textarea
-          id="receipt"
-          name="receipt"
-          rows="4"
-          autocomplete="off"
-          spellcheck="false"
-          aria-errormessage="error"
-          placeholder='{"id":"…","token":"…"}'
-        ></textarea>
-        <div class="button-row">
-          <button id="connect-button" type="submit" class="primary">Connect browser</button>
-          <button id="reconnect-button" type="button">Reconnect saved session</button>
-        </div>
-      </form>
-    </fieldset>
+        <p id="login-heading">
+          <span>Or run this command on the host and paste the receipt below.</span>
+          <code>rsi devices register browser</code>
+        </p>
+        <form id="login-form">
+          <div id="receipt-entry">
+            <label for="receipt">Device registration receipt or token</label>
+            <textarea
+              id="receipt"
+              name="receipt"
+              rows="4"
+              autocomplete="off"
+              spellcheck="false"
+              aria-errormessage="receipt-error"
+              placeholder='{"id":"…","token":"…"}'
+            ></textarea>
+            <span id="receipt-error" role="alert"></span>
+          </div>
+          <div class="button-row">
+            <button id="connect-button" type="submit" class="primary">Connect browser</button>
+            <button id="reconnect-button" type="button">Reconnect saved session</button>
+          </div>
+        </form>
+      </fieldset>
+    </template>
   </main>
 </body>
 </html>

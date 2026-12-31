@@ -161,42 +161,24 @@ async function launch() {
   const bootProgress = document.getElementById("boot-progress");
   const retryBoot = document.getElementById("retry-boot");
   const errorEl = document.getElementById("error");
-  const recoveryEl = document.getElementById("session-recovery");
-  const continueBtn = document.getElementById("continue-session");
-  const loginPanel = document.getElementById("login-panel");
-  const loginHeading = document.getElementById("login-heading");
-  const loginForm = document.getElementById("login-form");
-  const receiptLabel = document.querySelector('label[for="receipt"]');
-  const receiptInput = document.getElementById("receipt");
-  const connectBtn = document.getElementById("connect-button");
-  const reconnectBtn = document.getElementById("reconnect-button");
-
-  if (statusEl) statusEl.textContent = copy.opening;
-  if (continueBtn) continueBtn.textContent = copy.continueSession;
-  if (loginHeading) loginHeading.querySelector("span").textContent = copy.loginPrompt;
-  if (receiptLabel) receiptLabel.textContent = copy.receiptLabel;
-  if (connectBtn) connectBtn.textContent = copy.connect;
-  if (reconnectBtn) reconnectBtn.textContent = copy.reconnect;
+  statusEl.textContent = copy.opening;
 
   function showStatus(text) {
-    if (!statusEl) return;
     statusEl.hidden = !text;
     statusEl.textContent = text;
   }
 
   function showError(text) {
-    if (!errorEl) return;
     errorEl.hidden = !text;
     errorEl.textContent = text;
   }
 
-  let stopPairing;
+  let login;
 
   async function enterWorkbench(bootstrap) {
-    stopPairing?.();
-    stopPairing = undefined;
+    login?.dispose();
+    login = undefined;
     showError("");
-    recoveryEl.hidden = loginPanel.hidden = true;
     bootProgress.hidden = false;
     showStatus(copy.preparing);
     let failure = copy.importFailed;
@@ -298,22 +280,45 @@ async function launch() {
     throw new Error(copy.expectedReceipt);
   }
 
-  function revealLogin(promptText, alertText = "", focus) {
+  function revealLogin(promptText, alertText = "", offerContinue = false) {
     bootProgress.hidden = true;
     showStatus(promptText);
+    if (login) return login.retry(alertText);
     showError(alertText);
-    loginPanel.disabled = false;
-    if (loginPanel.hidden) {
-      loginPanel.hidden = false;
-      stopPairing = bindPairing();
-    }
-    const target = focus ?? (ticket || alertText ? receiptInput : document.getElementById("pair-code"));
-    target.focus({ preventScroll: true });
+    login = mountLogin(offerContinue);
+    const target = offerContinue ? "continue-session" : alertText ? "error" : "pair-code";
+    document.getElementById(target).focus();
   }
 
-  function bindPairing() {
+  function mountLogin(offerContinue) {
+    const template = document.getElementById("login-controls");
+    const panel = template.content.firstElementChild;
+    template.replaceWith(panel);
     const lifetime = new AbortController();
     const events = { signal: lifetime.signal };
+    const loginHeading = document.getElementById("login-heading");
+    const loginForm = document.getElementById("login-form");
+    const receiptInput = document.getElementById("receipt");
+    const receiptError = document.getElementById("receipt-error");
+    const reconnectBtn = document.getElementById("reconnect-button");
+    loginHeading.querySelector("span").textContent = copy.loginPrompt;
+    loginForm.querySelector("label").textContent = copy.receiptLabel;
+    document.getElementById("connect-button").textContent = copy.connect;
+    if (offerContinue) {
+      const button = document.getElementById("continue-session");
+      button.textContent = copy.continueSession;
+      button.addEventListener("click", () => void enterWorkbench(inlineBootstrap), events);
+      document.getElementById("session-recovery").hidden = false;
+      reconnectBtn.hidden = true;
+    } else {
+      reconnectBtn.textContent = copy.reconnect;
+      reconnectBtn.addEventListener("click", () => {
+        clearReceiptError();
+        panel.disabled = true;
+        void reconnect();
+      }, events);
+    }
+
     const form = document.getElementById("pair-form");
     const input = document.getElementById("pair-code");
     const request = document.getElementById("pair-request");
@@ -423,20 +428,75 @@ async function launch() {
     }, events);
     check.addEventListener("click", () => exchange("status"), events);
     cancel.addEventListener("click", () => exchange("cancel"), events);
-    return () => {
-      lifetime.abort();
-      clearTimeout(timer);
-      active?.abort();
+
+    function clearReceiptError() {
+      receiptInput.removeAttribute("aria-invalid");
+      receiptError.textContent = "";
+    }
+
+    function retry(message) {
+      panel.disabled = false;
+      showError("");
+      receiptError.textContent = message;
+      receiptInput.focus({ preventScroll: true });
+      document.getElementById("receipt-entry").scrollIntoView({ block: "nearest" });
+    }
+
+    receiptInput.addEventListener("input", clearReceiptError, events);
+
+    loginForm.addEventListener("submit", async ev => {
+      ev.preventDefault();
+      let credential;
+      try {
+        credential = parseReceipt(receiptInput.value);
+      } catch (err) {
+        receiptInput.setAttribute("aria-invalid", "true");
+        retry(String(err?.message ?? err));
+        return;
+      }
+      receiptInput.value = "";
+      panel.disabled = true;
+      showError("");
+      showStatus(copy.authenticating);
+      try {
+        const headers = {
+          "x-rsi-csrf": "1",
+          authorization: `Bearer ${credential.token}`,
+        };
+        if (credential.deviceId) {
+          headers["x-rsi-expected-device"] = credential.deviceId;
+        }
+        const res = await fetch("/api/v2/login", {
+          method: "POST",
+          credentials: "same-origin",
+          headers,
+        });
+        if (!res.ok) {
+          throw new Error(
+            res.status === 401
+              ? copy.tokenRejected
+              : copy.loginFailed(res.status),
+          );
+        }
+        const payload = await res.json().catch(() => null);
+        await enterWorkbench(payload);
+      } catch (err) {
+        revealLogin(copy.signIn, String(err?.message ?? err));
+      }
+    }, events);
+
+    return {
+      retry,
+      dispose() {
+        lifetime.abort();
+        clearTimeout(timer);
+        active?.abort();
+        panel.remove();
+      },
     };
   }
 
-  continueBtn?.addEventListener("click", () => {
-    void enterWorkbench(inlineBootstrap);
-  });
-
-  reconnectBtn?.addEventListener("click", reconnect);
   async function reconnect() {
-    loginPanel.disabled = true;
     showError("");
     showStatus(copy.checkingSession);
     try {
@@ -465,55 +525,6 @@ async function launch() {
     }
   }
 
-  receiptInput?.addEventListener("input", () => {
-    if (!receiptInput.hasAttribute("aria-invalid")) return;
-    receiptInput.removeAttribute("aria-invalid");
-    showError("");
-  });
-
-  loginForm?.addEventListener("submit", async ev => {
-    ev.preventDefault();
-    if (!receiptInput) return;
-    let credential;
-    try {
-      credential = parseReceipt(receiptInput.value);
-    } catch (err) {
-      receiptInput.setAttribute("aria-invalid", "true");
-      showError(String(err?.message ?? err));
-      receiptInput.focus();
-      return;
-    }
-    receiptInput.value = "";
-    loginPanel.disabled = true;
-    showError("");
-    showStatus(copy.authenticating);
-    try {
-      const headers = {
-        "x-rsi-csrf": "1",
-        authorization: `Bearer ${credential.token}`,
-      };
-      if (credential.deviceId) {
-        headers["x-rsi-expected-device"] = credential.deviceId;
-      }
-      const res = await fetch("/api/v2/login", {
-        method: "POST",
-        credentials: "same-origin",
-        headers,
-      });
-      if (!res.ok) {
-        throw new Error(
-          res.status === 401
-            ? copy.tokenRejected
-            : copy.loginFailed(res.status),
-        );
-      }
-      const payload = await res.json().catch(() => null);
-      await enterWorkbench(payload);
-    } catch (err) {
-      revealLogin(copy.signIn, String(err?.message ?? err));
-    }
-  });
-
   try {
     if (location.protocol === "https:") {
       if (ticket) {
@@ -537,11 +548,7 @@ async function launch() {
         const payload = await res.json().catch(() => null);
         await enterWorkbench(payload);
       } else if (res.status === 401) {
-        if (inlineBootstrap) {
-          recoveryEl.hidden = false;
-          reconnectBtn.hidden = true;
-        }
-        revealLogin(copy.connectPrompt, copy.launchExpired, inlineBootstrap ? continueBtn : receiptInput);
+        revealLogin(copy.connectPrompt, copy.launchExpired, Boolean(inlineBootstrap));
       } else {
         revealLogin(copy.signIn, copy.launchFailed(res.status));
       }

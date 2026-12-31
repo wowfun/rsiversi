@@ -159,6 +159,11 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
           return !height || (width >= 44 && height >= 44);
         })), 'login fits a narrow screen with touch-sized controls');
       const denied = await stranger.newPage();
+      await denied.setViewportSize({width:320, height:260});
+      const inView = locator => locator.evaluate(el => {
+        const {top, bottom, height} = el.getBoundingClientRect();
+        return height > 0 && top >= 0 && bottom <= innerHeight;
+      });
       const recoveries = [];
       denied.on('request', request => {
         const path = new URL(request.url()).pathname;
@@ -167,6 +172,8 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       await denied.goto(link);
       await denied.locator('#login-panel').waitFor({ state: 'visible' });
       assert.match(await denied.locator('#error').textContent(), /rsi web/);
+      assert(await inView(denied.locator('#error')) && await denied.locator('#error').evaluate(el => el === document.activeElement),
+        'The expired link explanation is visible and focused');
       assert.deepEqual(recoveries, ['/api/v2/browser-bootstrap']);
       async function submit(tab, button, endpoint) {
         const held = Promise.withResolvers();
@@ -188,18 +195,23 @@ export async function verifyLocalLaunch(binary, assets, engines = [['chromium', 
       await denied.getByText(missing, {exact:true}).waitFor();
       assert.deepEqual(recoveries, ['/api/v2/browser-bootstrap', '/api/v2/browser-bootstrap']);
       assert(await denied.locator('#connect-button').isEnabled());
-      assert(await denied.locator('#receipt').evaluate(el => el === document.activeElement));
+      const input = denied.locator('#receipt');
+      assert(await input.evaluate(el => el === document.activeElement));
+      assert(await inView(input) && await inView(denied.getByText(missing, {exact:true})),
+        'Reconnect failure and the receipt field are visible together');
       const command = await denied.locator('#login-heading code').innerText();
       assert.equal(command, 'rsi devices register browser');
       const receipt = JSON.parse(run(command.split(' ').slice(1)).stdout);
-      const input = denied.locator('#receipt');
       const incomplete = JSON.stringify({token:'x'.repeat(64)});
       await input.fill(incomplete);
       await denied.locator('#connect-button').press('Enter');
       assert(await input.evaluate(el => el.matches(':focus[aria-invalid=true]')));
       assert.equal(await input.inputValue(), incomplete);
+      const error = denied.locator('#' + await input.getAttribute('aria-errormessage'));
+      assert(await inView(input) && await inView(error), 'The validation message is visible with the receipt');
       await input.fill(JSON.stringify(receipt));
       assert.equal(await input.getAttribute('aria-invalid'), null);
+      assert(await error.isHidden(), 'Correcting a receipt clears the validation message');
       const login = await submit(denied, '#connect-button', 'login');
       assert.equal(await login.headerValue('x-rsi-expected-device'), receipt.id);
       await waitForWorkbench(denied);

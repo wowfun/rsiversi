@@ -356,13 +356,16 @@ itself negotiates the service connection.
   actionable `#session-recovery` / `#login-panel` guidance on `401` / `409` / `429`, and device-receipt
   fallback login (`POST /api/v2/login`). The probe verifies the registration command shown
   on the page and signs in with its receipt, including the device identity
-  on the login request. Incomplete receipts keep focus for correction.
+  on the login request. In a short viewport the launch explanation,
+  reconnect failures and incomplete receipt guidance stay visible with
+  their respective focus targets.
   A rejected launch waits for an
   explicit keyboard action. The probe counts zero workbench script and stylesheet
   requests on login and recovery screens and one of each from the authenticated
   document on successful entry. An anonymous request cannot retrieve the
   workbench through the public launcher or the document.
-  Failing either asset leaves the launcher in charge of keyboard recovery.
+  Failing either asset leaves the launcher in charge of keyboard recovery
+  without mounting sign-in controls.
   A simulated Desktop bridge in the boot test records one greeting per
   document and one close reply from the current owner, including when
   activation fails. Reusing the authenticated root costs no recovery

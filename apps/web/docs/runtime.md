@@ -160,6 +160,10 @@ language) is Chinese, it also starts the authenticated dictionary module
 (`assets/kernel/i18n-zh.js`). The workbench uses that same module for its
 first render and later language changes. English starts leave it unloaded.
 Dictionary failure still opens the workbench in English with a warning.
+Keep sign-in controls in a template until the launcher needs to offer
+login or recovery. Mount, translate and bind them once, retaining the same
+fields through failed attempts. Workbench entry removes the form and
+cancels outstanding pairing work before loading the authenticated assets.
 The root and the authenticated document use one workbench
 tree for scripts, styles, workers, source maps and lazy chunks. The public
 launcher has no copy of that tree. Mounting waits for both files. A failed
@@ -221,7 +225,11 @@ authenticated root. Neither the invitation nor its key is stored.
 Receipt login reads the `id` and `token` issued by the [Devices
 application](../../terminal/README.md) and supplies the receipt ID as
 `X-Rsi-Expected-Device`. A raw token carries no expected identity. A
-malformed receipt stays in the form for correction.
+malformed receipt stays in the form for correction. Display receipt and
+Reconnect errors beside the receipt field and return focus there, keeping
+the message and field together in short windows. When a launch link fails,
+focus the recovery action if available, otherwise the explanation above
+the sign-in choices.
 Receipt login and Reconnect each use the same browser session as pairing.
 While either request is pending, its status stays visible and the launcher
 disables the other sign-in actions. Failure restores the controls and

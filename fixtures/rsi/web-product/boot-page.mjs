@@ -34,7 +34,7 @@ export async function verifyBootPage(context, origin, browser) {
       await retry.waitFor();
       assert.match(await alert.textContent(),/workbench files|工作台文件/);
       assert(await retry.evaluate(el => el === document.activeElement));
-      assert(await page.locator("#login-panel").isHidden());
+      assert.equal(await page.locator("#login-panel, #receipt").count(), 0, "authenticated boot never mounts sign-in controls");
       assert.equal(await page.locator("#root > *").count(),0);
       await expectClose(asset === "css" ? 1 : 2);
       await page.unroute(url);
@@ -79,7 +79,7 @@ export async function verifyBootPage(context, origin, browser) {
     assert.match(await alert.textContent(),/fixture\.notes/);
     assert.doesNotMatch(await alert.textContent(),/private startup detail/);
     assert.equal(await page.locator("#root > *").count(),0);
-    assert(await page.locator("#login-panel").isHidden());
+    assert.equal(await page.locator("#login-panel, #receipt").count(), 0);
     assert(await progress.isHidden());
     await expectClose(4);
     if (report) await page.screenshot({path:join(report,browser+"-boot-failed.png")});

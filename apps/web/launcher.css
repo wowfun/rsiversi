@@ -72,11 +72,13 @@ body[data-rsi-launcher] #root:empty {
 }
 
 #launcher-shell [role="alert"] {
+  color: light-dark(#a51e26, #ff8080);
+}
+
+#launcher-shell #error {
   padding: 12px 14px;
   border-radius: var(--rsi-radius-sm);
   border: 1px solid currentColor;
-  color: light-dark(#a51e26, #ff8080);
-  margin-bottom: 16px;
 }
 
 #launcher-shell fieldset {
@@ -90,11 +92,21 @@ body[data-rsi-launcher] #root:empty {
   margin-bottom: 20px;
 }
 
-#launcher-shell form {
+#launcher-shell form,
+#receipt-entry {
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
+
+#receipt-entry { scroll-margin-block: 8px; }
+
+#receipt-error {
+  font-size: 0.875rem;
+  line-height: 1.4;
+}
+
+#receipt-error:empty { display: none; }
 
 #launcher-shell label {
   font-size: 0.875rem;
