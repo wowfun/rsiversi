@@ -155,7 +155,7 @@ impl AgentKernel {
         let state = lock_state(&self.inner);
         let (session, turn) = state.validate_claim_with_session(claim)?;
         if for_start {
-            self.guard_start(claim, turn)?;
+            Self::guard_start(claim, turn)?;
         }
         let Some(ActiveEffect::Tool {
             started: true,
@@ -1304,7 +1304,7 @@ pub(super) fn stage_executor_body(
         body,
         SessionFactBody::ToolIntent { .. } | SessionFactBody::ToolStarted { .. }
     ) {
-        kernel.guard_start(claim, turn)?;
+        AgentKernel::guard_start(claim, turn)?;
     }
     if turn.claim_composition.is_none()
         && matches!(

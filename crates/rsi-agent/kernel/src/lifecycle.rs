@@ -232,7 +232,8 @@ impl AgentKernel {
                 subagents: settings.as_ref().and_then(|s| s.scope("rsi.subagent").ok()),
                 auto_review: settings
                     .as_ref()
-                    .and_then(|s| s.scope("rsi.auto-review").ok()),
+                    .and_then(|s| s.scope("rsi.auto-review").ok())
+                    .and_then(auto_review::ReviewSettings::new),
                 event_context,
                 model_live: model_live::Models::default(),
                 execution_messages: execution_admission::Messages::default(),
@@ -973,7 +974,7 @@ impl AgentKernel {
         let mut state = lock_state(&self.inner);
         if let Some(session) = state.resume_target(session_id)? {
             if executable {
-                self.check_review(session.review.as_ref())?;
+                auto_review::check_review(session.review.as_ref())?;
             }
             return self
                 .inner
@@ -1024,8 +1025,8 @@ impl AgentKernel {
             let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
                 .await
                 .map_err(turn_store_error)?;
-            if executable {
-                self.review_selection(&header, &page)?;
+            if executable && auto_review::review_selection(&header, &page)?.is_some() {
+                self.safe_calls()?;
             }
             let composition = async {
                 let composition = self.pin_cold_composition(&header, &page).await?;
@@ -1061,7 +1062,7 @@ impl AgentKernel {
                 let mut state = lock_state(&self.inner);
                 if let Some(session) = state.resume_target(session_id)? {
                     if for_submission {
-                        self.check_review(session.review.as_ref())?;
+                        auto_review::check_review(session.review.as_ref())?;
                         session.admission_reservations += 1;
                     }
                     return Ok(None);
@@ -1173,9 +1174,7 @@ impl AgentKernel {
             .await
             .map_err(turn_store_error)?;
         // Cold installation can also wake other queued Turns.
-        let review = self
-            .review_selection(&header, &page)?
-            .map(auto_review::Authority::new);
+        let review = self.bind_review(auto_review::review_selection(&header, &page)?)?;
         let composition = self.pin_cold_composition(&header, &page).await?;
         let commit = self.generation_commit(&header, &composition, &page).await?;
         drop(page);
@@ -1194,9 +1193,7 @@ impl AgentKernel {
             let (commit, page) = self
                 .prepare_cold_generation(header, composition, prepared.composition_seq())
                 .await?;
-            let review = self
-                .review_selection(header, &page)?
-                .map(auto_review::Authority::new);
+            let review = self.bind_review(auto_review::review_selection(header, &page)?)?;
             drop(page);
             admission = self
                 .install_cold_session(
@@ -1232,11 +1229,13 @@ impl AgentKernel {
         let mut fresh = if let SubmitSession::Fresh(prepared) = session_selection {
             let controls = initial_controls(&prepared)?;
             prepared.header().fingerprint();
+            let review = self.bind_review(auto_review::fresh(&prepared)?)?;
             Some(SessionRuntime::fresh(
                 prepared,
                 controls,
+                review,
                 Arc::clone(admission.key(&session_id)),
-            )?)
+            ))
         } else {
             None
         };
@@ -1247,7 +1246,7 @@ impl AgentKernel {
         }
         let session = if let Some(resident) = fresh.as_mut() {
             state.admit_fresh(&session_id)?;
-            self.check_review(resident.review.as_ref())?;
+            auto_review::check_review(resident.review.as_ref())?;
             resident
         } else {
             state

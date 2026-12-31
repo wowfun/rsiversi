@@ -3,6 +3,13 @@ use super::*;
 struct SettingsFixture(Option<Value>);
 #[async_trait::async_trait]
 impl SettingsScope for SettingsFixture {
+    fn watch_flag(
+        &self,
+        _: &'static str,
+    ) -> rsi_settings_protocol::Result<tokio::sync::watch::Receiver<bool>> {
+        unreachable!("retrieval reads settings when admitting a request")
+    }
+
     async fn wait_for_change(
         &self,
         _: Option<u64>,

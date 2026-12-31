@@ -1131,6 +1131,15 @@ async fn auto_review_exemption_avoids_language_io_but_preserves_native_approvals
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_review_withdrawal_closes_an_outstanding_choice_and_blocks_the_authority() {
+    withdraw_during_choice(false).await;
+}
+
+#[tokio::test]
+async fn auto_review_reenabling_before_the_watcher_runs_cannot_revive_a_pending_choice() {
+    withdraw_during_choice(true).await;
+}
+
+async fn withdraw_during_choice(reenable: bool) {
     let mut stack = BaseStack::activate().await;
     let (_settings, choices) = enable(&mut stack, Some(true)).await;
     choices.hold.store(true, Ordering::Relaxed);
@@ -1170,10 +1179,32 @@ async fn auto_review_withdrawal_closes_an_outstanding_choice_and_blocks_the_auth
     )
     .await
     .unwrap();
-    scope
-        .replace(scope.get().unwrap().revision, json!({"enabled":false}))
-        .await
+    let disable = async move {
+        let disabled = scope
+            .replace(scope.get().unwrap().revision, json!({"enabled":false}))
+            .await
+            .unwrap();
+        if reenable {
+            scope
+                .replace(disabled.revision, json!({"enabled":true}))
+                .await
+                .unwrap();
+        }
+    };
+    if reenable {
+        // Commit both writes before the Kernel's single-threaded runtime can poll again.
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(disable);
+        })
+        .join()
         .unwrap();
+    } else {
+        disable.await;
+    }
     let outcome = wait_for_outcome(&turns, &turn).await;
     assert!(
         matches!(&outcome,TurnOutcome::Failed{code,..} if code=="AUTO_PRESET_UNAVAILABLE"),

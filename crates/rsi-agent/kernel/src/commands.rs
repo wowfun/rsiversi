@@ -893,10 +893,10 @@ impl AgentKernel {
                 .updates()
                 .first()
                 .map(DomainStateUpdate::snapshot);
-            let review = auto_review::selection(candidate.session.header(), snapshot)?
-                .map(auto_review::Authority::new);
-            self.check_review(review.as_ref())?;
-            Some(review)
+            Some(self.bind_review(auto_review::selection(
+                candidate.session.header(),
+                snapshot,
+            )?)?)
         } else {
             None
         };

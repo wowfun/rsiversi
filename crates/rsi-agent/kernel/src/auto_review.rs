@@ -9,9 +9,24 @@ use rsi_agent_session_protocol::{
 use rsi_agent_store_protocol::{PreparedCasObject, StoreDomainStatePage, StoreSessionWatermarks};
 use rsi_agent_turn_protocol::{ResponsePolicy, ResponseResolution, SessionCommands};
 
+use rsi_settings_protocol::SettingsScope;
+
+pub(super) struct ReviewSettings {
+    scope: Arc<dyn SettingsScope>,
+    enabled: watch::Receiver<bool>,
+}
+
+impl ReviewSettings {
+    pub(super) fn new(scope: Arc<dyn SettingsScope>) -> Option<Self> {
+        let enabled = scope.watch_flag("enabled").ok()?;
+        Some(Self { scope, enabled })
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Authority {
     prompt: ApprovalPromptPolicy,
+    activation: watch::Receiver<bool>,
     withdrawn: CancellationToken,
 }
 
@@ -31,12 +46,33 @@ fn invalid(error: impl fmt::Display) -> TurnError {
 }
 
 impl Authority {
-    pub(super) fn new(prompt: ApprovalPromptPolicy) -> Self {
+    pub(super) fn new(prompt: ApprovalPromptPolicy, activation: watch::Receiver<bool>) -> Self {
         Self {
             prompt,
+            activation,
             withdrawn: CancellationToken::new(),
         }
     }
+
+    fn current(&self) -> bool {
+        // Only an enabled receiver is admitted. Any transition ends that interval.
+        matches!(self.activation.has_changed(), Ok(false))
+    }
+
+    fn check(&self) -> TurnResult<()> {
+        if self.current() && !self.withdrawn.is_cancelled() {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
+    }
+}
+
+pub(super) fn check_review(review: Option<&Authority>) -> TurnResult<()> {
+    if let Some(review) = review {
+        review.check()?;
+    }
+    Ok(())
 }
 
 pub(super) fn selection(
@@ -68,47 +104,48 @@ pub(super) fn fresh(prepared: &PreparedFreshSession) -> TurnResult<Option<Approv
     )
 }
 
+pub(super) fn review_selection(
+    header: &SessionHeader,
+    page: &StoreDomainStatePage,
+) -> TurnResult<Option<ApprovalPromptPolicy>> {
+    let snapshot = page
+        .states
+        .iter()
+        .find(|s| s.head.identity.id() == SessionPermission::DOMAIN)
+        .map(|s| &s.snapshot);
+    selection(header, snapshot)
+}
+
 impl AgentKernel {
     pub(super) fn safe_calls(&self) -> TurnResult<bool> {
         let snapshot = self
             .inner
             .auto_review
             .as_ref()
-            .and_then(|s| s.get().ok())
+            .and_then(|s| s.scope.get().ok())
             .filter(|s| s.value["enabled"] == true)
             .ok_or_else(unavailable)?;
         Ok(snapshot.value["safe_calls"] != false)
     }
 
-    fn live_review(&self, review: &Authority) -> TurnResult<bool> {
-        if review.withdrawn.is_cancelled() {
+    pub(super) fn bind_review(
+        &self,
+        prompt: Option<ApprovalPromptPolicy>,
+    ) -> TurnResult<Option<Authority>> {
+        let Some(prompt) = prompt else {
+            return Ok(None);
+        };
+        let mut activation = self
+            .inner
+            .auto_review
+            .as_ref()
+            .ok_or_else(unavailable)?
+            .enabled
+            .clone();
+        if !*activation.borrow_and_update() || activation.has_changed().is_err() {
             return Err(unavailable());
         }
-        self.safe_calls()
-    }
-
-    pub(super) fn check_review(&self, review: Option<&Authority>) -> TurnResult<()> {
-        if let Some(review) = review {
-            self.live_review(review)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn review_selection(
-        &self,
-        header: &SessionHeader,
-        page: &StoreDomainStatePage,
-    ) -> TurnResult<Option<ApprovalPromptPolicy>> {
-        let snapshot = page
-            .states
-            .iter()
-            .find(|s| s.head.identity.id() == SessionPermission::DOMAIN)
-            .map(|s| &s.snapshot);
-        let selected = selection(header, snapshot)?;
-        if selected.is_some() {
-            self.safe_calls()?;
-        }
-        Ok(selected)
+        Ok(Some(Authority::new(prompt, activation)))
     }
 
     pub(super) fn install_selection(&self, id: &SessionId, review: Option<Authority>) {
@@ -132,41 +169,42 @@ impl AgentKernel {
     }
 
     pub(super) async fn watch_auto_review(&self) {
-        let Some(scope) = &self.inner.auto_review else {
+        let Some(settings) = &self.inner.auto_review else {
             return;
         };
-        let mut revision = None;
-        let mut enabled = false;
+        let mut enabled = settings.enabled.clone();
+        let mut previous = *enabled.borrow();
         loop {
-            let result = tokio::select! {
+            let retired = tokio::select! {
                 () = self.inner.stop_settlement.cancelled() => return,
-                snapshot = scope.wait_for_change(revision) => snapshot,
+                result = enabled.changed() => result.is_err(),
             };
-            let snapshot = result.ok();
-            let retired = snapshot.is_none();
-            let disabled = retired
-                || snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.value["enabled"] != true);
-            if disabled && (enabled || retired) {
-                let mut ids = self.inner.session_changes.observed_sessions();
-                for (id, session) in &lock_state(&self.inner).sessions {
-                    if let Some(review) = &session.review {
-                        review.withdrawn.cancel();
-                        ids.insert(id.clone());
-                    }
+            let active = !retired && *enabled.borrow_and_update();
+            let mut ids = if previous || !active {
+                self.inner.session_changes.observed_sessions()
+            } else {
+                BTreeSet::new()
+            };
+            previous = active;
+            for (id, session) in &lock_state(&self.inner).sessions {
+                let Some(review) = &session.review else {
+                    continue;
+                };
+                if review.current() {
+                    // A later explicit Auto selection belongs to a different interval.
+                    ids.remove(id);
+                } else {
+                    review.withdrawn.cancel();
+                    ids.insert(id.clone());
                 }
-                for id in ids {
-                    // A racing owner command wins. The withdrawn authority remains
-                    // unexecutable on any conflict or unavailable composition.
-                    let _ = self.narrow_session(&id).await;
-                }
+            }
+            for id in ids {
+                // A racing owner command wins. Withdrawn authority remains unusable.
+                let _ = self.narrow_session(&id).await;
             }
             if retired {
                 return;
             }
-            enabled = !disabled;
-            revision = snapshot.map(|s| s.revision);
         }
     }
 
@@ -224,16 +262,18 @@ impl AgentKernel {
         let Some(review) = &state.validate_claim(claim)?.review else {
             return Ok(None);
         };
+        let safe_calls = self.safe_calls()?;
+        review.check()?;
         Ok(Some(ResponsePolicy {
             prompt: review.prompt,
-            safe_calls: self.live_review(review)?,
+            safe_calls,
             withdrawn: review.withdrawn.clone(),
         }))
     }
 
-    pub(super) fn guard_start(&self, claim: &TurnClaim, turn: &TurnControl) -> TurnResult<()> {
+    pub(super) fn guard_start(claim: &TurnClaim, turn: &TurnControl) -> TurnResult<()> {
         if let Some(review) = &turn.review {
-            self.live_review(review)?;
+            review.check()?;
             if turn.tool_source.as_ref().and_then(|s| s.reviewed_claim) != Some(claim.claim_id()) {
                 return Err(TurnError::Invalid("AUTO_REVIEW_FAILED".into()));
             }
@@ -255,7 +295,7 @@ impl AgentKernel {
             if turn.cancel_requested {
                 return Err(TurnError::Cancelled);
             }
-            self.live_review(turn.review.as_ref().ok_or_else(unavailable)?)?;
+            turn.review.as_ref().ok_or_else(unavailable)?.check()?;
             let batch = turn
                 .tool_source
                 .as_ref()
@@ -368,7 +408,7 @@ impl AgentKernel {
     fn grant_response(&self, claim: &TurnClaim, source: &EffectId) -> TurnResult<()> {
         let mut state = lock_state(&self.inner);
         let turn = state.validate_claim(claim)?;
-        self.live_review(turn.review.as_ref().ok_or_else(unavailable)?)?;
+        turn.review.as_ref().ok_or_else(unavailable)?.check()?;
         if turn.cancel_requested {
             return Err(TurnError::Cancelled);
         }

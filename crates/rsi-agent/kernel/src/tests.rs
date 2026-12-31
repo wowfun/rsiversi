@@ -108,7 +108,10 @@ fn fresh_session(
         .register(header.session_id());
     let prepared = PreparedFreshSession::new(header, pin).unwrap();
     let controls = lifecycle::initial_controls(&prepared).unwrap();
-    SessionRuntime::fresh(prepared, controls, key).unwrap()
+    let review = kernel
+        .bind_review(auto_review::fresh(&prepared).unwrap())
+        .unwrap();
+    SessionRuntime::fresh(prepared, controls, review, key)
 }
 
 fn accepted_fact(seq: u64, turn: &TurnId) -> Arc<SessionFact> {
@@ -913,6 +916,7 @@ async fn a_resident_stop_does_not_reauthorize_withdrawn_auto_execution() {
     let mut resident = fresh_session(&kernel, header, pin);
     resident.review = Some(auto_review::Authority::new(
         rsi_agent_session_protocol::ApprovalPromptPolicy::Never,
+        watch::channel(true).1,
     ));
     lock_state(&kernel.inner)
         .sessions

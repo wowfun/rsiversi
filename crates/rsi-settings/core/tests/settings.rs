@@ -211,6 +211,40 @@ async fn empty_object_edits_reuse_inherited_sections_without_skipping_validation
 }
 
 #[tokio::test]
+async fn a_flag_watch_detects_a_disable_even_when_observers_coalesce_edits() {
+    let (runtime, _, _) = memory_runtime(json!({})).await;
+    let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
+    let registration = settings.register(spec()).unwrap();
+    let scope = &registration.scope;
+    let mut first = scope.watch_flag("enabled").unwrap();
+    assert!(!*first.borrow());
+    scope
+        .replace(0, json!({"enabled":true, "other":true}))
+        .await
+        .unwrap();
+    assert!(*first.borrow_and_update());
+    let second = settings
+        .scope("agent")
+        .unwrap()
+        .watch_flag("enabled")
+        .unwrap();
+    let other = scope.watch_flag("other").unwrap();
+    assert!(scope.replace(1, json!({"model":0})).await.is_err());
+    assert!(scope.clear(0).await.is_err());
+    scope.replace(1, json!({"enabled":true})).await.unwrap();
+    assert!(!first.has_changed().unwrap() && !second.has_changed().unwrap());
+    assert!(other.has_changed().unwrap() && !*other.borrow());
+    scope.clear(2).await.unwrap();
+    scope.replace(3, json!({"enabled":true})).await.unwrap();
+    assert!(first.has_changed().unwrap() && second.has_changed().unwrap());
+    assert!(*first.borrow_and_update());
+    assert!(!first.has_changed().unwrap());
+    drop(registration);
+    assert!(first.has_changed().is_err());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn metadata_is_shared_across_edits_and_bound_to_one_registration() {
     let (runtime, _, _) = memory_runtime(json!({})).await;
     let registry = runtime.root().lookup_local::<SettingsContract>().unwrap();
@@ -471,13 +505,20 @@ fn executor_shutdown_after_provider_commit_requires_reconciliation() {
     let owner = executor();
     let (runtime, provider) = owner.block_on(pausing_runtime(false));
     let settings = runtime.root().lookup_local::<SettingsContract>().unwrap();
-    let registration = settings.register(spec()).unwrap();
+    let registration = settings
+        .register(SettingsSpec {
+            defaults: json!({"model":"default","enabled":true}),
+            ..spec()
+        })
+        .unwrap();
+    let mut active = registration.scope.watch_flag("enabled").unwrap();
     // End only the executor that owns the in-flight write, while the provider awaits release.
     executor().block_on(async {
         let mut write = registration.scope.replace(0, json!({"model":"committed"}));
         assert!(futures_util::poll!(&mut write).is_pending());
         provider.committed.notified().await;
     });
+    assert!(active.has_changed().unwrap() && !*active.borrow_and_update());
     assert!(matches!(
         registration.scope.get(),
         Err(SettingsError::RecoveryRequired(_))
@@ -491,6 +532,14 @@ fn executor_shutdown_after_provider_commit_requires_reconciliation() {
         assert_eq!(recovered.revision, 1);
         assert_eq!(recovered.value["model"], "committed");
         assert_eq!(registration.scope.get().unwrap(), recovered);
+        assert!(active.has_changed().unwrap() && *active.borrow_and_update());
+        provider.release.notify_one();
+        registration
+            .scope
+            .replace(1, json!({"enabled": false}))
+            .await
+            .unwrap();
+        assert!(active.has_changed().unwrap() && !*active.borrow_and_update());
         drop(registration);
         assert!(runtime.shutdown().await.is_clean());
     });

@@ -129,7 +129,10 @@ impl PublicationGuard {
         };
         let mut inner = self.state.lock();
         let replaced = inner.pending.insert(self.namespace.clone(), recovery);
-        if let Some(entry) = inner.namespaces.get(&self.namespace) {
+        if let Some(entry) = inner.namespaces.get_mut(&self.namespace) {
+            for flag in entry.flags.values() {
+                flag.send_if_modified(std::mem::take);
+            }
             entry.wake_readers();
         }
         drop(inner);
@@ -244,6 +247,7 @@ struct NamespaceState {
     scope_id: SettingsScopeId,
     revision: u64,
     changes: Option<tokio::sync::watch::Sender<()>>,
+    flags: BTreeMap<&'static str, tokio::sync::watch::Sender<bool>>,
     resolved: SettingsSection,
     spec: Arc<Declaration>,
     writing: bool,
@@ -267,6 +271,10 @@ impl NamespaceState {
     }
 
     fn publish(&mut self, resolved: SettingsSection, revision: u64) {
+        for (field, flag) in &self.flags {
+            let enabled = resolved[*field] == true;
+            flag.send_if_modified(|old| std::mem::replace(old, enabled) != enabled);
+        }
         self.resolved = resolved;
         self.revision = revision;
         self.wake_readers();
@@ -562,6 +570,7 @@ impl Service {
                 scope_id,
                 revision: 0,
                 changes: None,
+                flags: BTreeMap::new(),
                 resolved,
                 spec,
                 writing: false,
@@ -587,6 +596,7 @@ impl Service {
                     .get_mut(&namespace)
                     .filter(|entry| observe!(Verification, entry.registration == registration))
                 {
+                    entry.flags.clear();
                     if entry.writing {
                         entry.retiring = true;
                         entry.wake_readers();
@@ -639,6 +649,20 @@ impl Scope {
 
 #[async_trait]
 impl SettingsScope for Scope {
+    fn watch_flag(&self, field: &'static str) -> Result<tokio::sync::watch::Receiver<bool>> {
+        let state = self
+            .state
+            .upgrade()
+            .ok_or_else(|| SettingsError::StaleRegistration(self.namespace.clone()))?;
+        let mut inner = state.lock();
+        let entry = active_entry_mut(&mut inner, &self.namespace, self.registration)?;
+        let flag = entry
+            .flags
+            .entry(field)
+            .or_insert_with(|| tokio::sync::watch::channel(entry.resolved[field] == true).0);
+        Ok(flag.subscribe())
+    }
+
     async fn wait_for_change(&self, after: Option<u64>) -> Result<SettingsSnapshot> {
         self.when_changed(after).await
     }

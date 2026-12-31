@@ -31,6 +31,11 @@ Reads, observers and commit
 receipts share the immutable registration identity and resolved section, so producing a snapshot under the lock
 does not copy its contents.
 
+The registry creates one [boolean watch](../protocol/README.md) per observed
+flag. It publishes a transition alongside the resolved section in the same
+critical section. Reconciliation can reactivate the flag after an uncertain
+write. No activation or change history enters the provider document.
+
 Validation and definite prepublication failures leave the value and revision
 unchanged. An uncertain publication returns `OutcomeUnknown` and marks only its
 namespace for reconciliation. While holding write ownership, the service makes

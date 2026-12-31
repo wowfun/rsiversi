@@ -12,6 +12,14 @@ and last committed value. Snapshots retain the immutable resolved section at
 the returned revision. A consumer that needs mutable JSON takes an owned copy
 without changing other snapshots or the registry.
 
+Revision observations can coalesce multiple edits. Work requiring continuous
+permission from a named boolean flag can use `SettingsScope::watch_flag`.
+Each receiver observes only transitions of the flag. A receiver that witnessed
+true loses its authority on a change or closure, even when the next read sees
+true again. Missing flags and uncertain publications count as disabled until
+a committed, resolved value enables them. Retirement closes the watch. Consumers
+release borrowed values before calling other services or waiting.
+
 A `SettingsSection` owns one immutable JSON value. Construction and decoding
 admit its encoded size once. A recursive object overlay can reuse the sum of
 its inputs’ encoded sizes as an upper bound. Replacements and duplicate

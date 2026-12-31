@@ -266,7 +266,7 @@ mod model_live;
 struct KernelInner {
     event_context: Option<rsi_meta::Context>,
     subagents: Option<Arc<dyn rsi_settings_protocol::SettingsScope>>,
-    auto_review: Option<Arc<dyn rsi_settings_protocol::SettingsScope>>,
+    auto_review: Option<auto_review::ReviewSettings>,
     model_live: model_live::Models,
     execution_messages: execution_admission::Messages,
     tasks: TaskTracker,
@@ -910,10 +910,10 @@ impl SessionRuntime {
     fn fresh(
         prepared: PreparedFreshSession,
         controls: Vec<AgentControlRecord>,
+        review: Option<auto_review::Authority>,
         key: Arc<SubmissionKey>,
-    ) -> TurnResult<Self> {
+    ) -> Self {
         let workspace = prepared.workspace_environment().cloned();
-        let review = auto_review::fresh(&prepared)?.map(auto_review::Authority::new);
         let (header, composition, resources) = prepared.into_parts();
         let mut session = Self::new(header, composition, 0, key);
         session.review = review;
@@ -922,7 +922,7 @@ impl SessionRuntime {
             controls,
             _resources: resources,
         });
-        Ok(session)
+        session
     }
 
     fn new(
