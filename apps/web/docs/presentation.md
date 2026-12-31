@@ -988,7 +988,8 @@ A fork inherits its source preset.
 
 For a selected empty Session, the Host owner with configuration access sees
 the effective mode when the Host returns an editable revision. The empty
-view loads the roster once and reuses it for other drafts. Reopen Settings
+view loads the roster once per connection and reuses it for other drafts.
+Disconnecting or losing configuration access releases that roster. Reopen Settings
 to read the current Host catalog. The menu offers explicit
 presets only. Choosing another one compares the observed draft revision or
 published control sequence and shows the accepted choice. The draft retry
@@ -2657,8 +2658,10 @@ the viewport. Reconnect follows the existing terminal after output is
 interrupted. When the Host declines an
 operation, the pane reports its typed reason. Show read-only and exit status
 in the pane. A running writer keeps connection details behind the shield.
-The named Terminal region participates in ordinary Tab traversal. Clicking
-the screen or sending input there gives a writable shell plain Tab for
+The named Terminal region has one Tab stop. Read-only terminals focus
+the screen. Writable terminals focus the text input that handles typing
+and composition, including on return from Find. Clicking the screen
+or sending input there gives a writable shell plain Tab for
 completion until focus leaves, the screen changes or control changes.
 Ctrl+I can send a tab immediately. Shift+Tab always leaves the screen
 without sending input. System copy and paste shortcuts stay with the browser.

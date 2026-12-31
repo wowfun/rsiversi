@@ -9,7 +9,13 @@ Use numbered facts for settled rows whose controls must survive switching
 views. Test the [viewer kind](../../../apps/web/docs/renderers.md) shared
 by text and source files with a plain-text path. At responsive breakpoints
 wait for the owning drawer, rail or panel to change before measuring its
-controls.
+controls. Verify search interaction against the visible results, field and
+sticky selector inside the scrollable directory. Check the active terminal
+input across keyboard navigation, screen updates and resizes. After typing
+into a short viewport, let the focused composer complete its resize before
+scrolling the queue into view. Install a simulated clock only in the owning
+scenario's browser context. Fresh navigations need the browser's navigation
+timing entry to distinguish a new fixture from a layout reload.
 Create agent terminal tabs through the Session surface stream. Repeated
 notices attach the same shell once. Switching between a custom pane and
 the native terminal must reuse that attachment without a catalog read.
@@ -470,8 +476,9 @@ session paths in the [paired visual and operation checks](../parity-bench/README
     toolbar, two independent readers, HTML Source in the isolated frame,
     and touch access to plain text search and wrapping at handset widths.
     The paged comparison checks line numbers on both sides, long
-    replacements, short fragments, the mounted element count, and direct
-    access to the last page without revisiting earlier source lines. The
+    replacements and direct access to the last page without revisiting
+    earlier source lines. Count the mounted headers and lines in the
+    Unified pane for a full page of one-line fragments. The
     pager is exercised after scrolling to the bottom of a long page.
     The two split columns follow scrolling in either direction. A long
     line can move past the shorter side's limit without displacing

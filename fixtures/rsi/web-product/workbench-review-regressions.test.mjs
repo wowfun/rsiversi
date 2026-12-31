@@ -59,6 +59,15 @@ async function openWorkbench(page, origin, options) {
   await page.evaluate(async () => { await import("/e2e-workbench.js"); });
 }
 
+function afterLayout(page) {
+  return page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+}
+
+async function resizeWorkbench(page, width, height) {
+  await page.setViewportSize({width, height});
+  await page.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
+}
+
 async function checkFilePrompts(browser, origin, locale) {
   const page = await browser.newPage({locale, hasTouch:true, viewport:{width:320,height:844}});
   try {
@@ -4099,8 +4108,8 @@ Object.assign(window.__E2E__, {
     await checkReopenChildSplit(context, serverOrigin, locale);
     await checkSideMeterVisibility(context, serverOrigin);
     await checkSideFeedback(context, serverOrigin);
-    await checkSideProcess(context, serverOrigin, locale);
-    await checkPausedSideChat(context, serverOrigin);
+    await checkSideProcess(browser, serverOrigin, locale, {userAgent:webWinUa});
+    await checkPausedSideChat(browser, serverOrigin, locale, webWinUa);
     await checkActivityDetails(context, serverOrigin, locale);
     await checkAccountSection(context, serverOrigin, locale);
     await checkSelectionGuide(context, serverOrigin, locale);
@@ -4195,13 +4204,14 @@ Object.assign(window.__E2E__, {
       await checkPickerSeats(touch, serverOrigin, locale);
       await checkModelExtensions(touch, serverOrigin, locale);
       await checkChildFollowUp(touch,serverOrigin,locale,true);
-      await checkSideProcess(touch,serverOrigin,locale);
+      await checkSideProcess(browser, serverOrigin, locale, {hasTouch:true});
       await checkSideRootQuestion(touch,serverOrigin,locale,true);
       await checkChatAside(touch,serverOrigin,locale);
       await checkTeamBoard(touch,serverOrigin,locale);
       await checkWorkspaceActions(touch, serverOrigin, locale);
       await checkHeroOptions(touch, serverOrigin, locale);
       await checkActionCards(touch,serverOrigin,locale,true);
+      await checkTouchTranscript(touch, serverOrigin, locale);
       const touchPage = await touch.newPage();
       await touchPage.clock.install({time: await touchPage.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
       await openWorkbench(touchPage, serverOrigin);
@@ -4546,7 +4556,6 @@ Object.assign(window.__E2E__, {
       assert(await touchPage.locator('.rsi-schedule-list-pane').evaluate(pane => pane.scrollTop > 0));
       await touchTargets(schedules.locator('[data-slot="shell.leading"] button, [data-action=close-schedules]'), 2);
       await schedules.locator('[data-action=close-schedules]').tap();
-      await checkTouchTranscript(touch, serverOrigin, locale);
       await checkDraftLabels(touchPage, locale);
       await checkLiveReasoning(touchPage, locale, true);
       await checkCompactGoal(touchPage, locale);
@@ -4645,11 +4654,9 @@ Object.assign(window.__E2E__, {
       await environment.tap();
       await folder.tap();
       const controls = disclosure.locator('button:is([data-action], [data-fold-mode])');
-      const targets = await controls.evaluateAll(buttons => buttons.map(el => {
-        const {width, height} = el.getBoundingClientRect();
-        return width >= 44 && height >= 44;
-      }));
-      assert.deepEqual(targets, Array(6).fill(true));
+      assert.deepEqual(await controls.evaluateAll(buttons => buttons.map(el => el.dataset.action ?? el.dataset.foldMode)),
+        ["session-details", "edit-workspace", "copy-path", "reveal-path", "compact", "standard", "detailed", "verbose"]);
+      await touchTargets(controls, 8);
       if (process.env.RSI_WEB_REPORT) await touchPage.screenshot({path:join(process.env.RSI_WEB_REPORT,'session-details-touch-'+locale+'.png')});
       await folder.press('Escape');
       await disclosure.waitFor({state:'hidden'});
@@ -4896,8 +4903,7 @@ Object.assign(window.__E2E__, {
           await openWorkbench(shot, serverOrigin);
           await checkUserMessage(shot, locale, scale);
           for (const [width, height] of [[1440, 900], [390, 844]]) {
-            await shot.setViewportSize({ width, height });
-            await shot.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
+            await resizeWorkbench(shot, width, height);
             for (const colorScheme of ['light', 'dark']) {
               await emulateTheme(shot, colorScheme);
               await shot.evaluate(() => document.fonts.ready);
@@ -4908,8 +4914,11 @@ Object.assign(window.__E2E__, {
               await input.fill('example');
               await input.press('Enter');
               await search.getByText('indexed excerpt', {exact: true}).waitFor();
-              const rect = await search.boundingBox();
-              assert(rect && rect.x >= 0 && rect.x + rect.width <= width && rect.y >= 0 && rect.y + rect.height <= height);
+              await checkSearchControls(search);
+              for (const control of [input,search.getByText("indexed excerpt", {exact:true}),search.getByRole("combobox")]) {
+                const rect = await control.boundingBox();
+                assert(rect && rect.x >= 0 && rect.x + rect.width <= width && rect.y >= 0 && rect.y + rect.height <= height);
+              }
               await shot.screenshot({ path: join(process.env.RSI_WEB_REPORT, `search-${locale}-${width}-${scale}x-${colorScheme}.png`) });
               await input.press('Escape');
               await search.waitFor({state: 'detached'});
@@ -5086,7 +5095,8 @@ Object.assign(window.__E2E__, {
       await row.focus();
       assert(await action('reminder-options').isHidden());
       const endRadius = () => action('new-reminder').evaluate(el => getComputedStyle(el).borderStartEndRadius);
-      assert.equal(await endRadius(), '12px');
+      const radius = await page.evaluate(() => CSS.supports("corner-shape: superellipse(1.5)") ? 9 / 0.72 : 9);
+      assert(Math.abs(parseFloat(await endRadius()) - radius) < 0.001);
       await page.evaluate(() => window.__E2E__.controller.store.setState(s => ({...s,canArchive:true})));
       await action('reminder-options').waitFor();
       assert.equal(await endRadius(), '0px');
@@ -5906,6 +5916,8 @@ Object.assign(window.__E2E__, {
     assert(await planOutlet.isHidden());
     assert(await prompt.evaluate(el => el === document.activeElement));
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.endsWith('/session/is-host-owner/1/read')).length), 0);
+    const presetReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/agent-presets/list/')).length);
+    assert.equal(await presetReads(), 1);
     const setConnected = connected => page.evaluate(value => {
       const {mux} = window.__E2E__.controller;
       mux.connected = value;
@@ -6416,8 +6428,12 @@ Object.assign(window.__E2E__, {
     await page.locator(".rsi-diff-pager button").first().click();
     await diffRow.filter({hasText:/^\+fragment 97$/}).waitFor();
     assert(await page.locator(".rsi-diff-pager button").first().evaluate(button => button === document.activeElement));
-    const mountedNodes = await page.evaluate(() => document.body.querySelectorAll("*").length);
-    assert(mountedNodes < 500, `mounted ${mountedNodes} elements for a page of short fragments`);
+    const mountedNodes = await unifiedDiff.evaluate(pane => ({
+      headers:pane.querySelectorAll(".rsi-diff-header").length,
+      lines:pane.querySelectorAll(".rsi-diff-line").length,
+      total:pane.querySelectorAll("*").length,
+    }));
+    assert.deepEqual(mountedNodes, {headers:48, lines:48, total:96}, "one page of one-line fragments");
     if (process.env.RSI_WEB_REPORT) await writeFile(join(process.env.RSI_WEB_REPORT, `review-fragments-${locale}.json`),
       JSON.stringify({mountedNodes,offPageReads}));
 
@@ -6595,7 +6611,8 @@ Object.assign(window.__E2E__, {
       .filter(s => s.path.endsWith('/session/surface-observe/11/stream') && s.req.input.records)
       .map(s => [s.req.target, s.req.input.records.sources])), [['sess_a', 104]]);
     const screen = page.locator('.rsi-terminal-view:visible');
-    await screen.focus();
+    const writer = screen.locator('.rsi-term-ime');
+    await writer.focus();
     await screen.evaluate(() => {
       const {streams,controller:{store}} = window.__E2E__;
       const stream = [...streams.values()].find(s => s.path.includes("session/terminal-output/"));
@@ -6610,17 +6627,18 @@ Object.assign(window.__E2E__, {
     });
     const painted = page.locator(".rsi-terminal-view:visible .rsi-term-bold");
     await painted.waitFor();
-    assert.deepEqual(await screen.evaluate(node => [document.activeElement === node, node.textContent.trim()]),
+    assert.deepEqual(await screen.evaluate(node => [document.activeElement === node.querySelector(".rsi-term-ime"), node.textContent.trim()]),
       [true, "actual terminal output0123456789abcdef"]);
-    await screen.blur();
+    await writer.blur();
     const terminalColors = await painted.evaluate(first => {
       const view = first.closest(".rsi-terminal-view");
       const cursor = view.querySelector(".rsi-term-cursor");
       const colors = el => [getComputedStyle(el).color, getComputedStyle(el).backgroundColor];
       const before = colors(cursor);
-      view.focus();
+      const input = view.querySelector(".rsi-term-ime");
+      input.focus();
       const focused = colors(cursor);
-      view.blur();
+      input.blur();
       return [colors(first), before, focused, colors(cursor)];
     });
     const inverse = ['rgb(5, 8, 113)', 'rgb(255, 0, 0)'];
@@ -6644,7 +6662,7 @@ Object.assign(window.__E2E__, {
     }
     const terminalPane = page.locator(".rsi-terminal-pane:visible");
     const beforeTerminalResize = page.viewportSize();
-    await screen.focus();
+    await writer.focus();
     for (const width of [390,320]) {
       await page.setViewportSize({width,height:360});
       await page.locator("[data-terminal-tab][aria-selected=true]").waitFor();
@@ -6664,20 +6682,20 @@ Object.assign(window.__E2E__, {
       assert(layout.rows >= 18 && layout.bottom <= 360, JSON.stringify(layout));
       assert(layout.firstRow <= 92 && layout.firstRow - layout.header < 18, JSON.stringify(layout));
     }
-    assert(await screen.evaluate(input => document.activeElement === input));
-    assert.equal(await screen.getAttribute("aria-label"), locale === "en" ? "Terminal" : "终端");
+    assert(await writer.evaluate(input => document.activeElement === input));
+    assert.equal(await writer.getAttribute("aria-label"), locale === "en" ? "Terminal" : "终端");
     const details = page.locator('#rsi-inspector [data-action=close-inspector]');
     await page.keyboard.press("Shift+Tab");
     assert(await details.evaluate(el => el === document.activeElement));
     await page.keyboard.press("Tab");
-    assert(await screen.evaluate(el => el === document.activeElement));
+    assert(await writer.evaluate(el => el === document.activeElement));
     const terminalTabs = page.locator("[data-terminal-tab]");
     await terminalTabs.first().press("ArrowLeft");
     assert.equal(await page.locator('.rsi-dock-tab:focus').getAttribute("data-dock-strip-tab"),"review");
-    await screen.focus();
+    await writer.focus();
     await page.setViewportSize(beforeTerminalResize);
     await painted.waitFor();
-    assert(await screen.evaluate(input => document.activeElement === input));
+    assert(await writer.evaluate(input => document.activeElement === input));
     await page.locator('[data-dock-action="add-tab"]').click();
     const chooseShell = page.getByRole("button", {name:locale === "en" ? "Shell for new tabs" : "新标签页的 Shell"});
     await chooseShell.click();
@@ -6699,16 +6717,16 @@ Object.assign(window.__E2E__, {
       buttons => buttons.map(button => button.getAttribute("aria-label")))).size, 2);
     await page.getByText("actual terminal output",{exact:true}).waitFor();
     assert.equal(await painted.count(),1, "switching terminal tabs must preserve SGR attributes");
-    await screen.press("Control+f");
+    await writer.press("Control+f");
     const terminalSearch = terminalPane.locator(".rsi-terminal-search input");
     await terminalSearch.fill("actual");
     assert.equal(await terminalSearch.evaluate(() =>
       CSS.highlights.get("rsi-terminal-match")?.values().next().value?.toString()), "actual");
     await terminalSearch.press("Escape");
-    assert(await screen.evaluate(el => el === document.activeElement));
-    await screen.press("Tab");
-    assert(await screen.evaluate(el => el !== document.activeElement));
-    await screen.press('Control+Alt+p');
+    assert(await writer.evaluate(el => el === document.activeElement));
+    await writer.press("Tab");
+    assert(await screen.evaluate(el => !el.contains(document.activeElement)));
+    await writer.press('Control+Alt+p');
     const findFile = page.getByRole('searchbox', {name:locale === 'en' ? 'Find files by name' : '按名称查找文件'});
     await findFile.waitFor();
     assert(await findFile.evaluate(el => document.activeElement === el));
@@ -7753,8 +7771,8 @@ Object.assign(window.__E2E__, {
       controller.store.setState(s => ({...s,workspaces}));
     },originals);
     const preset = page.locator('[data-action="choose-agent-preset"]');
-    const presetReads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/agent-presets/list/')).length);
-    assert.equal(await presetReads(), 1);
+    const rosterReads = await presetReads();
+    assert.equal(rosterReads, 3, "each of the two reconnects loads a fresh roster once");
     await preset.focus();
     await preset.press('Enter');
     const notesPreset = page.getByRole('button', {name:'Notebook',exact:true});
@@ -7786,7 +7804,7 @@ Object.assign(window.__E2E__, {
     assert.equal(await notesPreset.getAttribute('aria-pressed'), 'true');
     await page.keyboard.press('Escape');
     assert(await preset.evaluate(el => el === document.activeElement));
-    assert.equal(await presetReads(), 1, "the picker shares its visible roster");
+    assert.equal(await presetReads(), rosterReads, "the picker shares its visible roster");
     assert.equal(await prompt.evaluate(field => field.value), 'Draft in workspace A');
     await selectBlankWorkspace(page, wsB);
     assert.equal(await prompt.evaluate(field => field.value), 'Draft in workspace B');
@@ -7842,8 +7860,7 @@ Object.assign(window.__E2E__, {
     const rightAction = await send.boundingBox();
     assert(Math.abs(leftAction.y - rightAction.y) < 3, 'idle composer actions share a row at 390px');
     for (const width of [767, 768, 1023, 1024, 1440]) {
-      await page.setViewportSize({ width, height: 900 });
-      await page.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
+      await resizeWorkbench(page, width, 900);
       const gap = await tools.evaluate(button => {
         const header = button.closest('.rsi-topbar');
         return header.getBoundingClientRect().right - button.getBoundingClientRect().right
@@ -8043,7 +8060,7 @@ async function checkContributedViews(context, origin, locale) {
     await page.locator(".rsi-trajectory-toolbar").waitFor();
     await more.click();
     await page.setViewportSize({width:320,height:700});
-    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await afterLayout(page);
     assert(await panel.isVisible(), "the narrow transcript must keep its accessible name");
     assert(await trajectory.isVisible());
     const choices = page.locator(".rsi-view-choices:popover-open");
@@ -8428,7 +8445,7 @@ async function checkWorkspacePreview(page) {
   const last = await lines.last().elementHandle();
   await last.focus();
   await page.setViewportSize({width:1180, height:480});
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await afterLayout(page);
   assert(await last.evaluate(el => {
     const path = el.getBoundingClientRect();
     const card = el.closest(".rsi-row-preview")?.getBoundingClientRect();
@@ -16299,8 +16316,7 @@ async function checkFenceLayers(context, origin, locale) {
       window.__E2E__.grow("```ts\n"+"value++;\n".repeat(80)+"```",false);
       document.querySelector("[data-layer=ts]").focus();
     });
-    const paint = () => page.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done))));
-    await paint();
+    await afterLayout(page);
     assert(await size.evaluate(el=>el===document.activeElement && el.checkVisibility() &&
       el.getBoundingClientRect().top >= 0 && el.getBoundingClientRect().bottom <= innerHeight),
       "pending growth must not scroll a newly focused code control offscreen");
@@ -16310,7 +16326,7 @@ async function checkFenceLayers(context, origin, locale) {
       port.scrollTop+=el.getBoundingClientRect().top-port.getBoundingClientRect().top-1;
     });
     await page.keyboard.press("Tab");
-    await paint();
+    await afterLayout(page);
     assert(await size.evaluate(el=>{
       const box=el.getBoundingClientRect();
       const bar=el.closest(".rsi-md-codeblock").querySelector(".rsi-md-codebar");
@@ -20645,7 +20661,7 @@ function draftCaretVisible(input) {
 
 async function resizeDraft(page, width, height) {
   await page.setViewportSize({width, height});
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await afterLayout(page);
 }
 
 async function checkInlineDraftEditor(context, origin, locale) {
@@ -21525,6 +21541,7 @@ async function checkCompactQueue(page, locale) {
   });
   const prompt = page.locator('[data-composer-input]');
   await prompt.fill('Review the draft. '.repeat(40));
+  await afterLayout(page);
   const check = async button => {
     await button.evaluate(el => el.scrollIntoView({block:'center', behavior:'instant'}));
     await touchTargets(button, 1);
@@ -22259,7 +22276,7 @@ async function checkUsageControls(context, origin, locale) {
     await page.waitForFunction(() => window.__E2E__.activityReads.length === 2);
     assert.equal(await panel.getAttribute('aria-expanded'), 'true');
     assert.deepEqual(await activityReads(), [true, false], 'reopening reads the current roster');
-    await page.setViewportSize({width:390, height:844});
+    await resizeWorkbench(page, 390, 844);
     await turn.locator('span').waitFor({state:'hidden'});
     assert.match(await activity.innerText(), /40 tok\/s/);
     assert.equal(await activity.textContent(), locale === "en" ? "2 turns 2 attempts · 40 tok/s" : "2 轮 2 次调用 · 40 tok/s");
@@ -22943,8 +22960,7 @@ https://operator:${password}@example.invalid  `;
   if (scale === 1) {
     const viewport = page.viewportSize();
     for (const [width, height] of [[1440, 900], [390, 844]]) {
-      await page.setViewportSize({ width, height });
-      await page.waitForFunction(compact => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport === compact, width < 768);
+      await resizeWorkbench(page, width, height);
       assert(await article.evaluate(el => el.scrollWidth <= el.clientWidth));
       await article.screenshot({ path: join(process.env.RSI_WEB_REPORT, 'masked-' + locale + '-' + width + '.png') });
     }
@@ -23197,7 +23213,7 @@ async function checkTrajectoryWindow(page) {
 
 async function checkLiveReasoning(page, locale, touch) {
   const viewport = page.viewportSize();
-  if (!touch) await page.setViewportSize({width:1440,height:900});
+  if (!touch) await resizeWorkbench(page, 1440, 900);
   const original = await page.evaluateHandle(() => {
     const {store, preferences} = window.__E2E__.controller;
     const {entries,liveEntries,activeSessionRunning,viewMode} = store.getSnapshot();
@@ -23337,7 +23353,7 @@ async function checkLiveReasoning(page, locale, touch) {
       preferences.setDisplay("collapse_timing",collapse_timing);
     });
     await original.dispose();
-    if (!touch) await page.setViewportSize(viewport);
+    if (!touch) await resizeWorkbench(page, viewport.width, viewport.height);
   }
 }
 
@@ -27031,7 +27047,7 @@ async function checkTrajectoryLoading(context, origin, locale) {
       try {
         await openWorkbench(page, origin);
         await tab.focus();
-        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        await afterLayout(page);
         assert.equal(requested, false, "focus alone does not import the inspector");
         const [request] = await Promise.all([page.waitForRequest(path), tab.press("Enter")]);
         const panel = page.locator('[role="tabpanel"][aria-busy="true"]');
@@ -27319,7 +27335,7 @@ async function checkTrajectoryRequests(context, origin, locale) {
     })));
     const sourceName = locale === "en" ? "Imported from DeepSeek" : "从 DeepSeek 导入";
     for (const width of [320, 1100]) {
-      await page.setViewportSize({width,height:720});
+      await resizeWorkbench(page, width, 720);
       for (const id of ["archive-user", "archive-answer"]) {
         const row = toggle(page.locator('[data-entry-id="'+id+'"]'));
         assert(await row.evaluate((el, sourceName) => {
@@ -27994,18 +28010,17 @@ async function checkSidebarWidth(browser,origin,locale,userAgent) {
   } finally { await page.close(); }
 }
 
-async function checkSideProcess(context, origin, locale) {
-  const page = await context.newPage();
+async function checkSideProcess(browser, origin, locale, options) {
+  const page = await browser.newPage({locale,...options,viewport:{width:1440,height:900}});
   try {
     await page.clock.install({time: await page.evaluate(() => new Date(2026, 11, 31, 23, 59).getTime())});
-    await page.setViewportSize({width:1440,height:900});
     await openWorkbench(page, origin);
     if (await page.evaluate(() => matchMedia("(pointer:coarse)").matches)) {
       await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"agent-process",title:"Agent"}));
       const child = page.locator('[data-sidebar-chat="agent-process"]');
       await child.getByText("Checklist ready.", {exact:true}).waitFor();
       await child.locator('textarea').focus();
-      await page.setViewportSize({width:390,height:400});
+      await resizeWorkbench(page, 390, 400);
       assert(await child.locator(".rsi-turn-trigger-head").evaluate(async button => {
         await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
         const {x,y,width,height} = button.getBoundingClientRect();
@@ -28013,7 +28028,7 @@ async function checkSideProcess(context, origin, locale) {
           button.contains(document.elementFromPoint(x + width/2, y + dy)));
       }), "a short reply leaves the message source fully tappable above the focused editor");
       await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs("agent-process"));
-      await page.setViewportSize({width:1440,height:900});
+      await resizeWorkbench(page, 1440, 900);
     }
     await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"side-process",title:"Work"}));
     const pane = page.locator('[data-sidebar-chat="side-process"]');
@@ -28081,7 +28096,7 @@ async function checkSideProcess(context, origin, locale) {
     assert.equal(await source.textContent(),"Release review completed.");
     assert.deepEqual((await reads()).slice(2),[["side-process",6,1]]);
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-process-"+locale+".png")});
-    await page.setViewportSize({width:320,height:800});
+    await resizeWorkbench(page, 320, 800);
     const {overlap,bounded}=await separated();
     assert(!overlap && bounded);
     assert(await header.evaluate(card=>card.scrollWidth<=card.clientWidth+1));
@@ -28102,7 +28117,7 @@ async function checkSideProcess(context, origin, locale) {
 }
 
 async function checkNarrowSideSplit(page, primary, locale) {
-  await page.setViewportSize({width:1440,height:900});
+  await resizeWorkbench(page, 1440, 900);
   await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"usage-fixture",title:"Usage"},{split:true}));
   const secondary = page.locator('[data-sidebar-chat="usage-fixture"]');
   const speed = secondary.locator('[data-composer-stat="activity"] button > span > span');
@@ -28403,10 +28418,9 @@ async function checkSideFeedback(context, origin) {
   } finally { await page.close(); }
 }
 
-async function checkPausedSideChat(context, origin) {
-  const page = await context.newPage();
+async function checkPausedSideChat(browser, origin, locale, userAgent) {
+  const page = await browser.newPage({locale,userAgent,viewport:{width:1440,height:900}});
   try {
-    await page.setViewportSize({width:1440,height:900});
     await page.clock.install();
     await openWorkbench(page,origin);
     const target = 'usage-fixture';
@@ -30552,7 +30566,7 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await field("frequency").selectOption("interval");
     assert.equal(await editor.locator('[name=day],.rsi-schedule-picker').count(),0);
     await field("minutes").fill(String(61/60));
-    await page.setViewportSize({width:320,height:560});
+    await resizeWorkbench(page, 320, 560);
     assert(await field("minutes").evaluate(input=>input.scrollWidth<=input.clientWidth),
       "the full value for a 61-second interval fits on a phone");
     await page.setViewportSize({width:1280,height:900});
