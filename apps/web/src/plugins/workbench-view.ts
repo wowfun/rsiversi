@@ -1065,6 +1065,7 @@ export function mountWorkbenchApp(
   let composerHeight = 0, viewportHeight = 0;
   const seatSize = new doc.defaultView!.ResizeObserver(entries => {
     let seatChanged = false;
+    let pane: ResizeObserverEntry | undefined;
     for (const entry of entries) {
       if (entry.target === transcript) continue;
       if (entry.target === promptInput) {
@@ -1073,11 +1074,11 @@ export function mountWorkbenchApp(
         continue;
       }
       seatChanged = true;
-      const { blockSize, inlineSize } = entry.borderBoxSize[0]!;
+      const { blockSize } = entry.borderBoxSize[0]!;
       if (entry.target === composerSeat) composerHeight = blockSize;
       else {
         viewportHeight = blockSize;
-        readingWidth.resize(Math.round(inlineSize), Math.round(entry.contentBoxSize[0]!.inlineSize));
+        pane = entry;
       }
     }
     const previousEnd = displayedChat ? followedTo : liveDetailEnd;
@@ -1089,6 +1090,9 @@ export function mountWorkbenchApp(
     const focused = (seatChanged && !pinned) || (following && composerHeight > viewportHeight) ? doc.activeElement : null;
     const reveal = focused && composerSeat.contains(focused) ? focused : null;
     if (following && !reveal && (previousEnd < 0 || followedListEnd(scrollBody, previousEnd) >= 0)) followLatest();
+    if (pane) {
+      readingWidth.resize(Math.round(pane.borderBoxSize[0]!.inlineSize), Math.round(pane.contentBoxSize[0]!.inlineSize));
+    }
     if (seatChanged) {
       composerSeat.classList.toggle("is-inline", !pinned);
       const inset = pinned ? composerHeight + "px" : "0px";

@@ -1174,7 +1174,8 @@ The conversation host owns the scroll element marked `data-conversation-scroll`.
 Chat, its virtual rows, quote selection and Trajectory use this element for
 position and viewport geometry. The tabpanel holds content only. A shared
 resize observer compares the transcript, composer and scrollport block sizes.
-For both fully mounted and virtualized Chat, follow growth of a mounted
+Read the current landing before applying new reading width and Session
+panel styles. For both fully mounted and virtualized Chat, follow growth of a mounted
 reply after layout while the reader stays at the end. A pending scroll
 event from the last landing must not cancel following when more text
 arrives. If the reader moves away before that event, respect their

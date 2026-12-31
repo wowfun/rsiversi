@@ -883,8 +883,11 @@ centered reading column. In Chat the text width follows 64% of the conversation
 pane, between 680 and 880 pixels when space permits. The composer keeps at
 least 16 pixels of side clearance. Chat text sits 16 pixels inside each edge
 of the composer, allowing space for the scrollbar. With a docked Session
-panel the column shifts only as far as needed to clear the panel. The reply,
-composer, statistics and width handles follow the same horizontal position.
+panel the column shifts only as far as needed to clear the panel. The
+panel may use only spare width, including the first layout after the
+Inspector changes the pane size. The reply and composer keep their shared
+width even before the panel switches between docked and closed. Statistics
+and width handles follow the same horizontal position.
 User bubbles occupy at most 70.2% of the chosen reading width, capped at
 82% of the available column. Within a responsive layout, resizing the
 window or growing the composer reflows settled messages without resolving
@@ -1275,7 +1278,9 @@ The workbench shows the submitted message while acceptance is in flight.
 A message has one place in the [inbox display](runtime.md).
 Next-turn inputs appear immediately above the composer and follow its reading
 column. Show steering inputs in Chat below the running status. Show claimed
-inputs above it while awaiting the transcript. Keep a submitted question
+inputs above it while awaiting the transcript. Consecutive pending inputs
+share the leading space of their group. This spacing stays local to the
+inbox when settled messages enter or leave the viewport. Keep a submitted question
 locked while its answer is in any of these locations. Show one row directly. Multiple items start
 collapsed under a count. Expanding mounts the scrollable list. A pending
 local submission shows its text with actions unavailable until accepted.

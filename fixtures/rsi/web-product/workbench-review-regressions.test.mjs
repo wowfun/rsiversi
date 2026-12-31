@@ -23788,6 +23788,17 @@ async function checkReadingColumn(page) {
         await handle.press("Delete");
         assert.equal(await value(), original);
         assert(await handle.evaluate(el => el === document.activeElement));
+
+        const narrow = await page.evaluate(() => {
+          // Sample the first layout, before ResizeObserver can close the Session panel.
+          document.querySelector('[data-action="open-inspector"]').click();
+          const pane = document.querySelector(".rsi-pane-main");
+          const reply = pane.querySelector('[data-entry-id="wide-code"]').getBoundingClientRect();
+          const composer = pane.querySelector(".rsi-composer").getBoundingClientRect();
+          document.querySelector('[data-action="close-inspector"]').click();
+          return {reply:reply.width, composer:composer.width};
+        });
+        assert(Math.abs(narrow.composer - 32 - narrow.reply) <= 1, JSON.stringify(narrow));
       }
       if (width >= 1920) assert(Math.abs(sizes.start * 2 + composer - available) <= 1, JSON.stringify(sizes));
     }
@@ -26410,9 +26421,12 @@ async function checkRoutedInput(context,origin,locale) {
       const control = record => send({kind:"control",durable_control_seq:record.seq,record,fact_cursor:95});
       controller.store.setState(s=>({...s,entries:[],activeSessionRunning:true}));
       const message = {message_id:"review",source:{type:"human"},content:[{type:"text",text:en?"Include the project files":"包括项目文件"}]};
+      control({type:"message_accepted",seq:79,target:"next_step",bound_turn_id:"first",
+        message:{...message,message_id:"earlier",content:[{type:"text",text:en?"Start with the summary":"先写摘要"}]}});
       control({type:"message_accepted",seq:80,target:"next_step",bound_turn_id:"first",message});
-      env.promote = () => control({type:"message_promoted",seq:81,message_id:"review",target:"next_turn",bound_turn_id:null});
-      env.admit = () => control({type:"message_claimed",seq:82,message_id:"review",claimed_fact_seq:96});
+      env.discardEarlier = () => control({type:"message_discarded",seq:81,message_id:"earlier"});
+      env.promote = () => control({type:"message_promoted",seq:82,message_id:"review",target:"next_turn",bound_turn_id:null});
+      env.admit = () => control({type:"message_claimed",seq:83,message_id:"review",claimed_fact_seq:96});
       env.claim = () => send({kind:"fact",durable_fact_seq:96,fact:{seq:96,type:"input_message_claimed",
         turn_id:"second",source:{type:"human",message_id:"review"},content:message.content}});
     },locale === "en");
@@ -26423,6 +26437,10 @@ async function checkRoutedInput(context,origin,locale) {
     assert.equal(await message.count(),1);
     assert(await pending.evaluate(el=>el.parentElement.previousElementSibling.classList.contains("rsi-chat-running")));
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"steering-"+locale+".png")});
+    const leading = () => pending.evaluate(el => parseFloat(getComputedStyle(el).paddingBlockStart));
+    assert.equal(await leading(),0);
+    await page.evaluate(()=>window.__E2E__.discardEarlier());
+    assert(await leading() > 0);
     await page.evaluate(()=>window.__E2E__.promote());
     await queue.waitFor();
     assert.equal(await pending.count(),0);

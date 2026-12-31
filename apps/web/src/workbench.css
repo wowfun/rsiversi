@@ -4821,7 +4821,9 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   --rsi-chat-space: calc(100% - var(--rsi-reading-width) - var(--rsi-scroll-end));
 }
 .rsi-conversation-body, .rsi-scroll-body, .rsi-transcript-area {
-  --rsi-chat-end: max(32px, var(--rsi-chat-space) / 2, var(--rsi-chat-end-inset, 0px));
+  /* A docked panel can outlive its available space until the next resize delivery. */
+  --rsi-chat-end: max(32px, var(--rsi-chat-space) / 2,
+    min(var(--rsi-chat-end-inset, 0px), var(--rsi-chat-space) - 32px));
   --rsi-chat-start: max(32px, var(--rsi-chat-space) - var(--rsi-chat-end));
 }
 .rsi-scroll-body, .rsi-transcript-area {
@@ -4970,7 +4972,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 
 .rsi-inbox-rows { display: flex; flex-direction: column; }
-.rsi-inbox-rows .rsi-entry-user + .rsi-entry-user { padding-block-start: 0; }
+.rsi-inbox-rows > [data-pending-input] + [data-pending-input] { padding-block-start: 0; }
 .rsi-entry-user {
   align-self: flex-end;
   /* Resolve against the parent column so viewport units stop at the transcript. */
