@@ -2059,6 +2059,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "stats.sessionUsage": "Session token usage",
     "stats.turnUsage": "Turn {n} token usage",
     "stats.total": "Total tokens",
+    "stats.turnTotal": "Usage {tokens}",
     "stats.tokens": "{count} tok",
     "stats.cacheRead": "Cached input",
     "stats.cacheWrite": "Cache writes",

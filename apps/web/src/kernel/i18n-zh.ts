@@ -2053,6 +2053,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "stats.sessionUsage": "会话用量",
     "stats.turnUsage": "第 {n} 轮用量",
     "stats.total": "Token 总数",
+    "stats.turnTotal": "用量 {tokens}",
     "stats.tokens": "{count} tok",
     "stats.cacheRead": "缓存读取",
     "stats.cacheWrite": "缓存写入",

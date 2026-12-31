@@ -22326,7 +22326,29 @@ async function checkUsageControls(context, origin, locale) {
     assert.equal(await turn.locator('span').isVisible(), false);
     await page.setViewportSize({width:1440, height:900});
     await turn.locator('span').waitFor();
-    assert.match(await turn.innerText(), /120/);
+    const readingSize = () => turn.evaluate(el => {
+      const label = el.querySelector("span");
+      const icon = el.querySelector("svg");
+      const bounds = el.getBoundingClientRect();
+      const fits = [label,icon].every(node => {
+        const box = node.getBoundingClientRect();
+        return box.top >= bounds.top - 1 && box.bottom <= bounds.bottom + 1 &&
+          box.left >= bounds.left && box.right <= bounds.right;
+      });
+      const copy = el.closest(".rsi-entry-actions").querySelector(".rsi-copy-message svg");
+      const completed = el.closest(".rsi-entry").querySelector(".rsi-turn-outcome");
+      return {fits, label:parseFloat(getComputedStyle(label).fontSize),icon:icon.getBoundingClientRect().width,
+        copy:copy.getBoundingClientRect().width,outcome:parseFloat(getComputedStyle(completed).fontSize)};
+    });
+    const normal = await readingSize();
+    await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",22));
+    const enlarged = await readingSize();
+    assert(enlarged.fits && ["label","icon","copy","outcome"].every(key => enlarged[key] > normal[key]),
+      JSON.stringify({normal,enlarged}));
+    if (touch) await checkMessageTargets(page.locator('[data-entry-id="assistant-two/a"]'));
+    assert.equal(await turn.innerText(), locale === "en" ? "Usage 120 tok" : "用量 120 tok");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,`turn-reading-${locale}-${touch ? "touch":"pointer"}.png`)});
+    await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",14));
     await page.waitForFunction(() => window.__E2E__.activityReads.length === 2);
     assert.equal(await panel.getAttribute('aria-expanded'), 'true');
     assert.deepEqual(await activityReads(), [true, false], 'reopening reads the current roster');

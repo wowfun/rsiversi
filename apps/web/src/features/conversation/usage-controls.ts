@@ -221,7 +221,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
     if (control.title !== description) {
       if (!control.firstChild) control.append(icon(doc, source === "activity" ? "gauge" : "tokens"), doc.createElement("span"));
       const amount = control.lastElementChild!;
-      amount.textContent = label;
+      amount.textContent = typeof source === "string" ? label : t("stats.turnTotal", {tokens:label});
       if (detail) {
         const attempts = doc.createElement("small");
         attempts.textContent = detail;
