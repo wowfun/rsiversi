@@ -1280,14 +1280,19 @@ place. Incomplete fields in an extension cannot block sending the draft.
 The composer follows the [profile submission preferences](../../../crates/rsi/client-preferences/README.md).
 The workbench shows the submitted message while acceptance is in flight.
 A message has one place in the [inbox display](runtime.md).
-Next-turn inputs appear immediately above the composer and follow its reading
-column. Show steering inputs in Chat below the running status. Show claimed
+Next-turn inputs appear immediately above the composer in the main
+conversation and each writable side conversation. Follow that pane's
+reading column. Editing, resuming and restoring focus affect only that
+conversation. Keep any recovered text in its own draft, including when a
+side tab closes during a save. Show steering inputs in Chat below the running status. Show claimed
 inputs above it while awaiting the transcript. Consecutive pending inputs
 share the leading space of their group. This spacing stays local to the
 inbox when settled messages enter or leave the viewport. Keep a submitted question
 locked while its answer is in any of these locations. Show one row directly. Multiple items start
 collapsed under a count. Expanding mounts the scrollable list. A pending
 local submission shows its text with actions unavailable until accepted.
+Queue labels mask recognized credentials without reveal buttons. Only
+opening an item for editing loads the original message into the editor.
 An open editor keeps its row visible as other inputs arrive.
 The current queue
 survives a reconnect or reopening the conversation. Stop requests cancellation

@@ -3,7 +3,7 @@ import {
   ADDRESS, ALNUM, ALNUM_DASH, BOUNDED, GOOGLE, KEY_BLOCK, LABEL, LOWER, PREFIXED, RUN, SCHEME, SK, UPPER_ALNUM, USER, WORD,
 } from './credential-formats.ts'
 import { CredentialMasks } from './credential-masks.ts'
-import type { FormatTables } from './format-tables.ts'
+import { formatTables, type FormatTables } from './format-tables.ts'
 
 export interface CredentialHit {
   readonly start: number
@@ -399,4 +399,10 @@ export class CredentialScanner {
     const signatureEnd = this.keyRunEnd(payloadEnd + 1)
     return signatureEnd - (payloadEnd + 1) >= min ? signatureEnd : -1
   }
+}
+
+let labels: CredentialScanner | undefined
+/** Render a passive title or preview without keeping the original in the message cache. */
+export function maskedLabel(text: string): string {
+  return (labels ??= new CredentialScanner(formatTables())).maskLabel(text)
 }

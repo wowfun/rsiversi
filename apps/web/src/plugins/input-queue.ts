@@ -1,6 +1,6 @@
+import { maskedLabel } from "../features/secret-mask/credential-scanner.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, randomHex, sha256Hex, type MuxClient } from "../kernel/mux-client.ts";
-import type { SlotRegistry } from "../kernel/slots.ts";
 import { blockLabel, type InboxDisplay, type QueueBlock, type QueueSlot } from "../models/input-queue.ts";
 import { SESSION_API, type WorkbenchModelState } from "../models/session-store.ts";
 import { icon } from "../primitives/icon.ts";
@@ -65,7 +65,9 @@ async function change(mux: MuxClient, target: string, input: MutationRequest) {
 
 type Rescue = (target: string, value: string) => void;
 
-export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegistry, focusPrompt: () => void, rescue: Rescue) {
+let nextList = 0;
+export function createInputQueue(doc: Document, mux: MuxClient, attach: (region: HTMLElement) => () => void,
+  focusPrompt: () => void, rescue: Rescue) {
   let view: ReturnType<typeof mount> | undefined;
   function mount(target: string) {
     const region = doc.createElement("section");
@@ -81,20 +83,19 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     const count = doc.createElement("span");
     toggle.append(icon(doc,"clock"), count, icon(doc,"chevron-down"));
     const list = doc.createElement("ul");
-    list.id = "rsi-queue-items";
+    list.id = "rsi-queue-items-" + ++nextList;
     toggle.setAttribute("aria-controls", list.id);
     header.append(toggle, title);
     region.append(header, list);
-    const release = slots.register({pluginId:"workbench", id:"queue", slot:"conversation.input.dock", order:10,
-      render(host) { host.append(region); }});
+    const release = attach(region);
     let inbox: InboxDisplay;
     let expanded = false;
     let editor: {row: QueueSlot; retire(): void; localize():void} | undefined;
-    const rows = new Map<string, HTMLButtonElement>();
+    const rows = new Map<string, {button: HTMLButtonElement; row: QueueSlot}>();
     toggle.onclick = () => { expanded = !expanded; renderRows(); };
 
     function restoreFocus(slot: string) {
-      const button = rows.get(slot) ?? list.querySelector<HTMLButtonElement>("button:enabled");
+      const button = rows.get(slot)?.button ?? list.querySelector<HTMLButtonElement>("button:enabled");
       if (button && !list.hidden) button.focus();
       else if (!toggle.hidden) toggle.focus();
       else focusPrompt();
@@ -193,7 +194,7 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       button.hidden = true;
       button.after(field);
       toggle.disabled = true;
-      for (const other of rows.values()) other.disabled = true;
+      for (const other of rows.values()) other.button.disabled = true;
       text.focus();
       type Body = {accepted_control_seq:number;message:{message_id:string;content:QueueBlock[]}};
       void mux.call<{body:Body}>(api + "read-message/7/read", {target, input:{
@@ -288,15 +289,14 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         }
       }
       for (const [index, row] of inbox.queue.entries()) {
-        let button = rows.get(row.slot_id);
-        if (!button) {
-          button = doc.createElement("button");
+        const mounted = rows.get(row.slot_id);
+        const button = mounted?.button ?? doc.createElement("button");
+        if (!mounted) {
           button.type = "button";
           button.className = "rsi-btn-ghost";
           button.dataset.queueSlot = row.slot_id;
           button.append(icon(doc, "clock"), doc.createElement("span"), icon(doc, "edit-sm"));
           doc.createElement("li").append(button);
-          rows.set(row.slot_id, button);
         }
         const item = button.parentElement!;
         if (item !== next && next && item.parentElement === list) {
@@ -307,19 +307,25 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
         if (item === next) next = next.nextElementSibling;
         else if (list.moveBefore && item.isConnected) list.moveBefore(item, next);
         else list.insertBefore(item, next);
-        if (row.accepted_control_seq) {
-          button.removeAttribute("aria-disabled");
-          button.removeAttribute("tabindex");
-          button.onclick = () => open(row, button);
-        } else {
-          button.setAttribute("aria-disabled", "true");
-          button.tabIndex = -1;
-          button.onclick = null;
+        if (button.disabled !== !!editor) button.disabled = !!editor;
+        if (mounted?.row !== row) {
+          rows.set(row.slot_id, {button, row});
+          if (row.accepted_control_seq) {
+            button.removeAttribute("aria-disabled");
+            button.removeAttribute("tabindex");
+            button.onclick = () => open(row, button);
+          } else {
+            button.setAttribute("aria-disabled", "true");
+            button.tabIndex = -1;
+            button.onclick = null;
+          }
+          if (row.preview) button.children[1]!.textContent = maskedLabel(row.preview);
         }
-        button.disabled = !!editor;
-        const label = button.children[1]!;
-        const preview = row.preview || t("queue.position", {number:index + 1});
-        if (label.textContent !== preview) label.textContent = preview;
+        if (!row.preview) {
+          const label = button.children[1]!;
+          const position = t("queue.position", {number:index + 1});
+          if (label.textContent !== position) label.textContent = position;
+        }
       }
       discardMissing();
     }
@@ -328,8 +334,8 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
       const itemsChanged = inbox?.queue !== snapshot.queue;
       inbox = snapshot;
       const focused = doc.activeElement;
-      const slot = (focused as HTMLElement | null)?.dataset?.queueSlot ??
-        (list.contains(focused) ? editor?.row.slot_id : undefined);
+      const slot = list.contains(focused)
+        ? (focused as HTMLElement).dataset.queueSlot ?? editor?.row.slot_id : undefined;
       if (itemsChanged && editor && !inbox.queue.some(row => row.message_id === editor!.row.message_id)) editor.retire();
       if (editor || slot) expanded = true;
       header.hidden = inbox.queue.length === 1 && inbox.pausedAt === undefined;
@@ -381,9 +387,9 @@ export function createInputQueue(doc: Document, mux: MuxClient, slots: SlotRegis
     view?.dispose();
     view = undefined;
   }
-  function render({activeSessionId:target, inbox, activeSummary}: WorkbenchModelState) {
+  function render({activeSessionId:target, inbox}: Pick<WorkbenchModelState,"activeSessionId" | "inbox">, archived: boolean) {
     if (target !== view?.target || !inbox.queue.length) dispose();
-    if (target && inbox.queue.length) (view ??= mount(target)).render(inbox, !!activeSummary?.archived);
+    if (target && inbox.queue.length) (view ??= mount(target)).render(inbox, archived);
   }
   return {render, dispose, localize: () => view?.localize()};
 }

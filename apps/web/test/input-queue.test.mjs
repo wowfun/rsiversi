@@ -40,8 +40,6 @@ test("pending arrivals use durable acceptance order and edits keep the first slo
 test("snapshot entries are not duplicated on a submission retry", () => {
   const queue = restoredInbox([{slot_id:"slot",slot_seq:2,message_id:"edit",accepted_control_seq:4}],5);
   assert.equal(submitting(queue, "edit", "again", "queue"), queue);
-  const idle = submitting(emptyInbox, "idle", "hello", "admitting");
-  assert.equal(inboxControl(idle, 0, accepted("idle",1)), idle);
   assert.equal(blockLabel({type:"file",file:{name:"notes.txt"}}), "[notes.txt]");
 });
 
@@ -306,4 +304,88 @@ test("only the uncertain retry waits for unsettled inputs", async t => {
   assert.equal(sent.length,1);
   await controller.submitPrompt("different");
   assert.equal(sent.length,2);
+});
+
+test("a competing turn can leave an idle send queued, paused and editable", async t => {
+  const target = "race";
+  let publish, input;
+  const reply = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {},
+    async call(path, request) {
+      if (path.includes("/conversation-history/")) {
+        return {target, body:{entries:[], running:false, durable_control_seq:0, durable_seq:1}};
+      }
+      if (path.includes("/session/submit/")) {
+        input = request.input;
+        return reply.promise;
+      }
+      return {body:[]};
+    },
+    subscribe(path, req, handlers) {
+      if (path.includes("/session/surface-observe/")) publish = handlers.onItem;
+      return () => {};
+    },
+  });
+  t.after(() => controller.dispose());
+  await controller.selectSession(target);
+  const {store} = controller;
+  const control = record => publish({source:"history", target,
+    body:{kind:"control", durable_control_seq:record.seq, record, fact_cursor:1}});
+  const sending = controller.submitPrompt("Local note");
+  const local = input.message_id;
+  assert.equal(input.delivery, "next_turn");
+  assert.deepEqual(store.getSnapshot().inbox.admitting.map(row => row.message_id), [local]);
+  control(accepted("peer",1));
+  control({type:"message_claimed",seq:2,message_id:"peer",claimed_fact_seq:2});
+  control(accepted(local,3,"Local note"));
+  reply.resolve({body:{session_id:target,message_id:local}});
+  assert.deepEqual(await sending, {});
+  control({type:"inbox_paused",seq:4});
+  const {inbox} = store.getSnapshot();
+  assert.equal(inbox.pausedAt,4);
+  assert.deepEqual(inbox.admitting.map(row => row.message_id), ["peer"]);
+  assert.deepEqual(inbox.queue.map(row => [row.message_id,row.accepted_control_seq,row.preview]),
+    [[local,3,"Local note"]]);
+  control({type:"message_successor",seq:5,predecessor_id:local,successor_id:"edit"});
+  control(accepted("edit",6,"Revised note"));
+  const slots = store.getSnapshot().inbox.queue;
+  assert.deepEqual(slots.map(row => [row.slot_id,row.slot_seq,row.message_id,row.preview]),
+    [[local,3,"edit","Revised note"]]);
+});
+
+test("acceptance replaces the idle echo until a claim enters the conversation", () => {
+  const idle = submitting(emptyInbox, "idle", "hello", "admitting");
+  const queued = inboxControl(idle, 0, accepted("idle",1));
+  assert.deepEqual(queued.admitting, []);
+  assert.deepEqual(queued.queue.map(row => row.preview), ["hello"]);
+  const claimed = inboxControl(queued, 0, {type:"message_claimed", seq:2, message_id:"idle", claimed_fact_seq:2});
+  assert.deepEqual(claimed.queue, []);
+  assert.deepEqual(claimed.admitting, queued.queue);
+});
+
+test("a side send clears only its own text when an edit comes back during submission", async t => {
+  const result = Promise.withResolvers();
+  const controller = new WorkbenchController({
+    connected:true, onStatusChange:() => () => {}, close() {}, subscribe:() => () => {},
+    async call(path, {target}) {
+      if (path.includes("/conversation-history/")) {
+        return {target, body:{is_root:true, entries:[], running:true, durable_control_seq:2, durable_seq:1}};
+      }
+      if (path.includes("/submit/")) return result.promise;
+      return {body:null};
+    },
+  });
+  t.after(() => controller.dispose());
+  const side = controller.openSessionView(undefined,"aside");
+  await new Promise(resolve => setImmediate(resolve));
+  const {draft} = side.store.getSnapshot();
+  draft.text = "  Follow up";
+  const pending = side.send();
+  controller.rescueSideQueueDraft("aside","    keep indentation");
+  controller.rescueSideQueueDraft("aside","other paragraph");
+  result.resolve({});
+  assert(await pending);
+  assert.equal(draft.text,"    keep indentation\n\nother paragraph");
+  assert.equal(controller.store.getSnapshot().draft.text,"");
 });

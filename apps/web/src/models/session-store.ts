@@ -1218,6 +1218,7 @@ interface AttachmentPreview {
 }
 
 const inactiveDraftReminder = 64;
+const editSeparator = "\n\n";
 
 class ComposerDraft {
   messageModel: ModelRefWire | null = null;
@@ -1233,6 +1234,10 @@ class ComposerDraft {
   uncertainCommand?: {target:string; command:string; argument:CommandArgument; files:readonly PublishedFileRef[];
     revision:CommandRevisionWire | null; requestId:string};
   error: string | null = null;
+
+  appendEdit(text: string) {
+    this.text = this.text ? this.text + editSeparator + text : text;
+  }
 
   get hasUnsentWork() {
     const {files, uploading} = this.media.getSnapshot();
@@ -1457,6 +1462,7 @@ export class SessionViewController {
   #attaching = false;
   onDispose?: () => void;
   onUnavailable?: (id: string) => void;
+  onQueueDraft?: () => void;
   isRoot = false;
   earlierTurns = 0;
   commandRevision:CommandRevisionWire | null = null;
@@ -2309,9 +2315,17 @@ export class WorkbenchController {
     const state = this.store.getSnapshot();
     const active = state.activeSessionId === sessionId;
     const draft = active ? state.draft : this.#inactiveComposers.get(key) ?? new ComposerDraft();
-    draft.text = draft.text ? draft.text + "\n\n" + text : text;
+    draft.appendEdit(text);
     if (active) return draft.text;
     this.#inactiveComposers.set(key, draft);
+  }
+
+  rescueSideQueueDraft(sessionId: string, text: string) {
+    const view = this.#sideViews.get(sessionId);
+    const draft = view?.store.getSnapshot().draft ?? this.#inactiveSideDrafts.get(sessionId) ?? new ComposerDraft();
+    draft.appendEdit(text);
+    if (view) view.onQueueDraft?.();
+    else this.#inactiveSideDrafts.set(sessionId, draft);
   }
 
   prefillPrompt(text: string): void {
@@ -3910,7 +3924,8 @@ export class WorkbenchController {
       if (attachments.length) this.#retainSubmittedPreviews(attachments);
       draft.messageModel = null;
       if (side) {
-        draft.text = "";
+        // The reply is read-only during a send, but an edit can return to its draft.
+        if (text) draft.text = draft.text.slice(text.length + editSeparator.length);
         if (reload && selected()) await side.refresh();
         return true;
       }

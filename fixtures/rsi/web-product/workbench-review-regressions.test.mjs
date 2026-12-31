@@ -4158,6 +4158,7 @@ Object.assign(window.__E2E__, {
     await checkAdmissionFailure(context, serverOrigin, locale);
     await checkTerminalFooter(context,serverOrigin,locale);
     await checkRoutedInput(context,serverOrigin,locale);
+    await checkSideQueue(context,serverOrigin,locale);
     await checkDeferredReview(context, serverOrigin);
     await checkReopenReview(context, serverOrigin);
     await checkReviewTargets(context, serverOrigin, locale);
@@ -26570,6 +26571,98 @@ async function checkDesktopMenus(context, origin, locale, platform) {
   } finally {
     await page.close();
   }
+}
+
+async function checkSideQueue(context,origin,locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:1440,height:800});
+    await openWorkbench(page,origin);
+    const note = (locale === "en" ? "Review the second draft" : "审阅第二稿") + " https://fixture:example-password@db.invalid/";
+    await page.evaluate(note => {
+      const env = window.__E2E__;
+      const {controller,app:{dock}} = env;
+      const target = "usage-fixture";
+      const {mux} = controller;
+      const call = mux.call.bind(mux);
+      mux.call = async (path, req, ...args) => {
+        if (path.endsWith("/session/read-message/7/read")) {
+          if (req.target !== target) throw Error("wrong queue");
+          return {body:{accepted_control_seq:req.input.accepted_control_seq,
+            message:{message_id:req.input.message_id,content:[{type:"text",text:note}]}}};
+        }
+        if (path.endsWith("/session/mutate-queue/3/mutation")) {
+          env.queueMutation = req;
+          return new Promise((_,reject) => { env.rejectEdit = () => reject(Error("Queue changed")); });
+        }
+        return call(path,req,...args);
+      };
+      env.openQueue = () => dock.openChatTab({id:target,title:"Review"});
+      env.sideControl = record => {
+        const stream = [...env.streams.values()].find(s => s.path.endsWith("/session/surface-observe/11/stream") &&
+          s.req.target === target && s.req.input.chat);
+        stream.handlers.onItem({source:"history",target,
+          body:{kind:"control",durable_control_seq:record.seq,fact_cursor:16,record}});
+      };
+      env.queueNote = (id, seq) => env.sideControl({type:"message_accepted",seq,target:"next_turn",bound_turn_id:null,
+        message:{source:{type:"human"},message_id:id,content:[{type:"text",text:note}]}});
+      env.openQueue();
+    },note);
+    const pane = page.locator('[data-sidebar-chat="usage-fixture"]');
+    const reply = pane.locator(".rsi-child-composer textarea");
+    const prompt = page.locator("[data-composer-input]");
+    await prompt.fill("Main draft");
+    await reply.fill("Side draft");
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.queueNote("first",6);
+      env.sideControl({type:"inbox_paused",seq:7});
+    });
+    const first = pane.locator("[data-queue-slot=first]");
+    const editor = pane.locator(".rsi-queue-editor textarea");
+    assert.equal(await first.count(),1,"paused side input remains reachable");
+    assert.doesNotMatch(await first.innerText(),/example-password/);
+    assert.equal(await first.locator("button").count(),0);
+    await first.focus();
+    await page.evaluate(() => {
+      window.__E2E__.controller.store.setState(s => ({...s,inbox:{...s.inbox,
+        queue:["main","other"].map((id,i)=>({slot_id:id,slot_seq:i+1,message_id:id,
+          target:"next_turn",bound_turn_id:null,accepted_control_seq:i+1,preview:id}))}}));
+    });
+    assert(await first.evaluate(button => button === document.activeElement));
+    const primary = page.locator('[data-slot="conversation.input.dock"] .rsi-input-queue');
+    assert.equal(await primary.locator("[aria-controls]").getAttribute("aria-expanded"),"false");
+    assert(await page.locator(".rsi-input-queue").evaluateAll(queues => queues.length === 2 && queues.every(q =>
+      q.querySelector("ul") === document.getElementById(q.querySelector("[aria-controls]").getAttribute("aria-controls")))));
+    await first.press("Enter");
+    await page.waitForFunction(() => document.querySelector(".rsi-queue-editor textarea")?.readOnly === false);
+    assert.equal(await editor.inputValue(),note);
+    await editor.fill("Recheck spelling");
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-queue-"+locale+".png")});
+    await resizeWorkbench(page,390,640);
+    assert(await editor.evaluate(el => {
+      const queue = el.closest(".rsi-input-queue");
+      return queue.scrollWidth <= queue.clientWidth && el === document.activeElement;
+    }));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-queue-mobile-"+locale+".png")});
+    await resizeWorkbench(page,1440,800);
+    await page.evaluate(() => window.__E2E__.sideControl({type:"message_discarded",seq:8,message_id:"first"}));
+    assert.equal(await reply.inputValue(),"Side draft\n\nRecheck spelling");
+    assert(await reply.evaluate(input => input === document.activeElement));
+    await page.evaluate(() => window.__E2E__.queueNote("second",9));
+    await pane.locator("[data-queue-slot=second]").press("Enter");
+    await page.waitForFunction(() => document.querySelector(".rsi-queue-editor textarea")?.readOnly === false);
+    await editor.fill("Preserve after close");
+    await editor.press("Enter");
+    assert.equal(await page.evaluate(() => window.__E2E__.queueMutation.target),"usage-fixture");
+    await page.evaluate(() => window.__E2E__.app.dock.closeChatTabs("usage-fixture"));
+    await pane.waitFor({state:"detached"});
+    await page.evaluate(() => window.__E2E__.rejectEdit());
+    await page.evaluate(() => window.__E2E__.openQueue());
+    await reply.waitFor();
+    assert.equal(await reply.inputValue(),"Side draft\n\nRecheck spelling\n\nPreserve after close");
+    assert.equal(await prompt.evaluate(input => input.value),"Main draft");
+  } finally { await page.close(); }
 }
 
 async function checkRoutedInput(context,origin,locale) {

@@ -413,7 +413,10 @@ the affected subscription.
 `session-surfaces/observe` remains independent for plugin-owned surfaces. The latest page seeds
 the Human inbox at this same cut. The Host supplies each item's target and
 optional Turn binding. `InboxDisplay` reconciles local sends with acceptance,
-replacement, promotion, claim and discard by message ID. Keep the queue slot
+replacement, promotion, claim and discard by message ID. An idle local send
+appears in Chat immediately. Once the Host accepts it, its actual target
+controls placement, even if another client started a Turn while this client
+was sending. Acceptance alone does not claim the input. Keep the queue slot
 through replacement. A promotion moves a steering item into the next Turn
 queue and releases its binding. A claim ahead of the Fact cursor starts the
 running indication and shows an admitting row until the matching Fact supplies

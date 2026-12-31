@@ -525,10 +525,15 @@ export function mountWorkbenchApp(
     });
   }
 
-  const inputQueue = createInputQueue(doc, controller.mux, slots, () => promptInput.focus(), (target, text) => {
-    const draft = controller.rescueQueueDraft(target, text);
-    if (draft !== undefined) setDraft(draft);
-  });
+  const inputQueue = createInputQueue(doc, controller.mux,
+    region => slots.register({pluginId:"workbench", id:"queue", slot:"conversation.input.dock", order:10,
+      render(host) { host.append(region); }}),
+    () => promptInput.focus(),
+    (target, text) => {
+      const draft = controller.rescueQueueDraft(target, text);
+      if (draft !== undefined) setDraft(draft);
+    },
+  );
   const todoDock = createTodoDock(doc, () => promptInput.focus());
   const goalBar = createGoalBar(doc, controller.mux, slots, () => promptInput.focus());
   const inputDock = doc.createElement("div");
@@ -5610,7 +5615,7 @@ export function mountWorkbenchApp(
   });
   let observedModel = controller.store.getSnapshot();
   let indexedHunks = observedModel.reviewHunks;
-  inputQueue.render(observedModel);
+  inputQueue.render(observedModel, !!observedModel.activeSummary?.archived);
   let prevSetup = controller.setup.store.getSnapshot();
   if (!bridge.isDesktop) onboarding.syncModels(prevSetup);
   let prevDock = dock.store.getSnapshot();
@@ -5677,7 +5682,7 @@ export function mountWorkbenchApp(
       attachments.update(sessionChanged);
     }
     const archiveChanged = !!next.activeSummary?.archived !== !!prevModel.activeSummary?.archived;
-    if (sessionChanged || next.inbox !== prevModel.inbox || archiveChanged) inputQueue.render(next);
+    if (sessionChanged || next.inbox !== prevModel.inbox || archiveChanged) inputQueue.render(next, !!next.activeSummary?.archived);
     if (next.inbox !== prevModel.inbox) syncInbox(next);
     if (archiveChanged || (next.activeSummary?.archived && (sessionChanged || next.canArchive !== prevModel.canArchive))) {
       renderArchive(next.activeSummary, next.canArchive);

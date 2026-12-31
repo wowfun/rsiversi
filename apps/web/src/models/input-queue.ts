@@ -105,7 +105,6 @@ export function inboxControl(inbox: InboxDisplay, factSeq:number, record:unknown
       const id = message.message_id;
       const found = locate(inbox,id);
       const item = found?.row;
-      if (found?.place === "admitting") return inbox;
       const row = {
         slot_id:item?.slot_id ?? id, slot_seq:item?.slot_seq || seq,
         message_id:id, accepted_control_seq:seq, target, bound_turn_id,

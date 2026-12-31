@@ -13942,6 +13942,10 @@ button.rsi-history-notice { cursor: pointer; }
   font-size: 13px;
   line-height: 1.4;
 }
+.rsi-child-chat > .rsi-input-queue {
+  flex: none;
+  margin-inline: 16px 22px;
+}
 .rsi-input-queue :is(header, footer) {
   display: flex;
   flex-wrap: wrap;

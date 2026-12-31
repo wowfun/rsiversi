@@ -11,6 +11,8 @@ import { createInteractionCards, questionTakesComposer } from "../../plugins/int
 import { renderSafeMarkdown } from "../../plugins/markdown.ts";
 import type { AppendClock } from "../../plugins/message-clock.ts";
 import { messageFeedbackActions } from "../../plugins/message-feedback.ts";
+import { hasUnsettled } from "../../models/input-queue.ts";
+import { createInputQueue } from "../../plugins/input-queue.ts";
 import { inboxRows } from "./inbox-rows.ts";
 import { createUserText } from "../secret-mask/user-message.ts";
 import { agentBreadcrumb } from "./session-activity.ts";
@@ -238,11 +240,18 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
     } else right.prepend(cancel);
     form.hidden = active;
   }
+  const queue = createInputQueue(doc, view.mux, region => {
+    form.before(region);
+    return () => region.remove();
+  }, () => input.focus(), (target, text) => controller.rescueSideQueueDraft(target, text));
+  view.onQueueDraft = render;
   const unwatchMedia = draft.media.subscribe(() => { attachments.update(); updateSubmit(); });
   showReadings();
   syncStop();
   render();
-  return {form, input, takeOver, syncCommand, syncModels, syncStop, syncArchive, refreshMeter, showReadings, pause, dispose() {
+  return {form, input, queue, takeOver, syncCommand, syncModels, syncStop, syncArchive, refreshMeter, showReadings, pause, dispose() {
+    view.onQueueDraft = undefined;
+    queue.dispose();
     reading?.abort();
     statistics.release(form);
     unwatchMedia();
@@ -663,6 +672,9 @@ function mountHistory(
     if (composer && (snap.archivedBy !== previous?.archivedBy || modeChanged)) {
       composer.syncArchive();
     }
+    if (composer && (modeChanged || snap.inbox !== previous?.inbox || snap.archivedBy !== previous?.archivedBy)) {
+      composer.queue.render(snap, !!snap.archivedBy);
+    }
     if (composer && questionsChanged) {
       const asking = questionTakesComposer(snap.questions);
       const editing = composer.form.contains(doc.activeElement);
@@ -674,7 +686,7 @@ function mountHistory(
         snap.activeSessionRunning !== previous?.activeSessionRunning || historyLoaded !== previous?.historyLoaded)) {
       composer?.refreshMeter();
     }
-    const message = lastError ?? (historyLoaded && !rows.size && !liveEntries.length && !snap.inbox.admitting.length ? t("childChat.empty") : "");
+    const message = lastError ?? (historyLoaded && !rows.size && !liveEntries.length && !hasUnsettled(snap.inbox) ? t("childChat.empty") : "");
     if (notice.textContent !== message) {
       notice.textContent = message;
       notice.hidden = !message;

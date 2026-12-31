@@ -1,6 +1,5 @@
 import type { ScheduleMark } from "./schedule.ts";
-import { CredentialScanner } from "../features/secret-mask/credential-scanner.ts";
-import { formatTables } from "../features/secret-mask/format-tables.ts";
+import { maskedLabel } from "../features/secret-mask/credential-scanner.ts";
 import { t } from "../kernel/i18n.ts";
 import { MuxCallError, type MuxClient } from "../kernel/mux-client.ts";
 import { NAVIGATION_API } from "../kernel/wire-contracts.ts";
@@ -255,10 +254,9 @@ export function observeNavigation(
   });
 }
 
-let titleScanner: CredentialScanner | undefined;
 export function conversationTitle(title: string | null, draftKind?: DraftKind): string {
   if (title == null) return t(draftKind ? "nav.newSession" : "nav.untitled");
-  return (titleScanner ??= new CredentialScanner(formatTables())).maskLabel(title);
+  return maskedLabel(title);
 }
 
 export async function readConversations(
