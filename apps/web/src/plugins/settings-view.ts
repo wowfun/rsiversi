@@ -408,7 +408,7 @@ export function createSettingsDialogController(
   };
 
   return {
-    open(tab = "general") {
+    open(tab = "general", focusSelector?: string) {
       const current = view ??= createView();
       unsubscribeSections ??= slots.subscribe("settings.section", () => rerender("navigation"));
       activeTab = sectionFor(tab);
@@ -428,7 +428,8 @@ export function createSettingsDialogController(
         if (selected === doc.activeElement) reveal(selected);
         else selected.focus({preventScroll:true});
       } else {
-        selected.autofocus = true;
+        const target = focusSelector && current.panelEl.querySelector<HTMLElement>(focusSelector);
+        (target || selected).autofocus = true;
         current.dialogEl.showModal();
         launcher.ariaExpanded = "true";
       }

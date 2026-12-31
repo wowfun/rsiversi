@@ -12712,10 +12712,16 @@ async function checkDesktopUpdates(context, origin, locale) {
     await page.locator('[data-action="desktop-update-indicator"][data-phase="ready"]').waitFor();
     await capture("installed");
     await indicator.click();
-    await page.locator("#rsi-desktop-update:focus").waitFor();
-    await page.getByText(/Quit and reopen Desktop|退出并重新打开桌面端/).waitFor();
+    const updates = page.getByRole("group", {name:/2\.0\.1/});
+    assert(await updates.evaluate(el => el === document.activeElement));
+    assert.match(await updates.ariaSnapshot(),/Quit and reopen Desktop|退出并重新打开桌面端/);
+    assert.equal(await updates.getAttribute("aria-describedby"), "rsi-desktop-update-message");
     assert.equal(await action.isVisible(),false);
     await capture("reopen");
+    await close();
+    assert(await indicator.evaluate(el => el === document.activeElement));
+    await settings();
+    assert(await page.locator('[data-settings-tab="general"]').evaluate(el => el === document.activeElement));
     await page.evaluate(() => { window.__E2E__.controller.hostOwner.setState(false); });
     assert.equal(await indicator.count(),0);
     assert.equal(await channel.count(),0);

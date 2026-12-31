@@ -4013,9 +4013,9 @@ Replacing the selected registration opens its replacement. Removing it returns
 to General. Removed tabs and close buttons cannot navigate or dismiss a later
 dialog. Leaving Remote connections stops observation. Its retired controls
 cannot subscribe, invite or decide on a device.
-Opening Settings puts keyboard focus on the selected tab, including
-when opened directly in Models. Closing releases the panel and restores focus
-to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
+Settings focuses the selected tab on entry, including when opened directly
+in Models. The [Desktop update indicator](#desktop-update-channel) links to
+its row inside General. Closing releases the panel and restores focus to the opener. Arrow keys, Home and End navigate the tab list. Selecting a
 section keeps the tab buttons mounted and moves keyboard focus with selection.
 Focus reveals the tab in the rail. When focus stays in the header or section,
 the rail keeps the selected tab visible through programmatic navigation and
@@ -5271,7 +5271,9 @@ publication and recovery. Web keeps the pending choice in the open
 document only. The Host retains the selected package and trust receipts.
 
 A wide sidebar shows update status beside Settings. A connection notice
-takes priority. Opening the update status returns to the update controls.
+takes priority. Opening the update status focuses the update group when
+Settings opens. The group announces the version and current status even
+when the channel and install controls are hidden.
 A completed change asks the user to reopen Desktop when ready. The
 running process and unsent drafts remain untouched. Direct builds provide
 manual installation guidance. Browsers have no Desktop update controls.

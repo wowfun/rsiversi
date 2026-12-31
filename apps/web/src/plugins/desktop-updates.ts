@@ -108,12 +108,16 @@ export function desktopUpdates(mux: MuxClient, greeting: Promise<DesktopRelease 
     const field = doc.createElement("div");
     field.className = "rsi-field rsi-desktop-update";
     field.id = "rsi-desktop-update";
+    field.setAttribute("role", "group");
     field.tabIndex = -1;
     const text = doc.createElement("div");
     text.className = "rsi-field-text";
     const label = doc.createElement("label");
     const message = doc.createElement("small");
+    label.id = "rsi-desktop-version";
     message.id = "rsi-desktop-update-message";
+    field.setAttribute("aria-labelledby", label.id);
+    field.setAttribute("aria-describedby", message.id);
     message.setAttribute("role", "status");
     text.append(label, message);
     const channels = doc.createElement("span");

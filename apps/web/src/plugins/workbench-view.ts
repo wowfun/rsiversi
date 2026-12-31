@@ -545,7 +545,8 @@ export function mountWorkbenchApp(
   const onboarding = settingsOnboarding(shell, slots, openSettings, () => settingsDialog.close());
   const settingsSlot = createSettingsLauncher(doc, composition.handles, openSettings, onboarding.request, focusMain);
   const service = serviceIndicators(controller, leftAside, settingsSlot.element, errorBanner, focusMain, button => {
-    openSettings("general", button);
+    settingsOpener = button;
+    settingsDialog.open("general", "#rsi-desktop-update");
   });
   const pluginTabs = new Map<string, RegisteredSlotContribution>();
   const readPluginTabs = () => {
@@ -1554,11 +1555,7 @@ export function mountWorkbenchApp(
     render:lazySection(() => import("./general-settings.ts"), (mod, host) => {
       removeGeneralSettings ??= mod.registerGeneralSettings(slots, shortcutButton, toggleShortcuts, controller,
         bridge, () => browserFeatureEnabled, service.desktopUpdate, confirmations);
-      const release = mod.renderGeneralSettings(host, slots);
-      if (typeof settingsOpener !== "string" && settingsOpener.dataset.action === "desktop-update-indicator") {
-        host.querySelector<HTMLElement>("#rsi-desktop-update")?.focus();
-      }
-      return release;
+      return mod.renderGeneralSettings(host, slots);
     }),
   });
   let remoteSectionImpl: ReturnType<typeof import("./remote-settings.ts")["createRemoteSettingsSection"]> | undefined;
