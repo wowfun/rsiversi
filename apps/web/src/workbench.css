@@ -8153,7 +8153,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   scroll-margin-bottom: 84px;
 }
 
-.rsi-models-editor[data-footer-note] :is(input, select, button) {
+.rsi-models-editor:has(.rsi-provider-error) :is(input, select, button) {
   scroll-margin-bottom: 224px;
 }
 

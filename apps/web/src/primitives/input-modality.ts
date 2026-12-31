@@ -7,6 +7,16 @@ export function focusFromFrame(button: HTMLButtonElement) {
   button.removeAttribute(POINTER_FOCUS);
 }
 
+export function focusReplacement(previous: Element | null, target: HTMLElement, options?: FocusOptions) {
+  target.focus(options);
+  if ((previous instanceof HTMLInputElement || previous instanceof HTMLTextAreaElement) &&
+      (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) &&
+      target.selectionStart !== null) {
+    const {selectionStart, selectionEnd, selectionDirection} = previous;
+    if (selectionStart !== null) target.setSelectionRange(selectionStart, selectionEnd, selectionDirection ?? undefined);
+  }
+}
+
 export function bindInputModality(doc: Document, signal?: AbortSignal): () => void {
   const win = doc.defaultView;
   if (!win || signal?.aborted) return () => {};

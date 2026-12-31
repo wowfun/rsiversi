@@ -101,6 +101,14 @@ function createTestDom() {
       this.children.unshift(...added);
     }
     appendChild(n) { this.append(n); return n; }
+    before(node) { this.insertSibling(node, 0); }
+    after(node) { this.insertSibling(node, 1); }
+    insertSibling(node, offset) {
+      node.remove();
+      const siblings = this.parentNode.children;
+      siblings.splice(siblings.indexOf(this) + offset, 0, node);
+      node.parentNode = this.parentNode;
+    }
     replaceChildren(...nodes) {
       for (const c of this.children) if (c && typeof c === "object") c.parentNode = null;
       this.children = [];
@@ -534,6 +542,7 @@ test("Models skips unchanged Apply and retries refused writes for keys and unapp
   setup.store.setState(s => ({...s, providersSnapshot:{
     ...s.providersSnapshot, applied_revision:"0", diagnostic:"retry",
   }}));
+  assert.equal(panel.querySelector('[data-action="save-provider"]'), saveBtnAfter);
   save();
   await new Promise(setImmediate);
   assert.deepEqual(writes,[writes[0],writes[0]]);

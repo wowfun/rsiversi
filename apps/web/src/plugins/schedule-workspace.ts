@@ -8,6 +8,7 @@ import { scheduleWeekdays } from "./schedule-pickers.ts";
 import { SESSION_API, type WorkbenchController } from "../models/session-store.ts";
 import { schedulePresets } from "./schedule-presets.ts";
 import { icon, type Illustration } from "../primitives/icon.ts";
+import { focusReplacement } from "../primitives/input-modality.ts";
 import { moveMenuFocus } from "../primitives/menu-navigation.ts";
 
 type Filter = "active" | "paused" | "ended" | "all";
@@ -352,15 +353,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     const active=doc.activeElement;
     const focused=editor?.contains(active);
     const field=active?.getAttribute("name");
-    const text=active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement ? active : null;
     mountEditor();
     if (!focused) return;
     const target=field && editor?.form.elements.namedItem(field);
     if (!(target instanceof HTMLElement)) return editor?.focus();
-    target.focus();
-    if (text?.selectionStart!=null && (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement)) {
-      target.setSelectionRange(text.selectionStart,text.selectionEnd,text.selectionDirection ?? undefined);
-    }
+    focusReplacement(active, target);
   }
   function mountEditor(keepFields=false) {
     const key=selected?.key??"new";

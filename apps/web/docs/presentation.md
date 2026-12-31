@@ -3786,9 +3786,10 @@ The Models page owns its setup updates while mounted. Catalog labels and
 reasoning levels update the default model controls in place. They leave the
 provider editor, its keyboard focus and text selection, and any provider
 card contributions intact. Refresh the provider list and key statuses on
-each visit. Keep the editor mounted while its desired and applied revisions,
-application state and access stay the same. A key status change updates its
-badge and relevant key controls. Discard a staged removal if the slot no
+each visit. Updating a receipt, diagnostic or the progress of applying a
+revision leaves the editor mounted. Keep the form busy for the entire save,
+including dependent key and default-model writes. A key status change updates
+its badge and relevant key controls. Discard a staged removal if the slot no
 longer has a saved key. Discard unsent edits when its store becomes read-only
 or unavailable and explain the current status. Apply these rules up to the
 credential write, including while saving the route. A confirmed route change
@@ -3997,6 +3998,8 @@ A failed import leaves the other tabs available and can be retried by reopening
 the section.
 A section owns its visible panel and receives a close action for that mount.
 Background updates and changes to other sections preserve its form and focus.
+When a new configuration revision replaces the focused text field, restore its
+selection range and direction in the corresponding field.
 Finishing a provider save refreshes the model editor only while Models is
 visible. An open General disclosure keeps its input and keyboard focus.
 Replacing the selected registration opens its replacement. Removing it returns

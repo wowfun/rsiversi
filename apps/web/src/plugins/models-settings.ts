@@ -115,13 +115,6 @@ function hasStoredFileOrKeyringKey(status?: CredentialStatusWire): boolean {
   );
 }
 
-function sameProviderPage(a: SetupModelState["providersSnapshot"], b: SetupModelState["providersSnapshot"]): boolean {
-  // The desired revision identifies the deployment document. Application may still advance.
-  if (!a || !b) return a === b;
-  return a.desired_revision === b.desired_revision && a.applied_revision === b.applied_revision &&
-    a.applying === b.applying && a.diagnostic === b.diagnostic;
-}
-
 function credentialBadge(doc: Document, availability?: CredentialStatusWire["availability"]) {
   if (!availability) return;
   const dot = doc.createElement("span");
@@ -154,7 +147,9 @@ function isExclusiveCredential(
   );
 }
 
-function mountDefaultModel(card: HTMLElement, panel: HTMLElement, setup: SetupController, signal: AbortSignal) {
+function mountDefaultModel(
+  card: HTMLElement, panel: HTMLElement, setup: SetupController, signal: AbortSignal, locked: boolean,
+) {
   const doc = card.ownerDocument;
   card.className = "rsi-models-row-card rsi-models-default-card";
   const pair = doc.createElement("div");
@@ -189,21 +184,25 @@ function mountDefaultModel(card: HTMLElement, panel: HTMLElement, setup: SetupCo
   let levels: readonly string[] | undefined;
   return (next: SetupModelState) => {
     const model = next.defaultModel;
-    const key = model ? modelRouteKey(model) : "";
     const catalogChanged = previous?.configuredModels !== next.configuredModels;
     const routesChanged = catalogChanged || previous?.modelDisplayNames !== next.modelDisplayNames;
+    const modelChanged = previous?.defaultModel !== model;
+    if (previous && !routesChanged && !modelChanged && previous.latestDescription === next.latestDescription &&
+        previous.defaultReasoningEffort === next.defaultReasoningEffort &&
+        previous.agentSettingsVersion === next.agentSettingsVersion) return;
+    const key = model ? modelRouteKey(model) : "";
     if (routesChanged) {
       route.replaceChildren(route.options[0]!);
       for (const item of next.configuredModels) {
         route.append(modelOption(doc, item, modelDisplayName(next.modelDisplayNames, item)));
       }
     }
-    if (routesChanged || previous?.defaultModel !== model) {
+    if (routesChanged || modelChanged) {
       selectSavedValue(route, key);
     }
     const available = model && !route.selectedOptions[0]?.disabled;
     const description = available ? setup.cachedDescription(key) : undefined;
-    if (!description && available && (catalogChanged || previous?.defaultModel !== model)) void setup.describeModel(model);
+    if (!description && available && (catalogChanged || modelChanged)) void setup.describeModel(model);
     const supported = description?.profile?.reasoning_efforts?.supported;
     if (levels !== supported) {
       effort.replaceChildren(effort.options[0]!);
@@ -216,7 +215,7 @@ function mountDefaultModel(card: HTMLElement, panel: HTMLElement, setup: SetupCo
     if (levels !== supported || previous?.defaultReasoningEffort !== next.defaultReasoningEffort) {
       selectSavedValue(effort, next.defaultReasoningEffort ?? "");
     }
-    route.disabled = !next.allowed || !next.agentSettingsVersion || Boolean(next.busyOperation);
+    route.disabled = locked || !next.agentSettingsVersion;
     effort.disabled = route.disabled || !available || effort.options.length < 2;
     levels = supported;
     previous = next;
@@ -674,6 +673,7 @@ export function createModelsSettingsController(
     let setupSnap = controller.setup.store.getSnapshot();
     const deployments = setupSnap.providersSnapshot?.deployments ?? [];
     const revision = setupSnap.providersSnapshot?.desired_revision;
+    const busy = Boolean(setupSnap.busyOperation || savingDraft);
     const firstSetup = deployments.length === 0 && !setupSnap.defaultModel;
 
     // Expire delete confirmation modal if revision changed out from under it.
@@ -727,24 +727,26 @@ export function createModelsSettingsController(
       section.append(ro);
     }
 
-    if (
-      setupSnap.providersSnapshot &&
-      (setupSnap.providersSnapshot.applying ||
-        setupSnap.providersSnapshot.applied_revision !== setupSnap.providersSnapshot.desired_revision ||
-        setupSnap.providersSnapshot.diagnostic)
-    ) {
-      const conv = doc.createElement("p");
-      conv.className = "rsi-models-notice";
-      conv.setAttribute("role", "status");
-      conv.textContent =
-        setupSnap.providersSnapshot.diagnostic ??
-        t("settings.models.applyingRevisions", {
-          desired: setupSnap.providersSnapshot.desired_revision,
-          applied: setupSnap.providersSnapshot.applied_revision,
-        });
-      section.append(conv);
+    let application: HTMLParagraphElement | undefined;
+    function syncApplication() {
+      const providers = setupSnap.providersSnapshot;
+      if (!providers || (!providers.applying && !providers.diagnostic &&
+          providers.applied_revision === providers.desired_revision)) {
+        application?.remove();
+        application = undefined;
+        return;
+      }
+      if (!application) {
+        application = doc.createElement("p");
+        application.className = "rsi-models-notice";
+        application.setAttribute("role", "status");
+        sectionHeader.after(application);
+      }
+      application.textContent = providers.diagnostic ?? t("settings.models.applyingRevisions", {
+        desired: providers.desired_revision,
+        applied: providers.applied_revision,
+      });
     }
-
     if (savedDeployment) {
       const savedNotice = doc.createElement("p");
       savedNotice.className = "rsi-models-saved-notice";
@@ -754,15 +756,24 @@ export function createModelsSettingsController(
       section.append(savedNotice);
     }
 
-    const currentEditorDraft = setupSnap.allowed ? activeDraft() : null;
-    const errorText = localValidationError ?? setupSnap.lastDiagnostic;
-    if (errorText && !currentEditorDraft) {
-      const topErr = doc.createElement("p");
-      topErr.className = "rsi-models-error rsi-provider-error";
-      topErr.setAttribute("role", "alert");
-      topErr.tabIndex = -1;
-      topErr.textContent = errorText;
-      section.append(topErr);
+    let editorNotes: HTMLElement | undefined;
+    let error: HTMLParagraphElement | undefined;
+    function syncDiagnostic() {
+      const text = localValidationError ?? setupSnap.lastDiagnostic;
+      if (!text) {
+        error?.remove();
+        error = undefined;
+        return;
+      }
+      if (!error) {
+        error = doc.createElement("p");
+        error.className = "rsi-models-error rsi-provider-error";
+        error.setAttribute("role", "alert");
+        error.tabIndex = -1;
+        if (editorNotes) editorNotes.append(error);
+        else defaultCard.before(error);
+      }
+      error.textContent = text;
     }
 
     const defaultCard = doc.createElement("div");
@@ -772,7 +783,7 @@ export function createModelsSettingsController(
       const hidden = !state.configuredModels.length && !state.defaultModel;
       if (defaultCard.hidden !== hidden) defaultCard.hidden = hidden;
       if (hidden) return;
-      updateDefault ??= mountDefaultModel(defaultCard, panel, controller.setup, lifetime.signal);
+      updateDefault ??= mountDefaultModel(defaultCard, panel, controller.setup, lifetime.signal, busy || !state.allowed);
       updateDefault(state);
     };
     syncDefault(setupSnap);
@@ -824,9 +835,6 @@ export function createModelsSettingsController(
       const editorEl = doc.createElement("div");
       editorEl.className = "rsi-models-editor";
       editorEl.dataset.section = "provider-editor";
-      if (errorText) editorEl.dataset.footerNote = "true";
-
-      const busy = Boolean(setupSnap.busyOperation) || savingDraft === d;
       const isCustomAdd = d.customRoute && !d.baseDefinition;
 
       if (!config.hideTitle) {
@@ -1519,16 +1527,8 @@ export function createModelsSettingsController(
       // Sticky EditorFooter
       const footer = doc.createElement("div");
       footer.className = "rsi-models-editor-footer is-sticky";
-      const notes = doc.createElement("div");
-      notes.className = "rsi-models-editor-notes";
-      if (errorText) {
-        const err = doc.createElement("p");
-        err.className = "rsi-models-error rsi-provider-error";
-        err.setAttribute("role", "alert");
-        err.tabIndex = -1;
-        err.textContent = errorText;
-        notes.append(err);
-      }
+      editorNotes = doc.createElement("div");
+      editorNotes.className = "rsi-models-editor-notes";
 
       const actions = doc.createElement("div");
       actions.className = "rsi-models-editor-actions";
@@ -1590,7 +1590,6 @@ export function createModelsSettingsController(
           const setDefault = d.setAsDefault;
           secretInput.value = "";
           d.keyRevealed = false;
-          opts.rerender();
 
           let completed = false;
           try {
@@ -1656,7 +1655,7 @@ export function createModelsSettingsController(
       }, listeners);
 
       actions.append(cancelBtn, submitBtn);
-      footer.append(notes, actions);
+      footer.append(editorNotes, actions);
       editorEl.append(footer);
       return editorEl;
     };
@@ -1816,7 +1815,7 @@ export function createModelsSettingsController(
             editBtn.className = "rsi-models-btn-secondary";
             editBtn.dataset.action = `edit-provider-${depName}`;
             editBtn.setAttribute("aria-label", t("settings.models.editProvider", { provider: depName }));
-            editBtn.disabled = Boolean(setupSnap.busyOperation);
+            editBtn.disabled = busy;
             editBtn.textContent = t("settings.models.edit");
             editBtn.addEventListener("click", () => {
               savedDeployment = null;
@@ -1840,7 +1839,7 @@ export function createModelsSettingsController(
           delBtn.className = "rsi-models-btn-danger";
           delBtn.dataset.action = `remove-provider-${depName}`;
           delBtn.setAttribute("aria-label", t("settings.models.removeProvider", { provider: depName }));
-          delBtn.disabled = Boolean(setupSnap.busyOperation);
+          delBtn.disabled = busy;
           delBtn.textContent = t("settings.models.remove");
           delBtn.addEventListener("click", () => {
             savedDeployment = null;
@@ -2033,7 +2032,7 @@ export function createModelsSettingsController(
 
         let providerSelectEl: HTMLSelectElement | undefined;
         const syncAddModeLock = () => {
-          const locked = Boolean(controller.setup.store.getSnapshot().busyOperation || savingDraft || activeDiscovery?.pending);
+          const locked = busy || Boolean(activeDiscovery?.pending);
           catalogTab.disabled = locked;
           customTab.disabled = locked;
           if (providerSelectEl) providerSelectEl.disabled = locked;
@@ -2132,7 +2131,7 @@ export function createModelsSettingsController(
         addBtn.type = "button";
         addBtn.className = "rsi-models-add-btn";
         addBtn.dataset.action = "add-provider";
-        addBtn.disabled = Boolean(setupSnap.busyOperation);
+        addBtn.disabled = busy;
         addBtn.append(icon(doc, "add"));
         addBtn.append(t("settings.models.addProvider"));
         addBtn.addEventListener("click", () => {
@@ -2152,9 +2151,14 @@ export function createModelsSettingsController(
       section.append(addBlock);
     }
 
-    // Operation receipts (compact caption lines preserving localization visibility)
-    if (setupSnap.receipts.length > 0) {
-      const recBox = doc.createElement("div");
+    let recBox: HTMLDivElement | undefined;
+    function syncReceipts() {
+      recBox?.remove();
+      if (!setupSnap.receipts.length) {
+        recBox = undefined;
+        return;
+      }
+      recBox = doc.createElement("div");
       recBox.className = "rsi-receipt-list rsi-models-receipts";
       for (const rec of setupSnap.receipts) {
         const item = doc.createElement("div");
@@ -2167,21 +2171,25 @@ export function createModelsSettingsController(
       }
       section.append(recBox);
     }
-
+    syncApplication();
+    syncReceipts();
+    syncDiagnostic();
     panel.append(section);
 
     const stopSetup = controller.setup.store.subscribe(() => {
       if (lifetime.signal.aborted) return;
       const next = controller.setup.store.getSnapshot();
       if (next.allowed !== setupSnap.allowed || (!next.allowed && next.loading !== setupSnap.loading) ||
-          next.busyOperation !== setupSnap.busyOperation || next.lastDiagnostic !== setupSnap.lastDiagnostic ||
-          !sameProviderPage(next.providersSnapshot, setupSnap.providersSnapshot) ||
-          next.receipts !== setupSnap.receipts ||
+          Boolean(next.busyOperation || savingDraft) !== busy ||
+          next.providersSnapshot?.desired_revision !== revision ||
           firstSetup !== (deployments.length === 0 && !next.defaultModel)) {
         return opts.rerender();
       }
       const previous = setupSnap;
       setupSnap = next;
+      if (previous.providersSnapshot !== next.providersSnapshot) syncApplication();
+      if (previous.lastDiagnostic !== next.lastDiagnostic) syncDiagnostic();
+      if (previous.receipts !== next.receipts) syncReceipts();
       syncDefault(next);
       if (previous.credentialByKey !== next.credentialByKey) {
         syncCards();

@@ -13780,6 +13780,36 @@ async function checkProviderLifetime(context, origin, locale) {
       ];
     });
     assert.deepEqual(refreshed,[1,1,true,"test-draft",2,7]);
+    const messages = await name.evaluate(field => {
+      const {setup} = window.__E2E__.controller;
+      const original = setup.store.getSnapshot();
+      field.setSelectionRange(2,7,"backward");
+      setup.pushReceipt("models-list","failed","Cannot list models");
+      const error = document.querySelector(".rsi-models-editor-notes .rsi-provider-error");
+      const receipt = document.querySelector(".rsi-models-receipts .is-failed");
+      const retained = field === document.activeElement;
+      setup.store.setState(s => ({...s, lastDiagnostic:null, receipts:[],
+        providersSnapshot:{...original.providersSnapshot,diagnostic:"Apply failed"}}));
+      const notice = document.querySelector(".rsi-models-section > .rsi-models-notice");
+      const updated = field === document.activeElement;
+      const revision = String(BigInt(original.providersSnapshot.desired_revision) + 1n);
+      setup.store.setState(s => ({...s, providersSnapshot:{...original.providersSnapshot,
+        desired_revision:revision, applied_revision:revision}}));
+      const replacement = document.activeElement;
+      const selection = [replacement.id,replacement.value,replacement.selectionStart,
+        replacement.selectionEnd,replacement.selectionDirection];
+      setup.store.setState(s => ({...s,providersSnapshot:original.providersSnapshot,receipts:original.receipts}));
+      return {
+        retained, updated, selection, error:error?.textContent, receipt:receipt?.textContent,
+        application:notice?.textContent,
+        cleared:!error?.isConnected && !receipt?.isConnected && !notice?.isConnected,
+      };
+    });
+    assert.deepEqual(messages, {
+      retained:true, updated:true, selection:["rsi-prov-deployment","test-draft",2,7,"backward"],
+      error:"Cannot list models", receipt:(locale==="en" ? "Load models" : "加载模型")+" · Cannot list models",
+      application:"Apply failed", cleared:true,
+    });
     const slot=page.locator("#rsi-prov-slot");
     const keyHint=page.locator('[data-section="provider-editor"] .rsi-models-field').first().locator("p");
     const checks=()=>page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.includes("provider-credentials/status/3")).length);
@@ -13915,6 +13945,26 @@ async function checkProviderLifetime(context, origin, locale) {
       if (exit==="cancel") await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
       if (exit==="denied") await page.evaluate(()=>window.__E2E__.controller.setup.store.setState(s=>({...s,allowed:true})));
     }
+    await openSettingsPage(page);
+    await models.click();
+    await page.locator('[data-action="edit-provider-deepseek-prod"]').click();
+    await replace.click();
+    await secret.fill("fixture-key");
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      const {store}=env.controller.setup;
+      const stop=store.subscribe(()=>{
+        if (store.getSnapshot().busyOperation!=="credential-set") return;
+        stop();
+        env.lockedDuringKeyWrite=["[data-setting=default-model]","[data-action=save-provider]"]
+          .map(selector=>document.querySelector(selector)?.disabled);
+      });
+    });
+    await page.locator('[data-action="save-provider"]').click();
+    await page.locator('[data-section="provider-editor"]').waitFor({state:"hidden"});
+    assert.deepEqual(await page.evaluate(()=>window.__E2E__.lockedDuringKeyWrite),[true,true]);
+    await page.keyboard.press("Escape");
+
     for (const [event, revision, result] of [
       ["mismatched", "1", "unknown"],
       ["locked", "2", "confirmed"],

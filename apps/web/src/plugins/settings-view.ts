@@ -1,4 +1,5 @@
 import { SIDEBAR_DRAWER_BREAKPOINT } from "../kernel/dockkit.ts";
+import { focusReplacement } from "../primitives/input-modality.ts";
 import { tabList } from "../primitives/tab-list.ts";
 import { icon } from "../primitives/icon.ts";
 import type { InstalledWorkbenchComposition } from "./core-factories.ts";
@@ -324,24 +325,8 @@ export function createSettingsDialogController(
   const rerender = (reason?: "navigation" | "open") => {
     if (!view) return;
     const {dialogEl, headingText, closeText, topCloseBtnEl, tabsBarEl, panelEl} = view;
-    let priorFocusId = "";
-    let priorFocusAction = "";
-    let priorFocusTab = "";
-    let priorHadFocusInDialog = false;
-    let priorSelStart: number | null = null;
-    let priorSelEnd: number | null = null;
-    if (reason !== "open" && doc.activeElement && dialogEl.contains(doc.activeElement)) {
-      priorHadFocusInDialog = true;
-      const active = doc.activeElement as HTMLElement & {
-        selectionStart?: number | null;
-        selectionEnd?: number | null;
-      };
-      priorFocusId = active.id || "";
-      priorFocusAction = active.dataset?.action || "";
-      priorFocusTab = active.dataset?.settingsTab || "";
-      if (typeof active.selectionStart === "number") priorSelStart = active.selectionStart;
-      if (typeof active.selectionEnd === "number") priorSelEnd = active.selectionEnd;
-    }
+    const prior = reason === "open" ? null : doc.activeElement;
+    const restore = prior instanceof HTMLElement && dialogEl.contains(prior);
 
     const sections = slots.contributionsFor("settings.section");
     const previousTab = activeTab;
@@ -407,38 +392,19 @@ export function createSettingsDialogController(
       unmountSection = release;
     } else if (reason !== "navigation") updateModels?.();
 
-    if (view?.dialogEl === dialogEl && priorHadFocusInDialog) {
-      if (dialogEl.contains(doc.activeElement)) return;
-      let target: HTMLElement | null = null;
-      if (priorFocusTab || previousTab !== activeTab) {
-        target = selectedTab() ?? null;
-      } else if (priorFocusId) {
-        target = dialogEl.querySelector<HTMLElement>(`#${CSS.escape(priorFocusId)}:not([disabled])`);
-      }
-      if (!target && priorFocusAction) {
-        target = dialogEl.querySelector<HTMLElement>(
-          `[data-action="${CSS.escape(priorFocusAction)}"]:not([disabled])`,
-        );
-      }
-      if (!target) {
-        target = topCloseBtnEl;
-      }
-      if (target && typeof target.focus === "function") {
-        target.focus({ preventScroll: true });
-        const maybeInput = target as HTMLInputElement;
-        if (
-          priorSelStart !== null &&
-          priorSelEnd !== null &&
-          typeof maybeInput.setSelectionRange === "function"
-        ) {
-          try {
-            maybeInput.setSelectionRange(priorSelStart, priorSelEnd);
-          } catch {
-            // Some input types (e.g. checkbox) do not support selection ranges.
-          }
-        }
-      }
+    if (!restore || view?.dialogEl !== dialogEl || dialogEl.contains(doc.activeElement)) return;
+    let target: HTMLElement | null = null;
+    if (prior.dataset.settingsTab || previousTab !== activeTab) {
+      target = selectedTab() ?? null;
+    } else if (prior.id) {
+      target = dialogEl.querySelector<HTMLElement>(`#${CSS.escape(prior.id)}:not([disabled])`);
     }
+    if (!target && prior.dataset.action) {
+      target = dialogEl.querySelector<HTMLElement>(
+        `[data-action="${CSS.escape(prior.dataset.action)}"]:not([disabled])`,
+      );
+    }
+    focusReplacement(prior, target ?? topCloseBtnEl, {preventScroll:true});
   };
 
   return {
