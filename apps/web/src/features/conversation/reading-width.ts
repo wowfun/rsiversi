@@ -68,11 +68,10 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   }
 
   let active = false;
-  let widthApplied = false;
   let endInsetPx = 0;
-  let columnWidth = stage.clientWidth;
-  let viewportWidth = columnWidth;
-  let resolvedWidth = resolveReadingWidth(columnWidth, null);
+  let columnWidth = 0;
+  let viewportWidth = 0;
+  let resolvedWidth = DEFAULT_MIN;
   let rafId: number | null = null;
 
   interface DragState {
@@ -110,7 +109,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
   refreshLabels();
 
   function applyWidthToDom(widthPx = resolveReadingWidth(columnWidth, active ? drag?.width ?? savedPreference : null)): void {
-    widthApplied = true;
+    if (!columnWidth) return;
     resolvedWidth = widthPx;
     const maxWidth = computeMaxReadingWidth(columnWidth);
     if (active && (savedPreference !== null || drag !== null)) {
@@ -297,7 +296,7 @@ export function createReadingWidthController(options: ReadingWidthOptions): Read
       leftHandle.hidden = !active;
       rightHandle.hidden = !active;
       if (!active && drag) return finishDrag(false);
-      if (!widthApplied || savedPreference !== null) applyWidthToDom();
+      if (savedPreference !== null) applyWidthToDom();
     },
     setEndInset(insetPx: number) {
       if (endInsetPx === insetPx) return;

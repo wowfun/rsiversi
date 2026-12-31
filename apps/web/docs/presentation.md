@@ -685,8 +685,9 @@ drawer with Escape or the backdrop returns focus to its toggle in
 the current header or window menu.
 
 In expanded navigation the panel shortcuts share a vertical scroll area with
-the session directory or inline session search. Closing inline search restores
-the shortcut scroll position and the directory’s visible row. On coarse
+the session directory or inline session search. Only a mounted directory
+provides a scroll position. Closing inline search restores the shortcut
+scroll position and the directory’s visible row. On coarse
 pointers the sidebar toggle, shortcuts and pins have independent 44 × 44
 CSS pixel targets, clear of the resize handle and open shortcuts menu.
 The shortcuts can scroll out of view to make room for rows. Keep the brand, New Session and footer outside this
@@ -4662,9 +4663,11 @@ Active Chat conversations mount dual-side reading-width drag handles
 the conversation stage margins (`CONTENT_MIN = 640`, `CONTENT_EDGE_BUDGET = 176`,
 `maxWidth = clamp(680, columnWidth - 176, 4096)`, default adaptive
 `clamp(680px, 64%, 880px)`). Handles are excluded on blank Hero views, in
-Trajectory mode, and in embedded conversation mounts. The column size
-observer supplies the reading controls, Session panel and Turn outline.
-Until a visible width is known the panel has no docking space. Transcript
+Trajectory mode, and in embedded conversation mounts. The scroll port's
+size observer supplies the first and subsequent widths
+for the reading controls, Session panel and Turn outline. Mounting the
+workbench does not force a layout to sample an incomplete column. Until a
+visible width is known the panel has no docking space. Transcript
 updates reuse the measured width. Resizing within a docking or outline
 visibility range leaves the existing controls and keyboard focus in place.
 The 24px strips retain a quiet 2px glow with a 16px solid core and 28px

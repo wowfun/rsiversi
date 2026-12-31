@@ -540,6 +540,28 @@ function createMockStorage(initial = {}) {
 // 1. Reading-Width Handles — All 6 Mandatory Tests
 // =========================================================================
 
+test("the first visible measurement applies a pending preference without measuring a partial mount", () => {
+  const { doc, win } = createFakeDoc();
+  const stage = doc.createElement("div");
+  Object.defineProperty(stage, "clientWidth", {get() { assert.fail("synchronous column layout"); }});
+  const widths = [];
+  const rw = createReadingWidthController({
+    doc, stage, scrollPort: stage, storage: null,
+    onWidthChange: (...sizes) => widths.push(sizes),
+  });
+  rw.setActive(true);
+  rw.resize(0, 0);
+  win.dispatchEvent({type:"storage", key:READING_WIDTH_STORAGE_KEY, newValue:"976"});
+  assert.deepEqual(widths, []);
+  assert.equal(rw.getColumnWidth(), 0);
+  rw.resize(1400, 1392);
+  rw.resize(1400, 1392);
+  assert.deepEqual(widths, [[1392, 976]]);
+  assert.equal(rw.rightHandle.getAttribute("aria-valuenow"), "976");
+  assert.equal(stage.style.getPropertyValue("--rsi-user-width"), "976px");
+  rw.dispose();
+});
+
 test("reading-width #1: dual-side drag uses 2x symmetric when centered and 1x when panel docked", () => {
   const { doc } = createFakeDoc();
   const stage = doc.createElement("div");
@@ -547,8 +569,8 @@ test("reading-width #1: dual-side drag uses 2x symmetric when centered and 1x wh
   doc.body.append(stage);
   const storage = createMockStorage();
 
-  stage.clientWidth = 1400;
   const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
+  rw.resize(1400, 1400);
   rw.setActive(true);
   // Default width at 1400px: clamp(680, 1400 * 0.64 = 896, 880) = 880
   assert.equal(rw.getResolvedWidth(), 880);
@@ -584,8 +606,8 @@ test("reading-width #2: keyboard resize, reset, ARIA separator attributes, and e
   const stage = doc.createElement("div");
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage();
-  stage.clientWidth = 1400;
   const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
+  rw.resize(1400, 1400);
   rw.setActive(true);
 
   assert.equal(rw.rightHandle.getAttribute("role"), "separator");
@@ -629,8 +651,8 @@ test("reading-width #3: Escape cancel mid-drag restores pre-drag width with zero
   const stage = doc.createElement("div");
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage({ [READING_WIDTH_STORAGE_KEY]: "900" });
-  stage.clientWidth = 1400;
   const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
+  rw.resize(1400, 1400);
   rw.setActive(true);
   assert.equal(rw.getResolvedWidth(), 900);
 
@@ -648,13 +670,13 @@ test("reading-width #3: Escape cancel mid-drag restores pre-drag width with zero
 test("reading handles coalesce input and use local pointer coordinates without layout reads", () => {
   const {doc} = createFakeDoc();
   const stage = doc.createElement("div");
-  stage.clientWidth = 1400;
   let reads = 0;
   const rect = () => { reads++; return {top:20, height:500, width:1400}; };
   stage.getBoundingClientRect = rect;
   const rw = createReadingWidthController({doc, stage, scrollPort:stage, storage:null});
   const handle = rw.rightHandle;
   handle.getBoundingClientRect = rect;
+  rw.resize(1400, 1400);
   rw.setActive(true);
   const frames = [];
   doc.defaultView.requestAnimationFrame = cb => frames.push(cb);
@@ -679,9 +701,9 @@ test("reading handles coalesce input and use local pointer coordinates without l
 test("a released drag includes the last unpainted movement", () => {
   const {doc} = createFakeDoc();
   const stage = doc.createElement("div");
-  stage.clientWidth = 1400;
   const storage = createMockStorage();
   const rw = createReadingWidthController({doc, stage, scrollPort:stage, storage});
+  rw.resize(1400, 1400);
   rw.setActive(true);
   rw.rightHandle.dispatchEvent({type:"pointerdown", button:0, pointerId:1, clientX:500, clientY:0});
   rw.rightHandle.dispatchEvent({type:"pointerup", pointerId:1, clientX:515});
@@ -693,8 +715,8 @@ test("a released drag includes the last unpainted movement", () => {
 test("changing dock mode applies the new scale only to subsequent movement", () => {
   const {doc} = createFakeDoc();
   const stage = doc.createElement("div");
-  stage.clientWidth = 1400;
   const rw = createReadingWidthController({doc, stage, scrollPort:stage, storage:null});
+  rw.resize(1400, 1400);
   rw.setActive(true);
   rw.setEndInset(348);
   const send = (type, clientX) => rw.leftHandle.dispatchEvent({type, pointerId:3, button:0, clientX, clientY:40});
@@ -714,8 +736,8 @@ test("reading-width #4: click without movement produces zero storage writes", ()
   const stage = doc.createElement("div");
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage();
-  stage.clientWidth = 1400;
   const rw = createReadingWidthController({ doc, stage, scrollPort, storage });
+  rw.resize(1400, 1400);
   rw.setActive(true);
 
   rw.rightHandle.dispatchEvent({ type: "pointerdown", button: 0, pointerId: 1, clientX: 500, clientY: 100 });
@@ -731,11 +753,11 @@ test("reading-width #5: narrow-then-widen clamps visually without mutating saved
   const stage = doc.createElement("div");
   const scrollPort = doc.createElement("div");
   const storage = createMockStorage({ [READING_WIDTH_STORAGE_KEY]: "1100" });
-  stage.clientWidth = 1400;
   const widths = [];
   const rw = createReadingWidthController({ doc, stage, scrollPort, storage,
     onWidthChange: (available, reading) => widths.push([available, reading]),
   });
+  rw.resize(1400, 1400);
   rw.setActive(true);
   assert.equal(rw.getResolvedWidth(), 1100);
 
@@ -769,7 +791,6 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
   assert.equal(computeMaxReadingWidth(5120), 4096);
   assert.equal(computeMaxReadingWidth(800), resolveReadingWidth(800, null));
 
-  stage.clientWidth = 1400;
   const widths = [];
   const rw = createReadingWidthController({ doc, stage, scrollPort, storage,
     onWidthChange: (available, reading) => widths.push([available, reading]),
@@ -781,6 +802,7 @@ test("reading-width #6: reopen persistence, blank/trajectory exclusion, and whee
 
   // Active (Chat session): restored from storage
   rw.setActive(true);
+  rw.resize(1400, 1400);
   assert.equal(rw.leftHandle.hidden, false);
   assert.equal(stage.style.getPropertyValue("--rsi-user-width"), "1020px");
 

@@ -2281,7 +2281,7 @@ export function mountWorkbenchApp(
     const focused = doc.activeElement instanceof HTMLElement && region.contains(doc.activeElement) ? doc.activeElement : null;
     if (directoryOnly) workspaceBrowser.render();
     else {
-      const scrollTop = directory.scrollTop;
+      const scrollTop = directory.isConnected ? directory.scrollTop : 0;
       renderSidebarFrame();
       service.place();
       if (scrollTop) directory.scrollTop = scrollTop;

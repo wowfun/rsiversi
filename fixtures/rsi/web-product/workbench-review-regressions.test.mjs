@@ -18054,7 +18054,17 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
   // This scenario changes the persisted directory grouping.
   const page = await browser.newPage({locale, userAgent, viewport:{width:1440, height:900}});
   try {
+    await page.addInitScript(() => {
+      const top = Object.getOwnPropertyDescriptor(Element.prototype, "scrollTop");
+      window.detachedDirectoryReads = 0;
+      Object.defineProperty(Element.prototype, "scrollTop", {...top, get() {
+        if (!this.isConnected && this.matches(".rsi-session-scroll")) window.detachedDirectoryReads++;
+        return top.get.call(this);
+      }});
+    });
     await openWorkbench(page, origin);
+    assert.equal(await page.evaluate(() => window.detachedDirectoryReads), 0,
+      "initial navigation must not force layout to sample a detached directory");
     const row = page.locator('.rsi-session-item[data-session-id="sess_a"]');
     await row.waitFor();
     const title = row.locator(".rsi-session-title");
