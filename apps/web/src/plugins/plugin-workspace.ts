@@ -575,7 +575,9 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   };
 
   function syncHeaderRefresh() {
-    const busy = inventoryMessage === "plugin.state.loading" && !(activeSubView && sectionRefresh[activeSubView]);
+    const local = activeSubView && sectionRefresh[activeSubView];
+    const busy = !local && inventoryMessage === "plugin.state.loading";
+    topRefresh.title = topRefresh.ariaLabel = t(local ? "tasks.refresh" : "plugins.refreshHostStatus");
     topRefresh.ariaBusy = topRefresh.ariaDisabled = busy ? "true" : null;
   }
 
@@ -1136,7 +1138,7 @@ export function mountPluginWorkspace(container: HTMLElement, controller: Workben
   function labels() {
     title.textContent = t("nav.plugins");
     topRefreshLabel.textContent = t("tasks.refresh");
-    topRefresh.setAttribute("aria-label", t("tasks.refresh"));
+    syncHeaderRefresh();
     addBtnLabel.textContent = t("plugins.addPlugin");
     addBtn.setAttribute("aria-label", t("plugins.addPlugin"));
     addCaret.setAttribute("aria-label", t("plugins.addMethod"));

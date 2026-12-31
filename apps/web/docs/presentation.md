@@ -4142,8 +4142,11 @@ control is gone. These actions need no inventory refresh.
 
 Expanding the disclosure reads its first page on demand. Collapsing it and
 returning in the same workspace preserves the current page. Refresh reads
-that page again. The header Refresh action opens the disclosure and
-requests one page, even when the first read fails immediately. While that
+that page again. The header Refresh action names Host plugin status in its tooltip and
+accessible label when it opens the disclosure. It requests one page,
+even when the first read fails immediately. If a detail is selected,
+keep the summary visible while focused so a keyboard user can collapse
+and reopen the same page without leaving the detail. While that
 read is pending, the header action indicates it is busy without losing focus.
 Sections with their own refresh action remain available.
 Keep the last successful rows visible while refreshing or paging and on

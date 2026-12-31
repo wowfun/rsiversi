@@ -709,6 +709,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "pluginSettings.filter": "筛选插件设置",
     "pluginSettings.resize": "调整插件列表宽度",
     "pluginSettings.noMatch": "没有匹配的设置。",
+    "plugins.refreshHostStatus": "刷新宿主插件运行状态",
     "plugins.installed": "已安装",
     "pluginSettings.title": "内置插件配置",
     "pluginSettings.extensions": "已安装扩展",

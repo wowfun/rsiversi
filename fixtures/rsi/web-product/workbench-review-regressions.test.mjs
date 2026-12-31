@@ -24218,8 +24218,17 @@ async function checkPlugins(page, locale, compact) {
     await headerRefresh.evaluate(button => button.click());
     await main.locator('[data-plugin-tab="workspace"]').click();
     assert(await headerRefresh.isEnabled());
+    assert.equal(await headerRefresh.getAttribute("aria-label"), locale === "en" ? "Refresh" : "刷新");
+    await inventory.press("Space");
+    await host.locator("summary:focus").waitFor({timeout:2000});
+    assert(await message.isHidden());
+    await page.keyboard.press("Enter");
+    await message.waitFor();
     await main.locator('[data-plugin-tab="installed"]').click();
     assert(await headerRefresh.isDisabled());
+    const refreshStatus = locale === "en" ? "Refresh Host plugin status" : "刷新宿主插件运行状态";
+    assert.equal(await headerRefresh.getAttribute("aria-label"), refreshStatus);
+    assert.equal(await headerRefresh.getAttribute("title"), refreshStatus);
     await releaseRead('fail');
     await failed.waitFor();
     assert.equal(await inventoryReads(), firstRead + 1);

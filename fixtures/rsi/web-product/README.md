@@ -253,8 +253,10 @@ itself negotiates the service connection.
   without receiving model or application credentials.
   The browser interaction test checks that Host plugin inventory is requested
   when the status disclosure opens. Opening it from the header must make a
-  single request even on immediate failure. Check focus, busy state and
-  distinct touch targets for Refresh and both Add actions.
+  single request even on immediate failure. With a detail selected, check
+  the Refresh label and keep keyboard focus when collapsing and reopening
+  Host plugin status. Check busy state and distinct touch targets for
+  Refresh and both Add actions.
   Exercise explicit refresh and paging
   from the keyboard, retained rows after a failed read or malformed reply,
   duplicate activation during a read and focus when a response arrives

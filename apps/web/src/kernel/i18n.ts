@@ -714,6 +714,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "pluginSettings.filter": "Filter plugin settings",
     "pluginSettings.resize": "Resize plugin list",
     "pluginSettings.noMatch": "No matching settings.",
+    "plugins.refreshHostStatus": "Refresh Host plugin status",
     "plugins.installed": "Installed",
     "pluginSettings.title": "Built-in plugin settings",
     "pluginSettings.extensions": "Extensions",

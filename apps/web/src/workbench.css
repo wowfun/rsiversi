@@ -13055,7 +13055,7 @@ button.rsi-history-notice { cursor: pointer; }
   font-weight: 400;
   color: var(--rsi-text-tertiary);
 }
-#rsi-plugins-installed[data-mobile-detail="true"] .rsi-plugin-status:not([open]) {
+#rsi-plugins-installed[data-mobile-detail="true"] .rsi-plugin-status:not([open], :focus-within) {
   display: none;
 }
 .rsi-mine-detail-inner {
