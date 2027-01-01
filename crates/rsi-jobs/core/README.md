@@ -28,6 +28,10 @@ Explicit background starts publish directly. The producer's existing waiter
 delivers uncollected background completion outside the registry lock.
 Scope and producer teardown suppress delivery.
 
+A producer can use `MAXIMUM_JOB_TOOL_STREAM_BYTES` to tell whether a
+complete stream fits the [Job Tools](../tools/README.md) inline. This limit
+does not reduce the producer's retained bytes or change raw read offsets.
+
 An output observer can bind a known job and origin, or find the first
 visible job for the invoking Tool effect within its exact scope. The
 binding returns its process-local identity and change receivers. An

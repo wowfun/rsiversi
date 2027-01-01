@@ -2059,7 +2059,7 @@ async fn full_output_then_chat(
         0 => tool_call_response(
             "large-bash",
             "bash",
-            &serde_json::json!({"command":"printf 'prefix 中😀'; head -c 100000 /dev/zero | tr '\\0' x; printf suffix; exit 7"}),
+            &serde_json::json!({"command":"printf 'prefix 中😀'; head -c 100000 /dev/zero | tr '\\0' x; printf suffix; printf warning >&2; exit 7"}),
         ),
         1 | 2 => {
             let feedback = tool_message(&request, "large-bash")["content"]
@@ -2182,8 +2182,22 @@ async fn model_reads_full_command_output_across_raw_utf8_page_boundaries() {
     assert_eq!(second["fact"]["result"]["value"]["offset"], 12);
     assert_eq!(second["fact"]["result"]["value"]["next_offset"], 20);
     let bash = durable_tool_result(&lines, "large-bash");
-    assert_eq!(bash["fact"]["result"]["value"]["exit_code"], 7);
-    assert_eq!(bash["fact"]["result"]["is_error"], false);
+    let result = &bash["fact"]["result"];
+    let stdout = &result["value"]["stdout"];
+    let stderr = &result["value"]["stderr"];
+    assert!(stdout["full_output"].is_string());
+    assert_eq!(stderr["text"], "warning");
+    assert!(stderr["full_output"].is_null());
+    // Output recovery keeps the raw stream. The preview policy also
+    // retains the exact rendered result before shortening it for the model.
+    let spills = result["spills"].as_array().unwrap();
+    assert_eq!(spills.len(), 2);
+    assert_eq!(spills[0]["locator"], stdout["full_output"]);
+    assert_eq!(spills[0]["bytes"], 100_020);
+    assert_ne!(spills[1]["locator"], stdout["full_output"]);
+    assert!(spills[1]["bytes"].as_u64().unwrap() > stdout["text"].as_str().unwrap().len() as u64);
+    assert_eq!(result["value"]["exit_code"], 7);
+    assert_eq!(result["is_error"], false);
     http.abort();
 }
 

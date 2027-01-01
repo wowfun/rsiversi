@@ -54,11 +54,22 @@ impl fmt::Debug for NativeLaunch {
     }
 }
 
+/// Optional complete-stream recovery for a batch process.
+#[derive(Clone, Debug)]
+pub struct ProcessCapture {
+    /// Scope in which to publish each complete stream.
+    pub sink: Arc<dyn rsi_spill::CaptureSink>,
+    /// Pure, nonblocking predicate over the entire retained stream at EOF.
+    /// If it returns true the caller needs no extra copy. Omit for full
+    /// capture. A stream that overflows its tail always starts capture.
+    pub inline: Option<fn(&[u8]) -> bool>,
+}
+
 /// Fully specified managed-process request after Sandbox confinement.
 #[derive(Clone, Debug)]
 pub struct ProcessSpec<P = NativeLaunch> {
-    /// Optional scope-bound complete-output capture; independent of retained tails.
-    pub capture: Option<Arc<dyn rsi_spill::CaptureSink>>,
+    /// Scope and caller's need for complete-output recovery.
+    pub capture: Option<ProcessCapture>,
     /// Exact confined executable, argv, cwd, and enforcement evidence.
     pub process: P,
     /// Exact batch bytes written to stdin before it is closed.

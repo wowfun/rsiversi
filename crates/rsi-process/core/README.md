@@ -66,10 +66,13 @@ an unkillable host task was contained. Capture remains reserved while the
 owning `ManagedProcess` and its readable tail are retained, even after
 settlement or failure.
 
-Batch requests accept an optional scope-bound [Spill capture sink](../../rsi-spill/core/README.md).
-Process forwards raw stdout/stderr before tail truncation and exposes a typed
-completed reference only after the entire stream closes. A missing reference
-means capture is pending, disabled or unavailable; it never means an empty stream.
+Batch requests can supply a scope-bound [Spill sink](../../rsi-spill/core/README.md)
+for all nonempty streams or just those the caller cannot reproduce inline.
+In the latter case the caller supplies a pure test of one complete retained
+stream. Process forwards the original bytes before the first tail truncation,
+or at EOF if the complete stream fails that test. A completed reference is
+available only after the stream closes. Its absence says nothing about the
+number of bytes produced.
 Process owns no cache paths, Session scope, retention policy or read authority.
 
 `DuplexProcess` is a separate Local contract for ongoing byte protocols. Its

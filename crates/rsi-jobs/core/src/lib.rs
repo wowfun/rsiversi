@@ -31,6 +31,8 @@ pub const DEFAULT_MAXIMUM_RETAINED_JOBS_PER_SCOPE: usize = 256;
 pub const DEFAULT_MAXIMUM_RETAINED_JOBS: usize = 1_024;
 /// Maximum records returned by one exact-scope list.
 pub const MAXIMUM_JOBS_PER_LIST: usize = 256;
+/// Most raw bytes the Job Tools return inline for either output stream.
+pub const MAXIMUM_JOB_TOOL_STREAM_BYTES: usize = 128 * 1024;
 
 /// Generic bounded owner identity used for isolated authority and cleanup.
 ///

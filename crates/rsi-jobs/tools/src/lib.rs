@@ -22,7 +22,6 @@ use std::time::Duration;
 const DEFAULT_JOB_OUTPUT_TIMEOUT_MS: u64 = 120_000;
 const MAXIMUM_JOB_OUTPUT_TIMEOUT_MS: u64 = 570_000;
 const JOB_OUTPUT_TOOL_TIMEOUT_MS: u64 = 600_000;
-const MAXIMUM_MODEL_STREAM_BYTES: usize = 128 * 1024;
 
 /// Ordinary factory for the generic Jobs control-tool batch.
 #[derive(Clone, Debug, Default)]
@@ -371,7 +370,10 @@ fn job_read_result(read: JobRead, wait_timed_out: bool) -> rsi_tools_protocol::R
 }
 
 fn project_stream(mut read: JobOutputRead) -> JobOutputRead {
-    let start = read.bytes.len().saturating_sub(MAXIMUM_MODEL_STREAM_BYTES);
+    let start = read
+        .bytes
+        .len()
+        .saturating_sub(rsi_jobs::MAXIMUM_JOB_TOOL_STREAM_BYTES);
     if start > 0 {
         read.bytes.drain(..start);
         read.oldest_offset = read.next_offset.saturating_sub(read.bytes.len() as u64);

@@ -131,6 +131,69 @@ async fn raw_tail_reads_use_global_offsets_and_report_an_expired_cursor() {
 }
 
 #[tokio::test]
+async fn conditional_capture_preserves_wrapped_prefix_and_non_inline_bytes() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (runtime, fiber, process) = activated_with_spill(
+        json!({"capture_output": true}),
+        &temporary.path().canonicalize().unwrap().join("cache"),
+    )
+    .await;
+    let store = runtime
+        .root()
+        .lookup_local::<rsi_spill::SpillStoreContract>()
+        .unwrap();
+    let scope = SpillScope::new("test", "conditional");
+    let sink = store.scope(scope.clone());
+    let retained = Arc::downgrade(&sink);
+    let spawn = |script| {
+        let mut request = spec(script, 70_000);
+        request.capture = Some(rsi_process::ProcessCapture {
+            sink: sink.clone(),
+            inline: Some(|bytes| std::str::from_utf8(bytes).is_ok()),
+        });
+        process.spawn(request)
+    };
+    let small = spawn("printf hello; head -c 70000 /dev/zero >&2")
+        .await
+        .unwrap();
+    assert_eq!(small.wait().await.unwrap().exit_code, Some(0));
+    for stream in [small.stdout(), small.stderr()] {
+        let read = stream.read_from(0).unwrap();
+        assert!(!read.lossy);
+        assert!(read.full_output.is_none());
+    }
+    assert!(store.is_clean(&scope).await.unwrap());
+
+    let managed =
+        spawn("printf prefix; head -c 100000 /dev/zero; printf suffix; printf '\\377' >&2")
+            .await
+            .unwrap();
+    assert_eq!(managed.wait().await.unwrap().exit_code, Some(0));
+    drop(sink);
+    assert!(retained.upgrade().is_none(), "finished tails kept the sink");
+    let read = managed.stdout().read_from(0).unwrap();
+    assert_eq!(read.oldest_offset, 30_012);
+    assert!(read.lossy);
+    let reference = read.full_output.unwrap();
+    let mut expected = b"prefix".to_vec();
+    expected.resize(100_006, 0);
+    expected.extend_from_slice(b"suffix");
+    for (offset, size) in [(0, 65_536), (65_536, 34_476)] {
+        let page = store
+            .read(&reference.locator, offset as u64, size)
+            .await
+            .unwrap();
+        assert_eq!(page.bytes.as_ref(), &expected[offset..offset + size]);
+    }
+    let stderr = managed.stderr().read_from(0).unwrap();
+    assert!(!stderr.lossy);
+    let id = stderr.full_output.unwrap().locator;
+    assert_eq!(store.read(&id, 0, 8).await.unwrap().bytes.as_ref(), b"\xff");
+    drop((small, managed, process));
+    assert!(fiber.dispose().await.is_clean());
+}
+
+#[tokio::test]
 async fn complete_cache_keeps_bytes_before_the_tail_without_changing_process_outcomes() {
     let temporary = tempfile::tempdir().unwrap();
     let runtime = Runtime::default();

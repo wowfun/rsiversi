@@ -84,8 +84,13 @@ boundary distinction applies to abrupt host death: Bubblewrap plans use
 no process-external supervisor and therefore no crash-containment guarantee.
 
 `capture_output` optionally requires the shared Spill provider and supplies its
-generation-scoped sink to batch calls without an explicit sink. Both Unix and
-Windows feed raw bytes before tail truncation. Queue pressure, disk errors and
+generation-scoped sink for all nonempty streams of batch calls without an
+explicit sink. On Unix and Windows, an empty stream never opens a capture.
+For [conditional capture](../core/README.md), the unwritten prefix already
+resides in the tail. The first overflowing chunk sends that prefix and the new
+bytes in order, before the ring wraps. No second buffer is reserved. Settled
+tails keep only the published reference and release the sink and writer.
+Queue pressure, disk errors and
 stream overflow abandon only the complete capture; command outcomes and tails
 remain available. After successful pipe settlement, publication waits at most
 250 ms independently of pipe-drain grace. Failed settlement abandons both captures.

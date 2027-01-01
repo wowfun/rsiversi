@@ -1,13 +1,15 @@
 //! Shared bounded byte-tail ring buffer and spill continuation for subprocess output.
 
-use rsi_process::{OutputChanges, ProcessError, ProcessOutput, ProcessRead, Result};
+use rsi_process::{
+    OutputChanges, ProcessCapture, ProcessError, ProcessOutput, ProcessRead, Result,
+};
+use rsi_spill::{MAXIMUM_SPILL_READ_BYTES, SpillCapture, SpillRef};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 pub(crate) struct Tail<R> {
     changes: OutputChanges,
-    pub(crate) capture: Option<Arc<dyn rsi_spill::SpillCapture>>,
     pub(crate) maximum: usize,
     inner: Mutex<ByteTail>,
     pub(crate) reservation: Arc<R>,
@@ -18,9 +20,54 @@ struct ByteTail {
     bytes: Box<[u8]>,
     end: usize,
     total: u64,
+    capture: Capture,
+}
+
+#[derive(Debug, Default)]
+enum Capture {
+    #[default]
+    None,
+    Waiting(ProcessCapture),
+    Writing(Arc<dyn SpillCapture>),
+    Complete(SpillRef),
+}
+
+impl Capture {
+    // Before the first overflow the prefix lies contiguously in the ring.
+    fn start(plan: &ProcessCapture, prefix: &[u8]) -> Option<Arc<dyn SpillCapture>> {
+        let spill = plan.sink.capture()?;
+        for chunk in prefix.chunks(MAXIMUM_SPILL_READ_BYTES) {
+            if !spill.push(chunk) {
+                return None;
+            }
+        }
+        Some(spill)
+    }
+
+    fn reference(&self) -> Option<SpillRef> {
+        match self {
+            Self::Complete(reference) => Some(reference.clone()),
+            _ => None,
+        }
+    }
 }
 
 impl ByteTail {
+    fn capture(&mut self, chunk: &[u8]) {
+        if let Capture::Waiting(plan) = &self.capture {
+            if plan.inline.is_some() && self.end + chunk.len() <= self.bytes.len() {
+                return;
+            }
+            self.capture = Capture::start(plan, &self.bytes[..self.end])
+                .map_or(Capture::None, Capture::Writing);
+        }
+        if let Capture::Writing(spill) = &self.capture
+            && !spill.push(chunk)
+        {
+            self.capture = Capture::None;
+        }
+    }
+
     fn suffix(&self, count: u64) -> Vec<u8> {
         let count = usize::try_from(count).expect("suffix fits the retained buffer");
         if count <= self.end {
@@ -43,15 +90,15 @@ impl<R> Tail<R> {
     pub(crate) fn with_capture(
         maximum: usize,
         reservation: Arc<R>,
-        capture: Option<Arc<dyn rsi_spill::SpillCapture>>,
+        capture: Option<ProcessCapture>,
     ) -> Self {
         assert!(maximum > 0, "capture tail requires a nonzero bound");
         Self {
             changes: OutputChanges::default(),
-            capture,
             maximum,
             inner: Mutex::new(ByteTail {
                 bytes: vec![0; maximum].into_boxed_slice(),
+                capture: capture.map_or(Capture::None, Capture::Waiting),
                 ..ByteTail::default()
             }),
             reservation,
@@ -62,16 +109,10 @@ impl<R> Tail<R> {
     pub(crate) fn disabled(reservation: Arc<R>) -> Self {
         Self {
             changes: OutputChanges::default(),
-            capture: None,
             maximum: 0,
             inner: Mutex::default(),
             reservation,
         }
-    }
-
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) fn set_capture(&mut self, capture: Option<Arc<dyn rsi_spill::SpillCapture>>) {
-        self.capture = capture;
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -80,17 +121,12 @@ impl<R> Tail<R> {
     }
 
     pub(crate) fn push(&self, chunk: &[u8]) -> Result<()> {
-        if let Some(capture) = &self.capture {
-            capture.push(chunk);
-        }
-        let mut inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut inner = self.lock();
         inner.total = inner
             .total
             .checked_add(chunk.len() as u64)
             .ok_or_else(|| ProcessError::Io("process output offset overflow".into()))?;
+        inner.capture(chunk);
         let end = inner.end;
         if chunk.len() >= self.maximum {
             inner
@@ -110,6 +146,49 @@ impl<R> Tail<R> {
         self.changes.notify();
         Ok(())
     }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ByteTail> {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn settle(&self, drained: bool) -> Option<Arc<dyn SpillCapture>> {
+        let mut inner = self.lock();
+        match std::mem::take(&mut inner.capture) {
+            Capture::Writing(spill) if drained => Some(spill),
+            Capture::Writing(spill) => {
+                spill.abandon();
+                None
+            }
+            Capture::Waiting(plan) if drained && inner.end != 0 => {
+                let bytes = &inner.bytes[..inner.end];
+                if plan.inline.is_some_and(|inline| inline(bytes)) {
+                    return None;
+                }
+                Capture::start(&plan, bytes)
+            }
+            _ => None,
+        }
+    }
+
+    async fn publish(&self, spill: Arc<dyn SpillCapture>) {
+        if let Some(reference) = spill.finish().await {
+            self.lock().capture = Capture::Complete(reference);
+        }
+    }
+
+    // Publication has its own deadline, independent of pipe-drain grace.
+    pub(crate) async fn settle_pair(stdout: &Self, stderr: &Self, drained: bool) {
+        match (stdout.settle(drained), stderr.settle(drained)) {
+            (Some(out), Some(err)) => {
+                tokio::join!(stdout.publish(out), stderr.publish(err));
+            }
+            (Some(out), None) => stdout.publish(out).await,
+            (None, Some(err)) => stderr.publish(err).await,
+            (None, None) => {}
+        }
+    }
 }
 
 impl<R: Debug + Send + Sync + 'static> ProcessOutput for Tail<R> {
@@ -123,28 +202,19 @@ impl<R: Debug + Send + Sync + 'static> ProcessOutput for Tail<R> {
                 "invalid process peek bound".into(),
             ));
         }
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inner = self.lock();
         let length = inner.total.min(maximum.min(self.maximum) as u64);
         Ok(ProcessRead {
             bytes: inner.suffix(length),
             oldest_offset: inner.total - length,
             next_offset: inner.total,
             lossy: inner.total > length,
-            full_output: self
-                .capture
-                .as_ref()
-                .and_then(|capture| capture.reference()),
+            full_output: inner.capture.reference(),
         })
     }
 
     fn read_from(&self, offset: u64) -> Result<ProcessRead> {
-        let inner = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inner = self.lock();
         if offset > inner.total {
             return Err(ProcessError::InvalidInput(
                 "process output offset exceeds the stream tail".into(),
@@ -156,10 +226,7 @@ impl<R: Debug + Send + Sync + 'static> ProcessOutput for Tail<R> {
             oldest_offset,
             next_offset: inner.total,
             lossy: offset < oldest_offset,
-            full_output: self
-                .capture
-                .as_ref()
-                .and_then(|capture| capture.reference()),
+            full_output: inner.capture.reference(),
         })
     }
 }

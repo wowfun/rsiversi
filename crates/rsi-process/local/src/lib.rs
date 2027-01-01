@@ -112,7 +112,7 @@ struct Service {
     #[cfg(windows)]
     windows: Arc<windows::Service>,
     #[cfg(unix)]
-    default_capture: Option<Arc<dyn rsi_spill::CaptureSink>>,
+    default_capture: Option<rsi_process::ProcessCapture>,
     #[cfg(unix)]
     config: ProcessLocalConfig,
     #[cfg(unix)]
@@ -423,14 +423,17 @@ impl Service {
             service: Arc::downgrade(&self.state),
             bytes: capture_bytes,
         });
-        let mut stdout = Tail::new(spec.stdout_max_bytes, Arc::clone(&reservation));
-        let mut stderr = Tail::new(spec.stderr_max_bytes, reservation);
-        if let Some(sink) = spec.capture.as_ref().or(self.default_capture.as_ref()) {
-            stdout.set_capture(sink.capture());
-            stderr.set_capture(sink.capture());
-        }
-        let stdout = Arc::new(stdout);
-        let stderr = Arc::new(stderr);
+        let capture = spec.capture.or_else(|| self.default_capture.clone());
+        let stdout = Arc::new(Tail::with_capture(
+            spec.stdout_max_bytes,
+            Arc::clone(&reservation),
+            capture.clone(),
+        ));
+        let stderr = Arc::new(Tail::with_capture(
+            spec.stderr_max_bytes,
+            reservation,
+            capture,
+        ));
         let (state, published) = self.publish_child(
             pid,
             spec.termination_grace_ms,
@@ -641,25 +644,7 @@ fn supervise_child(
     runtime.spawn(async move {
         let status = settle_with_input(stdin, input, reap_group(&mut child, &wait_state)).await;
         let drain_error = settle_drains(stdout_task, stderr_task, drain_grace).await;
-        if drain_error.is_none() {
-            // Cache publication has its own bound and cannot consume pipe-drain grace.
-            tokio::join!(
-                async {
-                    if let Some(capture) = &stdout.capture {
-                        capture.finish().await;
-                    }
-                },
-                async {
-                    if let Some(capture) = &stderr.capture {
-                        capture.finish().await;
-                    }
-                },
-            );
-        } else {
-            for capture in [&stdout.capture, &stderr.capture].into_iter().flatten() {
-                capture.abandon();
-            }
-        }
+        Tail::settle_pair(&stdout, &stderr, drain_error.is_none()).await;
         let settlement = status.as_ref().map(|_| ()).map_err(Clone::clone);
         let outcome = status.and_then(|status| {
             if let Some(error) = drain_error {
@@ -854,7 +839,10 @@ impl PluginFactory for ProcessLocalFactory {
         let config = plan.take_state::<ProcessLocalConfig>()?;
         let default_capture = if config.capture_output {
             let store = plan.local::<rsi_spill::SpillStoreContract>()?;
-            Some(store.scope(store.generation_scope()))
+            Some(rsi_process::ProcessCapture {
+                sink: store.scope(store.generation_scope()),
+                inline: None,
+            })
         } else {
             None
         };

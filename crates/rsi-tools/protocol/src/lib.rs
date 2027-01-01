@@ -58,6 +58,11 @@ pub const MAXIMUM_TOOL_JSON_DEPTH: usize = 64;
 /// Maximum values and containers in model-produced Tool arguments.
 pub const MAXIMUM_TOOL_JSON_NODES: usize = 100_000;
 
+/// Whether Tool text can display these bytes unchanged.
+pub fn is_lossless_tool_text(bytes: &[u8]) -> bool {
+    std::str::from_utf8(bytes).is_ok_and(|text| !has_terminal_control(text))
+}
+
 /// Decode byte-source Tool output lossily and replace disallowed terminal controls.
 pub fn safe_tool_text(bytes: &[u8]) -> String {
     let text = String::from_utf8_lossy(bytes);

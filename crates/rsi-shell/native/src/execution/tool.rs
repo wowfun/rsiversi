@@ -218,7 +218,13 @@ impl ToolExecutor for ShellTool {
         let capture = self.services.spill.as_ref().map(|store| {
             let scope =
                 session.map_or_else(|| store.generation_scope(), |session| session.scope.clone());
-            store.scope(scope)
+            rsi_process::ProcessCapture {
+                sink: store.scope(scope),
+                inline: Some(|bytes| {
+                    bytes.len() <= rsi_jobs::MAXIMUM_JOB_TOOL_STREAM_BYTES
+                        && rsi_tools_protocol::is_lossless_tool_text(bytes)
+                }),
+            }
         });
         let spec = ProcessSpec {
             capture,

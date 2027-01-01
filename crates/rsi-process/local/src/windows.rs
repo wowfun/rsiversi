@@ -20,7 +20,7 @@ use rsi_process_native as native;
 
 #[derive(Debug)]
 pub(super) struct Service {
-    default_capture: Option<Arc<dyn rsi_spill::CaptureSink>>,
+    default_capture: Option<rsi_process::ProcessCapture>,
     accepting: AtomicBool,
     serial: AtomicU64,
     active: Arc<Semaphore>,
@@ -38,7 +38,7 @@ impl Service {
     }
     pub(super) fn with_capture(
         config: ProcessLocalConfig,
-        default_capture: Option<Arc<dyn rsi_spill::CaptureSink>>,
+        default_capture: Option<rsi_process::ProcessCapture>,
     ) -> Arc<Self> {
         Arc::new(Self {
             default_capture,
@@ -143,22 +143,20 @@ impl Service {
             return Err(spawn_error(error));
         }
         let id = self.serial.fetch_add(1, Ordering::Relaxed);
-        let sink = capture_stdout
-            .then(|| spec.capture.as_ref().or(self.default_capture.as_ref()))
-            .flatten();
+        let capture = if capture_stdout {
+            spec.capture.or_else(|| self.default_capture.clone())
+        } else {
+            None
+        };
         let stdout = Arc::new(if capture_stdout {
-            Tail::with_capture(
-                spec.stdout_max_bytes,
-                reservation.clone(),
-                sink.and_then(|sink| sink.capture()),
-            )
+            Tail::with_capture(spec.stdout_max_bytes, reservation.clone(), capture.clone())
         } else {
             Tail::disabled(reservation.clone())
         });
         let stderr = Arc::new(Tail::with_capture(
             spec.stderr_max_bytes,
             reservation,
-            sink.and_then(|sink| sink.capture()),
+            capture,
         ));
         let child = Arc::new(Child {
             pid,
@@ -209,27 +207,7 @@ impl Service {
             })
             .await;
             let pipes = settle_pipes(out_task, err_task, grace).await;
-            if pipes.is_ok() {
-                tokio::join!(
-                    async {
-                        if let Some(capture) = &state.stdout.capture {
-                            capture.finish().await;
-                        }
-                    },
-                    async {
-                        if let Some(capture) = &state.stderr.capture {
-                            capture.finish().await;
-                        }
-                    }
-                );
-            } else {
-                for capture in [&state.stdout.capture, &state.stderr.capture]
-                    .into_iter()
-                    .flatten()
-                {
-                    capture.abandon();
-                }
-            }
+            Tail::settle_pair(&state.stdout, &state.stderr, pipes.is_ok()).await;
             let resources_settled = status.is_ok() && settlement.is_ok() && pipes.is_ok();
             let outcome = status.and_then(|status| {
                 settlement.and(pipes).map(|()| ProcessOutcome {
@@ -620,7 +598,10 @@ mod tests {
             .unwrap();
         let service = Service::with_capture(
             ProcessLocalConfig::default(),
-            Some(store.scope(store.generation_scope())),
+            Some(rsi_process::ProcessCapture {
+                sink: store.scope(store.generation_scope()),
+                inline: None,
+            }),
         );
         // The native pipe writes binary bytes, without shell text decoding or newline conversion.
         // Even a one-byte tail must let the spill receive the full raw stream.

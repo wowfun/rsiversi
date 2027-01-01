@@ -6,7 +6,11 @@ foreground wait when the caller omits `foreground_wait_ms`. The existing range i
 `output_bytes` sets the retained tail per stream for both foreground and
 background commands. Its default is 64,000 bytes. The range is 1 to 262,144
 bytes so the escaped output of both streams and the status fields fit the
-Tool result. A spill, where available, retains the full output independently.
+Tool result. Each nonempty stream uses best-effort full-output capture
+when its tail overflows, when [Job Tools](../../rsi-jobs/core/README.md)
+would shorten it, or when [Tool text](../../rsi-tools/protocol/README.md)
+cannot represent the bytes unchanged. Clean text that fits inline needs no
+separate cache file or retrieval notice.
 Changes leave running commands alone. An independent shell without this
 namespace keeps the same built-in defaults.
 
