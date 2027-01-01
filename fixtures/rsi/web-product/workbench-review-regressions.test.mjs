@@ -3955,6 +3955,7 @@ Object.assign(window.__E2E__, {
     'utf8',
   );
 
+  const assets = { 'cache-control': 'private, max-age=3600, immutable' };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url || '/', serverOrigin);
     if (url.pathname === '/workbench') {
@@ -3963,7 +3964,7 @@ Object.assign(window.__E2E__, {
       return;
     }
     if (url.pathname === '/e2e-workbench.js') {
-      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8' });
+      res.writeHead(200, { ...assets, 'content-type': 'text/javascript; charset=utf-8' });
       res.end(harnessJs);
       return;
     }
@@ -3972,7 +3973,7 @@ Object.assign(window.__E2E__, {
       res.end(previewHtmlBytes);
       return;
     }
-    serveWorkbenchAsset(url.pathname, res);
+    serveWorkbenchAsset(url.pathname, res, assets);
   });
   server.keepAliveTimeout = 0;
 

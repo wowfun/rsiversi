@@ -3,6 +3,10 @@
 The synthetic workbench and sandbox browser tests serve compiled document
 assets from memory. Locales share the same immutable build in a test
 process. Each case owns its origin, browser, storage and protocol fixtures.
+The workbench case lets pages in the same browser context reuse the
+immutable module graph and styles. Every navigation still gets a fresh
+document and controller. Intercepted requests use Playwright's network
+routing so delayed and failed module loads remain observable.
 Wait for the workbench fixture module to finish mounting the initial Session
 before driving its controller. Page load alone can precede that selection.
 Use numbered facts for settled rows whose controls must survive switching
