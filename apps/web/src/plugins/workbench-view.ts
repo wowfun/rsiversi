@@ -3190,8 +3190,6 @@ export function mountWorkbenchApp(
     const toolWasOpen = row.tool?.element.open ?? false;
     const toolSummaryFocused = !!row.tool && row.tool.element.firstElementChild === doc.activeElement;
     row.tool?.setMounted(false);
-    const focusedAction = article.contains(doc.activeElement)
-      ? (doc.activeElement as HTMLElement).dataset.messageAction : undefined;
     if (!streamedBody && viewMode === "chat") article.replaceChildren();
 
     if (entry.imported === "question" && viewMode === "chat") {
@@ -3281,10 +3279,6 @@ export function mountWorkbenchApp(
       }
       if (entry.role === "assistant") clocks.append(row.actions, entry.timestampMs);
     }
-    if (focusedAction) {
-      article.querySelector<HTMLElement>(`[data-message-action="${CSS.escape(focusedAction)}"]`)?.focus({ preventScroll: true });
-    }
-
   };
 
   const currentFoldingPolicy = (): FoldingPolicy => {
@@ -3852,7 +3846,14 @@ export function mountWorkbenchApp(
           }));
         }
         const items = replies.length ? historyItems.concat(replies) : historyItems;
+        const focused = doc.activeElement;
+        const action = focused?.getAttribute("data-message-action");
+        const actionRow = action && focused?.closest("[data-entry-id],[data-turn-tail]");
         virtualList.update(items, mode, layoutOpts);
+        // Turn actions are installed after the article body.
+        if (actionRow && actionRow.isConnected && !focused?.isConnected) {
+          actionRow.querySelector<HTMLElement>(`[data-message-action="${CSS.escape(action)}"]`)?.focus({preventScroll:true});
+        }
         // A settlement appends the same ID, even when Chat is off screen.
         if (live && priorLive?.length && priorLive !== live) {
           const last = entries.at(-1)?.id;

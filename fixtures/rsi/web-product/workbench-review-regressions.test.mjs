@@ -22087,11 +22087,15 @@ async function checkWorkDetails(page, locale) {
       const {setLocale,localeStore} = await import('/document/assets/kernel/i18n.js');
       const original = localeStore.getSnapshot();
       const settle = () => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
-      setLocale(original === 'en' ? 'zh-CN' : 'en');
+      const next = original === 'en' ? 'zh-CN' : 'en';
+      const copyButton = () => el.querySelector('[data-entry-id=reply-198] [data-message-action=copy]');
+      copyButton().focus({preventScroll:true});
       try {
+        await setLocale(next);
         await settle();
-        const copy = el.querySelector('[data-entry-id=reply-198] .rsi-entry-actions button');
-        copy.focus({preventScroll:true});
+        if (localeStore.getSnapshot() !== next) throw Error("Reply actions did not change language");
+        const copy = copyButton();
+        if (document.activeElement !== copy) throw Error("Translation lost focus on Copy");
         el.scrollTop -= 490;
         await settle();
         return document.activeElement === copy;

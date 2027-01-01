@@ -1708,8 +1708,9 @@ pinned while scrolling, and Up/Down arrows step across adjacent virtualized rows
 A full switch of the mounted rows detaches the previous text selection.
 Do not query the selection when the mounted set is empty or being replaced
 as a whole. A pointer drag keeps its row pinned through a switch.
-After a language change, scrolling keeps already translated controls mounted
-while their rows remain in view.
+If a focused message action remains available after a language change,
+keep focus on that action in the same mounted row, including a Turn footer.
+Scrolling keeps translated controls mounted while their rows remain in view.
 Turn and subcall disclosure elements live with their mounted rows. After
 an unmount the transcript retains the user's choice without retaining
 those controls.
