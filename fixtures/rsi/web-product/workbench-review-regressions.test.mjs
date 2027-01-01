@@ -24037,6 +24037,13 @@ async function checkStreamingMarkdown(page) {
       if (selection.toString() !== "Select this") throw Error("Settlement cleared selected prose after " + lead);
       selection.removeAllRanges();
     }
+    const nested = show('- Plain\n  - Inner\n- **Bold**\n  - Inner\n- [Docs](https://example.invalid/)\n  - Inner\n- [x] Done\n  - Inner');
+    const gaps = [...nested.querySelectorAll('li > ul')].map(list => getComputedStyle(list).marginTop);
+    if (gaps.length !== 4 || gaps.some(gap => gap !== '4px')) throw Error('Inconsistent nested lists: ' + gaps);
+    const status = nested.querySelector('input[type=checkbox]');
+    if (!status?.disabled || !status.checked || !status.getAttribute('aria-label')) {
+      throw Error('Missing read-only task status');
+    }
     const first = show("First").firstElementChild;
     const margin = getComputedStyle(first).marginBottom;
     const second = show("First\n\nSecond").lastElementChild;

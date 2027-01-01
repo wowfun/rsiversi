@@ -512,7 +512,9 @@ literal source on that line, without activating embedded Markdown links.
 The default reply has a 24px line height. After the first block, prose
 paragraphs and top-level lists have a 12px top margin. Tight list items
 use inline text with 4px between items. Loose lists retain paragraphs and
-12px spacing. Nested ordered lists use letters then Roman numerals.
+12px spacing. A nested list starts 4px below the item text, including
+after a link or task marker. Nested ordered lists use letters then Roman
+numerals.
 Links and file mentions keep the surrounding ink with a dim underline.
 Inline code has padding on each line and quotes use a rounded bar. Literal source preserves its own line breaks.
 Starting or extending a reply leaves earlier paragraphs styled.
@@ -536,8 +538,10 @@ Settlement updates spacing and numbering to match the final source.
 Each task marker belongs only to its item. A marker inside a nested quote
 or later paragraph stays literal. An unchanged checkbox stays with its
 label through either transition.
-The checkbox has a localized task status label. Its checked state comes
-from the control.
+Read-only task checkboxes have a localized status label and expose their
+checked state through the control. The check and outline use secondary
+text contrast on the message background. Forced colors use the system's
+canvas and text colors.
 Resolving a reference elsewhere leaves unchanged list markers and selection
 alone.
 Within an unfinished paragraph, heading or bullet,

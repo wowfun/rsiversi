@@ -5024,7 +5024,7 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
   & h4 { font-size: calc(1em + 2px); }
   & :is(p, ul, ol) {
     margin: 0;
-    &:not(:first-child, .rsi-md-literal) { margin-block-start: 12px; }
+    &:not(:where(:first-child, .rsi-md-literal)) { margin-block-start: 12px; }
   }
   & :is(a, .rsi-md-file, [data-ref-chip]) {
     color: inherit;
@@ -5069,7 +5069,34 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-entry-body ol ol { list-style-type: lower-alpha; }
 .rsi-entry-body ol ol ol { list-style-type: lower-roman; }
 .rsi-entry-body li.rsi-task-item { list-style: none; }
-.rsi-entry-body input[type=checkbox] { margin-inline: -1.25em 0.45em; }
+.rsi-entry-body .rsi-task-item input[type=checkbox] {
+  font: inherit;
+  width: 1em;
+  height: 1em;
+  vertical-align: middle;
+  margin-block: 0;
+  margin-inline: calc(-1em - 8px) 8px;
+  appearance: none;
+  display: inline-grid;
+  place-items: center;
+  border: 1px solid var(--rsi-text-muted);
+  border-radius: var(--rsi-radius-xs);
+  background: transparent;
+  &:checked { background: var(--rsi-text-muted); }
+  &:checked::before {
+    content: "";
+    width: 0.6em;
+    height: 0.3em;
+    border: solid var(--rsi-text-foreground);
+    border-width: 0 0 2px 2px;
+    transform: translateY(-0.07em) rotate(-45deg);
+  }
+  @media (forced-colors: active) {
+    forced-color-adjust: none;
+    --rsi-text-muted: CanvasText;
+    --rsi-text-foreground: Canvas;
+  }
+}
 [data-ref-chip] {
   display: inline;
   max-width: 100%;
