@@ -6,9 +6,8 @@ use rsi_agent_composition_protocol::{
     ContributionResult, SessionResourceReader,
 };
 use rsi_agent_session_protocol::{
-    AgentMessageContent, ContributionId, InputMessageSource, ModelSelection, SessionFactBody,
-    SessionHeader, SessionResourceDescriptor, SessionResourceValue, SpawnRoleReference,
-    SpawnRoleSeed,
+    ContributionId, ModelSelection, SessionFact, SessionHeader, SessionResourceDescriptor,
+    SessionResourceValue, SpawnRoleReference, SpawnRoleSeed,
 };
 use rsi_agent_turn_protocol::SpawnRoleResolver;
 use rsi_agent_workspace_context::{
@@ -145,6 +144,7 @@ impl MentionHistory {
     async fn read(
         &self,
         context: &ContributionContext,
+        pending: &[SessionFact],
         cancellation: CancellationToken,
     ) -> ContributionResult<Arc<BTreeSet<String>>> {
         let matches = |item: &MentionCursor| {
@@ -152,7 +152,7 @@ impl MentionHistory {
                 && item.turn == context.turn_id
                 && item.accepted == context.accepted_fact_seq
         };
-        let (mut cursor, mut mentions) = {
+        let (cursor, mut mentions) = {
             let cache = self.0.lock().expect("Agent mention cache");
             match cache.iter().find(|item| matches(item)) {
                 Some(item) if item.through == context.horizon.fact_seq => {
@@ -164,41 +164,12 @@ impl MentionHistory {
                 _ => (context.accepted_fact_seq.saturating_sub(1), Arc::default()),
             }
         };
-        if cursor > context.horizon.fact_seq {
-            return Err(error("Agent acceptance exceeds its Fact horizon"));
-        }
-        while cursor < context.horizon.fact_seq {
-            let page = cancellation
-                .run_until_cancelled(context.facts.read(cursor, 128))
-                .await
-                .ok_or(ContributionError::Closed)??;
-            if page.through_seq <= cursor || page.through_seq > context.horizon.fact_seq {
-                return Err(error("invalid Agent mention history horizon"));
-            }
-            for fact in page.facts {
-                if fact.body().turn_id() != Some(&context.turn_id) {
-                    continue;
-                }
-                match fact.body() {
-                    SessionFactBody::TurnAccepted { text, .. } => {
-                        collect_mentions(&mut mentions, text)?;
-                    }
-                    SessionFactBody::InputMessageClaimed {
-                        source: InputMessageSource::Human { .. },
-                        content,
-                        ..
-                    } => {
-                        for part in content {
-                            if let AgentMessageContent::Text { text } = part {
-                                collect_mentions(&mut mentions, text)?;
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            cursor = page.through_seq;
-        }
+        cancellation
+            .run_until_cancelled(context.visit_human_text(cursor, pending, |text| {
+                collect_mentions(&mut mentions, text)
+            }))
+            .await
+            .ok_or(ContributionError::Closed)??;
 
         let mut cache = self.0.lock().expect("Agent mention cache");
         cache.retain(|item| !matches(item));
@@ -209,7 +180,7 @@ impl MentionHistory {
             header: Arc::downgrade(&context.header),
             turn: context.turn_id.clone(),
             accepted: context.accepted_fact_seq,
-            through: cursor,
+            through: context.horizon.fact_seq,
             names: mentions.clone(),
         });
         Ok(mentions)
@@ -311,6 +282,7 @@ impl BeforeStepContributor for Definitions {
         context: &BeforeStepContext<'_>,
         cancellation: CancellationToken,
     ) -> ContributionResult<BeforeStepOutput> {
+        let pending = context.pending;
         let context = context.captured;
         let entries = match self
             .load(
@@ -340,8 +312,14 @@ impl BeforeStepContributor for Definitions {
         if entries.is_empty() {
             text.push_str("No definitions listed.\n");
         }
+        let names = self.mentions.read(context, pending, cancellation).await?;
+        // The catalog is already ordered by name.
+        let mut mentions = Vec::new();
         for entry in &entries {
             let available = if entry.seed.is_some() {
+                if names.contains(&entry.name) {
+                    mentions.push(&entry.name);
+                }
                 "available"
             } else {
                 "unavailable"
@@ -364,16 +342,6 @@ impl BeforeStepContributor for Definitions {
             }
         }
         text.push_str("\nDelegate with subagent or subagent_fork and set role to the exact name. The definition is resolved when a new child is admitted. Human @name requests should be delegated by you; orchestrate and summarize the child's result.\n");
-        let available: BTreeSet<_> = entries
-            .iter()
-            .filter(|entry| entry.seed.is_some())
-            .map(|entry| entry.name.as_str())
-            .collect();
-        let names = self.mentions.read(context, cancellation).await?;
-        let mentions: BTreeSet<_> = names
-            .iter()
-            .filter(|name| available.contains(name.as_str()))
-            .collect();
         if !mentions.is_empty() {
             let _ = writeln!(
                 text,
@@ -394,6 +362,7 @@ mod tests {
     async fn prepare(
         definitions: &Definitions,
         context: &ContributionContext,
+        pending: &[SessionFact],
     ) -> ContributionResult<BeforeStepOutput> {
         let selection = ModelSelection {
             model: context.header.settings().default_model().clone(),
@@ -406,6 +375,7 @@ mod tests {
                     producer: &ContributionId::new("rsi.available-agents").unwrap(),
                     previous_input_at_ms: None,
                     captured: context,
+                    pending,
                     previous: None,
                     request_id: &rsi_agent_session_protocol::DomainRequestId::new("catalog")
                         .unwrap(),
@@ -538,7 +508,7 @@ mod tests {
         let fact = rsi_agent_session_protocol::SessionFact::new(
             1,
             1,
-            SessionFactBody::TurnAccepted {
+            rsi_agent_session_protocol::SessionFactBody::TurnAccepted {
                 turn_id: TurnId::new("turn").unwrap(),
                 text: "@review and @later".into(),
                 model: None,
@@ -558,7 +528,7 @@ mod tests {
             header: Arc::new(header),
             turn_id: TurnId::new("turn").unwrap(),
             accepted_fact_seq: 1,
-            pending_input_range: Some(1..=1),
+            prepared_human_seq: 0,
             step_id: StepId::new("step").unwrap(),
             horizon: rsi_agent_composition_protocol::ContributionHorizon {
                 fact_seq: 2,
@@ -576,9 +546,17 @@ mod tests {
             "---\ndescription: first review description\n---\nPersona",
         )
         .unwrap();
-        for horizon in [2, 2, 3, 1] {
+        let initial = std::slice::from_ref(facts.1[0].as_ref());
+        let output = prepare(&definitions, &context, initial).await.unwrap();
+        assert!(output.instructions.contains("Human input: [\"review\"]"));
+        assert!(
+            facts.0.lock().unwrap().is_empty(),
+            "current inputs need no I/O"
+        );
+        context.prepared_human_seq = 1;
+        for horizon in [3, 3, 4, 2] {
             context.horizon.fact_seq = horizon;
-            let output = prepare(&definitions, &context).await.unwrap();
+            let output = prepare(&definitions, &context, &[]).await.unwrap();
             assert!(output.instructions.contains("first review description"));
             assert!(output.instructions.contains("Human input: [\"review\"]"));
             assert_eq!(
@@ -596,22 +574,26 @@ mod tests {
                 .clone();
             let repeated = definitions
                 .mentions
-                .read(&context, CancellationToken::new())
+                .read(&context, &[], CancellationToken::new())
                 .await
                 .unwrap();
             assert!(Arc::ptr_eq(&cached, &repeated));
         }
-        assert_eq!(*facts.0.lock().unwrap(), [0, 1, 2, 0]);
+        assert_eq!(
+            *facts.0.lock().unwrap(),
+            [0],
+            "only the rewind needs a read"
+        );
         let previous_header = Arc::downgrade(&context.header);
         context.header = Arc::new((*context.header).clone());
         assert!(previous_header.upgrade().is_none());
         let rescanned = definitions
             .mentions
-            .read(&context, CancellationToken::new())
+            .read(&context, &[], CancellationToken::new())
             .await
             .unwrap();
         assert!(rescanned.contains("review"));
-        assert_eq!(*facts.0.lock().unwrap(), [0, 1, 2, 0, 0]);
+        assert_eq!(*facts.0.lock().unwrap(), [0, 0]);
         std::fs::write(
             &review,
             "---\ndescription: changed review description\n---\nPersona",
@@ -622,7 +604,7 @@ mod tests {
             "---\ndescription: newly available role\n---\nPersona",
         )
         .unwrap();
-        let output = prepare(&definitions, &context).await.unwrap();
+        let output = prepare(&definitions, &context, &[]).await.unwrap();
         assert!(output.instructions.contains("changed review description"));
         assert!(!output.instructions.contains("first review description"));
         assert!(
@@ -631,16 +613,16 @@ mod tests {
                 .contains("Human input: [\"later\",\"review\"]")
         );
         std::fs::remove_file(&review).unwrap();
-        let output = prepare(&definitions, &context).await.unwrap();
+        let output = prepare(&definitions, &context, &[]).await.unwrap();
         assert!(!output.instructions.contains("review description"));
         assert!(output.instructions.contains("Human input: [\"later\"]"));
         std::fs::remove_file(&later).unwrap();
-        let output = prepare(&definitions, &context).await.unwrap();
+        let output = prepare(&definitions, &context, &[]).await.unwrap();
         assert!(output.instructions.contains("No definitions listed."));
         assert!(!output.instructions.contains("Explicit Agent mentions"));
         for index in 0..40 {
             context.turn_id = TurnId::new(format!("turn-{index}")).unwrap();
-            prepare(&definitions, &context).await.unwrap();
+            prepare(&definitions, &context, &[]).await.unwrap();
         }
         assert_eq!(definitions.mentions.0.lock().unwrap().len(), 32);
     }
@@ -727,7 +709,7 @@ mod tests {
             header: Arc::new(header.clone()),
             turn_id: rsi_agent_session_protocol::TurnId::new("turn").unwrap(),
             accepted_fact_seq: 1,
-            pending_input_range: Some(1..=1),
+            prepared_human_seq: 0,
             step_id: rsi_agent_session_protocol::StepId::new("step").unwrap(),
             horizon: rsi_agent_composition_protocol::ContributionHorizon {
                 fact_seq: 1,
@@ -745,7 +727,7 @@ mod tests {
             rsi_agent_workspace_context::WorkspaceContextError::Failed("source unavailable".into()),
         ] {
             *source.fault.lock().unwrap() = Some(fault.clone());
-            let result = prepare(&definitions, &context).await;
+            let result = prepare(&definitions, &context, &[]).await;
             let spawn = definitions
                 .resolve(
                     header.coordinates(),
@@ -775,7 +757,7 @@ mod tests {
             }
         }
         *source.fault.lock().unwrap() = None;
-        let output = prepare(&definitions, &context).await.unwrap();
+        let output = prepare(&definitions, &context, &[]).await.unwrap();
         assert!(output.instructions.contains("Available subagents"));
         assert!(!output.instructions.contains("Agent catalog unavailable:"));
         assert_eq!(

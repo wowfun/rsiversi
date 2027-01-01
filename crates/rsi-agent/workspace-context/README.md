@@ -59,13 +59,14 @@ buffers are bounded separately from local snapshot accounting. JSON decoding and
 merged structures allocate outside that accounting; there is no enforced 64 MiB
 per-remote-observation or 256 MiB process memory limit.
 
-Skill discovery examines the current Turn's pending input Facts. Only direct
-Turn acceptance and entered Human content can request skills. A complete
+Skill discovery borrows the current Turn's pending input Facts. Only direct
+Turn acceptance and claimed Human content can request skills. A complete
 observation that sees a candidate records a Session-and-Turn-bound cursor
 atomically with its inputs, including when the candidate is unknown. Ordinary
 input with unchanged digests needs no new domain revision. After an incomplete
 observation, discovery retries from the last consumed candidate or the Turn's
 acceptance, including inputs prepared while the source was unavailable.
+Only this retry can require the [historical reader](../composition-protocol/README.md).
 A fork starts at the child's own input. An independent fork through a
 completed Turn inherits the baseline digests and rebinds the input cursor.
 A Tool's [pre-Step fork](../kernel/README.md) starts with the new generation's

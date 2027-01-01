@@ -444,8 +444,12 @@ tie-break. The immutable catalog belongs to the same generation pin as Tools,
 domains and the context builder; a failed candidate publishes none of them.
 
 Context and PostTool callbacks receive an immutable Fact/control horizon,
-complete bounded domain states and a claim-scoped read-only Fact reader. They have no Store writer or
-Kernel mutation service. Context and post-Tool callbacks return bounded input
+complete bounded domain states and a claim-scoped read-only Fact reader.
+Context and `BeforeStep` callbacks borrow the original pending input Facts
+in order from the same cut. Edits leave that slice unchanged. They can visit
+direct Human text after a cursor, including earlier prepared inputs on
+request. Only a gap through a previously prepared Human input needs the
+reader. Callbacks have no Store writer or Kernel mutation service. Context and post-Tool callbacks return bounded input
 messages and exact-generation domain proposals; the executor validates the
 whole stage output before its single business commit. Ordinary context input
 receives the registered producer's PluginContext source. Explicit workspace

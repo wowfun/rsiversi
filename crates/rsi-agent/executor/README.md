@@ -70,7 +70,8 @@ commit. A lost preparation response fails the request without replaying the call
 
 Before a BeforeStep callback runs, Kernel claims pending context from settled
 tools under the open Step. Its captured Fact history includes those claims with
-their original message order and attribution. A model retry shares
+their original message order and attribution. Both pre-Step callback kinds
+borrow the fold's unprepared Facts at that horizon. A model retry shares
 the already committed inputs. A process interruption leaves the ToolResult
 and any consumption Facts available to the next claim.
 

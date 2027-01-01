@@ -90,8 +90,14 @@ pub(super) fn apply_executor_body(
         ));
     }
     match body {
-        SessionFactBody::InputMessageClaimed { step_id, .. } => {
-            apply_claimed_input(turn, step_id, seq)?;
+        SessionFactBody::InputMessageClaimed {
+            step_id, source, ..
+        } => {
+            let human = matches!(
+                source,
+                rsi_agent_session_protocol::InputMessageSource::Human { .. }
+            );
+            apply_claimed_input(turn, step_id, seq, human)?;
         }
         SessionFactBody::ImportedExchange { .. } | SessionFactBody::ManualCompaction { .. } => {
             return Err(TurnError::Invalid(
@@ -159,6 +165,7 @@ pub(super) fn apply_claimed_input(
     turn: &mut TurnControl,
     step_id: &rsi_agent_session_protocol::StepId,
     seq: u64,
+    human: bool,
 ) -> TurnResult<()> {
     if turn.terminal_seq.is_some()
         || turn.conclusion.is_some()
@@ -170,6 +177,9 @@ pub(super) fn apply_claimed_input(
     }
     ensure_no_active_effect(turn)?;
     turn.pending_inputs.insert(seq, 1);
+    if human {
+        turn.latest_human_seq = seq;
+    }
     Ok(())
 }
 
@@ -270,6 +280,7 @@ fn prepare_inputs(
             ));
         }
     }
+    turn.prepared_human_seq = turn.latest_human_seq;
     turn.pending_inputs.clear();
     turn.input_rejected = decision.messages().is_none();
     Ok(())
@@ -740,6 +751,8 @@ pub(super) fn ensure_no_active_effect(turn: &TurnControl) -> TurnResult<()> {
 pub(super) fn clone_turn_control(turn: &TurnControl) -> TurnControl {
     TurnControl {
         pending_inputs: turn.pending_inputs.clone(),
+        latest_human_seq: turn.latest_human_seq,
+        prepared_human_seq: turn.prepared_human_seq,
         input_rejected: turn.input_rejected,
         execution: None,
         output_contract: turn.output_contract.clone(),

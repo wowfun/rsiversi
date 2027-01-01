@@ -19,7 +19,7 @@ struct StepSnapshot {
     _admission: SubmissionAdmissionLease,
     through: u64,
     step_id: StepId,
-    pending_input_range: Option<std::ops::RangeInclusive<u64>>,
+    prepared_human_seq: u64,
 }
 
 #[async_trait]
@@ -74,7 +74,7 @@ impl AgentKernel {
             turn_id: claim.turn_id().clone(),
             accepted_fact_seq: claim.accepted_seq(),
             step_id: snapshot.step_id,
-            pending_input_range: snapshot.pending_input_range,
+            prepared_human_seq: snapshot.prepared_human_seq,
             horizon: ContributionHorizon {
                 fact_seq: snapshot.through,
                 control_seq: page.durable_control_seq,
@@ -138,16 +138,12 @@ impl AgentKernel {
             let step_id = turn.current_step.clone().ok_or_else(|| {
                 TurnError::Invalid("contribution capture requires an open Step".into())
             })?;
-            let mut inputs = turn.pending_inputs.keys();
-            let pending_input_range = inputs
-                .next()
-                .map(|first| *first..=*inputs.next_back().unwrap_or(first));
             let wait = DurabilityWait::tail(&state.sessions[claim.session_id()])?;
             let snapshot = StepSnapshot {
                 _admission: admission,
                 through: wait.through_seq,
                 step_id,
-                pending_input_range,
+                prepared_human_seq: turn.prepared_human_seq,
             };
             (snapshot, wait)
         };

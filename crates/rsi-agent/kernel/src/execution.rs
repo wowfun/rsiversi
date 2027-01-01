@@ -830,8 +830,13 @@ impl TurnExecution for AgentKernel {
         let final_fact_seq = first_input_seq
             .checked_add(pending.len() as u64 - 1)
             .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
-        for seq in first_input_seq..=final_fact_seq {
-            super::turn_state::apply_claimed_input(&mut staged, &next_step, seq)?;
+        for (seq, input) in (first_input_seq..=final_fact_seq).zip(&pending) {
+            super::turn_state::apply_claimed_input(
+                &mut staged,
+                &next_step,
+                seq,
+                input.source_kind == rsi_agent_session_protocol::AgentMessageSourceKind::Human,
+            )?;
         }
         let controls = pending
             .iter()

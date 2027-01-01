@@ -284,3 +284,83 @@ async fn consumed_steer_retries_retain_the_original_turn_and_conflicting_text_is
     assert_eq!(ready.messages[0].message_id, queued.message_id);
     kernel.shutdown(worker).await.unwrap();
 }
+
+#[tokio::test]
+async fn contributions_read_only_prepared_human_history_missing_from_their_cursor() {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let worker = kernel.start_workers();
+    let session = SessionId::new("prepared-and-steered").unwrap();
+    let mut initial = mailbox_message("initial");
+    initial.content = vec![AgentMessageContent::Text {
+        text: "first".into(),
+    }];
+    kernel
+        .submit_message(SubmitMessage {
+            session: fresh(header(session.as_str())),
+            message: initial,
+            delivery: MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let _lease = kernel.register("steering-executor".into()).unwrap();
+    let claim = kernel
+        .claim("steering-executor", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    tool_origin::prepare_claimed_inputs(&kernel, &claim).await;
+    submit(&kernel, &session, "steer", MessageDelivery::Steer).await;
+    assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 1);
+
+    let context = kernel
+        .contribution_context(&claim, Vec::new(), CancellationToken::new())
+        .await
+        .unwrap();
+    let page = kernel.read_facts(&claim, 0, 64).await.unwrap();
+    let mut inputs = page
+        .facts
+        .into_iter()
+        .filter(|fact| fact.claimed_input_count() != 0);
+    let prepared = inputs.next().unwrap().seq();
+    assert_eq!(context.prepared_human_seq, prepared);
+    let pending: Vec<_> = inputs.map(Arc::unwrap_or_clone).collect();
+    assert_eq!(pending.len(), 1);
+
+    let reads = store.read_attempts.load(Ordering::Acquire);
+    let mut texts = Vec::new();
+    context
+        .visit_human_text(prepared, &pending, |text| {
+            texts.push(text.to_owned());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(texts, ["hello from mailbox"]);
+    assert_eq!(store.read_attempts.load(Ordering::Acquire), reads);
+    texts.clear();
+    context
+        .visit_human_text(0, &pending, |text| {
+            texts.push(text.to_owned());
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert_eq!(texts, ["first", "hello from mailbox"]);
+    assert_eq!(store.read_attempts.load(Ordering::Acquire), reads + 1);
+
+    tool_origin::prepare_claimed_inputs(&kernel, &claim).await;
+    let context = kernel
+        .contribution_context(&claim, Vec::new(), CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(context.prepared_human_seq, pending[0].seq());
+    kernel
+        .finish_turn(&claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel.shutdown(worker).await.unwrap();
+}

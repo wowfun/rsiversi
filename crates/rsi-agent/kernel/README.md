@@ -94,6 +94,11 @@ waking input until one idle cut is observed. Idle waiting never polls,
 loads a composition, reads message bodies or captures an Agent subtree.
 Dropping a waiter releases its subscription. Shutdown ends pending waits.
 
+Turn admission and replay remember the latest direct Human claim and the
+latest one covered by input preparation. The latter sets the historical
+read boundary for [contributions](../composition-protocol/README.md).
+Neither cursor outlives the resident Turn.
+
 At a model Step boundary, Kernel requests the next-Step mailbox directly.
 Earlier next-Turn payloads cannot consume its page or hide a pending steer.
 Direct waits observe the first pending next-Step source through the metadata-only

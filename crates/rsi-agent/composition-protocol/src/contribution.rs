@@ -3,8 +3,8 @@
 use crate::ValidatedDomainProposal;
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{
-    ContributionId, DomainStateView, SessionFact, SessionHeader, StepId, StepToolName, TurnId,
-    step_tool_index,
+    AgentMessageContent, ContributionId, DomainStateView, InputMessageSource, SessionFact,
+    SessionFactBody, SessionHeader, StepId, StepToolName, TurnId, step_tool_index,
 };
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::ToolResultIdentity;
@@ -94,8 +94,8 @@ pub struct ContributionContext {
     pub turn_id: TurnId,
     /// Exact acceptance Fact sequence; later queued acceptances may precede this Step.
     pub accepted_fact_seq: u64,
-    /// Inclusive Fact range containing the Turn's claimed inputs awaiting preparation.
-    pub pending_input_range: Option<std::ops::RangeInclusive<u64>>,
+    /// Latest direct Human input covered by an earlier preparation, or zero.
+    pub prepared_human_seq: u64,
     /// Current open Step.
     pub step_id: StepId,
     /// Watermarks captured with these domain states.
@@ -122,6 +122,7 @@ pub trait ContextContributor: fmt::Debug + Send + Sync + 'static {
     async fn contribute(
         &self,
         context: &ContributionContext,
+        pending: &[SessionFact],
         cancellation: CancellationToken,
     ) -> ContributionResult<ContributionOutput>;
 }
@@ -139,6 +140,8 @@ pub struct BeforeStepContext<'a> {
     pub previous_input_at_ms: Option<u64>,
     /// Read-only claim-scoped snapshot.
     pub captured: &'a ContributionContext,
+    /// Original unprepared input Facts for this Turn, in claim order.
+    pub pending: &'a [SessionFact],
     /// Result of preceding preset input editors, over the same captured claim set.
     pub previous: Option<&'a rsi_agent_session_protocol::StepInputDecision>,
     /// Framework identity allocated before any process callback begins.
@@ -426,6 +429,68 @@ pub struct CapturedFactHistory {
 }
 
 impl ContributionContext {
+    /// Visits the Turn's original Human text after a consumer's Fact cursor.
+    /// Pass the pending slice from this callback. Only previously prepared
+    /// inputs can require a read from the captured history.
+    ///
+    /// # Errors
+    ///
+    /// Returns reader and visitor errors or an invalid history cursor.
+    pub async fn visit_human_text(
+        &self,
+        after: u64,
+        pending: &[SessionFact],
+        mut visit: impl FnMut(&str) -> ContributionResult<()>,
+    ) -> ContributionResult<()> {
+        if after > self.horizon.fact_seq {
+            return Err(ContributionError::Invalid(
+                "input cursor exceeds captured history".into(),
+            ));
+        }
+        let mut input = |fact: &SessionFact| -> ContributionResult<()> {
+            match fact.body() {
+                SessionFactBody::TurnAccepted { text, .. } => visit(text)?,
+                SessionFactBody::InputMessageClaimed {
+                    source: InputMessageSource::Human { .. },
+                    content,
+                    ..
+                } => {
+                    for part in content {
+                        if let AgentMessageContent::Text { text } = part {
+                            visit(text)?;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            Ok(())
+        };
+        let mut cursor = after;
+        while cursor < self.prepared_human_seq {
+            let limit = (self.prepared_human_seq - cursor).min(128) as usize;
+            let page = self.facts.read(cursor, limit).await?;
+            if page.through_seq <= cursor || page.through_seq > self.horizon.fact_seq {
+                return Err(ContributionError::Invalid(
+                    "invalid input history cursor".into(),
+                ));
+            }
+            for fact in page.facts {
+                if fact.seq() <= self.prepared_human_seq
+                    && fact.body().turn_id() == Some(&self.turn_id)
+                {
+                    input(&fact)?;
+                }
+            }
+            cursor = page.through_seq;
+        }
+        for fact in pending {
+            if fact.seq() > after {
+                input(fact)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Effective workspace for this captured Step.
     pub fn working_coordinates(&self) -> &rsi_agent_session_protocol::ExecutionCoordinates {
         self.working_directory

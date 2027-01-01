@@ -495,6 +495,7 @@ impl Driver {
                                             previous_input_at_ms,
                                             previous: previous.as_ref(),
                                             captured: context,
+                                            pending: claims,
                                             request_id: request_id
                                                 .as_ref()
                                                 .expect("BeforeStep reserves a request identity"),
@@ -544,7 +545,7 @@ impl Driver {
                                 Ok(output.contribution)
                             }
                             ContributionKind::Context(callback) => {
-                                callback.contribute(context, run.token.clone()).await
+                                callback.contribute(context, claims, run.token.clone()).await
                             }
                             ContributionKind::PostTool(..)
                             | ContributionKind::ToolAdvice(_)

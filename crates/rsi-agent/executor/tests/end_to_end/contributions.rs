@@ -471,6 +471,7 @@ impl ContextContributor for BrokenContext {
     async fn contribute(
         &self,
         _: &ContributionContext,
+        _: &[rsi_agent_session_protocol::SessionFact],
         _: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         Err(ContributionError::Invalid("fixture failure".into()))
@@ -1745,6 +1746,7 @@ impl ContextContributor for SampleTime {
     async fn contribute(
         &self,
         _: &ContributionContext,
+        _: &[rsi_agent_session_protocol::SessionFact],
         _: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         let value = self.0.fetch_add(1, Ordering::AcqRel);
@@ -1765,6 +1767,7 @@ impl ContextContributor for PendingContext {
     async fn contribute(
         &self,
         context: &ContributionContext,
+        _: &[rsi_agent_session_protocol::SessionFact],
         cancellation: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         *self.captured.lock().unwrap() = Some((context.clone(), cancellation));

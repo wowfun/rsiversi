@@ -34,11 +34,13 @@ keeps the current catalog, while an empty allow keeps no ordinary Tools. Unknown
 configured Tool names fail spawn. These restrictions do not grant permissions:
 the canonical workspace, Sandbox and approval policy retain parent inheritance.
 
-Direct Human mentions are scanned incrementally at the captured Fact horizon.
+Direct Human mentions use the [pre-Step input cut](../composition-protocol/README.md).
+Current inputs are borrowed. A missed preparation reads only the gap
+through the last prepared Human input.
 A generation-local cache holds up to 32 cursors keyed by the claim's shared
 Header allocation, Turn and acceptance sequence. It keeps a weak reference to
 the Header and up to 4,096 distinct names per cursor. A new Header allocation,
-an earlier horizon or eviction rescans authoritative Facts. Reading an unchanged
+an earlier horizon or eviction recovers previous names from authoritative Facts. Reading an unchanged
 horizon shares the immutable name set. New names are added outside the cache lock.
 No execution authority or durable state is inferred from this cache.
 Names are filtered against the freshly loaded catalog on every contribution.

@@ -7,7 +7,7 @@ use rsi_agent_composition_protocol::{
     ContributionResult, DomainDefinition, DomainHandle, DomainRegistrarContract,
 };
 use rsi_agent_session_protocol::{
-    ContributionId, DomainIdentity, InputMessageSource, SessionFactBody, SessionId, TurnId,
+    ContributionId, DomainIdentity, InputMessageSource, SessionFact, SessionId, TurnId,
 };
 
 const DOMAIN_ID: &str = "rsi.workspace-context";
@@ -66,6 +66,7 @@ impl ContextContributor for Contributor {
     async fn contribute(
         &self,
         context: &ContributionContext,
+        pending: &[SessionFact],
         _: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         let view = context
@@ -79,7 +80,7 @@ impl ContextContributor for Contributor {
             .state
             .decode(&view.snapshot)
             .map_err(contribution_error)?;
-        let requests = pending_requests(context, &previous).await?;
+        let requests = pending_requests(context, pending, &previous).await?;
         let snapshot = self
             .source
             .snapshot(
@@ -154,6 +155,7 @@ impl ContextContributor for Contributor {
 
 async fn pending_requests(
     context: &ContributionContext,
+    pending: &[SessionFact],
     state: &State,
 ) -> ContributionResult<WorkspaceSkillRequests> {
     let mut cursor = if state.scanned_session.as_ref() == Some(context.header.session_id())
@@ -163,48 +165,15 @@ async fn pending_requests(
     } else {
         context.accepted_fact_seq.saturating_sub(1)
     };
-    if cursor > context.horizon.fact_seq {
-        return Err(ContributionError::Invalid(
-            "workspace cursor exceeds its Session Fact horizon".into(),
-        ));
+    if !state.incomplete_reported {
+        cursor = cursor.max(context.prepared_human_seq);
     }
     let mut requests = WorkspaceSkillRequests::default();
-    let through = if state.incomplete_reported {
-        context.horizon.fact_seq
-    } else if let Some(range) = &context.pending_input_range {
-        cursor = cursor.max(range.start().saturating_sub(1));
-        *range.end()
-    } else {
-        return Ok(requests);
-    };
-    while cursor < through {
-        let limit = (through - cursor).min(128) as usize;
-        let page = context.facts.read(cursor, limit).await?;
-        if page.through_seq <= cursor || page.through_seq > context.horizon.fact_seq {
-            return Err(ContributionError::Invalid(
-                "workspace history reader did not advance within its horizon".into(),
-            ));
-        }
-        for fact in page.facts {
-            if fact.seq() > through || fact.body().turn_id() != Some(&context.turn_id) {
-                continue;
-            }
-            match fact.body() {
-                SessionFactBody::TurnAccepted { text, .. } => {
-                    requests.push_text(text).map_err(workspace_error)?;
-                }
-                SessionFactBody::InputMessageClaimed {
-                    source: InputMessageSource::Human { .. },
-                    content,
-                    ..
-                } => {
-                    requests.push_content(content).map_err(workspace_error)?;
-                }
-                _ => {}
-            }
-        }
-        cursor = page.through_seq;
-    }
+    context
+        .visit_human_text(cursor, pending, |text| {
+            requests.push_text(text).map_err(workspace_error)
+        })
+        .await?;
     Ok(requests)
 }
 

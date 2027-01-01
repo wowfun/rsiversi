@@ -742,6 +742,8 @@ struct LiveWatermarks {
 struct TurnControl {
     review: Option<Arc<auto_review::Authority>>,
     pending_inputs: BTreeMap<u64, u32>,
+    latest_human_seq: u64,
+    prepared_human_seq: u64,
     input_rejected: bool,
     execution: Option<rsi_execution::ExecutionLease>,
     output_contract: Option<rsi_agent_session_protocol::OutputContract>,
@@ -862,6 +864,7 @@ impl TurnControl {
         match fact.body() {
             SessionFactBody::TurnAccepted { .. } => {
                 control.pending_inputs.insert(fact.seq(), 1);
+                control.latest_human_seq = fact.seq();
             }
             SessionFactBody::MessageTurnAccepted {
                 activation_id,
@@ -889,6 +892,8 @@ impl TurnControl {
     fn new(accepted_at_ms: u64, accepted_seq: u64) -> Self {
         Self {
             pending_inputs: BTreeMap::new(),
+            latest_human_seq: 0,
+            prepared_human_seq: 0,
             input_rejected: false,
             execution: None,
             output_contract: None,

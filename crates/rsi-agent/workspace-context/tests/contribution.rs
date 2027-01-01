@@ -303,12 +303,33 @@ async fn enter(kernel: &AgentKernel, claim: &TurnClaim, request: &str) -> usize 
         .contribution_context(claim, Vec::new(), token.clone())
         .await
         .unwrap();
+    // Supply the same unprepared claims the Executor borrows from Context.
+    let mut pending = Vec::new();
+    let mut after = context.accepted_fact_seq - 1;
+    while after < context.horizon.fact_seq {
+        let page = context.facts.read(after, 64).await.unwrap();
+        assert!(page.through_seq > after);
+        after = page.through_seq;
+        for fact in page.facts {
+            if fact.body().turn_id() != Some(claim.turn_id()) {
+                continue;
+            }
+            if matches!(fact.body(), SessionFactBody::StepInputsPrepared { .. }) {
+                pending.clear();
+            } else if fact.claimed_input_count() > 0 {
+                pending.push(Arc::unwrap_or_clone(fact));
+            }
+        }
+    }
     let mut batch = ContributionBatch::default();
     for entry in pin.contributions().entries() {
         let ContributionKind::Context(callback) = entry.kind() else {
             continue;
         };
-        let output = callback.contribute(&context, token.clone()).await.unwrap();
+        let output = callback
+            .contribute(&context, &pending, token.clone())
+            .await
+            .unwrap();
         batch
             .append(entry.id(), claim.turn_id(), &context.step_id, output)
             .unwrap();
@@ -631,7 +652,7 @@ async fn incomplete_workspace_retries_a_skill_after_the_input_was_prepared() {
         .contribution_context(&claim, vec![], CancellationToken::new())
         .await
         .unwrap();
-    assert!(context.pending_input_range.is_none());
+    assert_eq!(context.prepared_human_seq, claim.accepted_seq());
     *fixture.source.snapshot.lock().unwrap() = snapshot(false);
     assert_eq!(enter(&kernel, &claim, "online").await, 1);
     assert_eq!(enter(&kernel, &claim, "again").await, 0);

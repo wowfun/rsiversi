@@ -2016,8 +2016,14 @@ impl AgentKernel {
                     .turns
                     .get_mut(&request.turn_id)
                     .expect("committed Turn is installed");
-                for seq in claimed_fact_seq..=final_fact_seq {
-                    super::turn_state::apply_claimed_input(turn, &request.step_id, seq)?;
+                for (seq, input) in (claimed_fact_seq..=final_fact_seq).zip(&selected) {
+                    super::turn_state::apply_claimed_input(
+                        turn,
+                        &request.step_id,
+                        seq,
+                        input.source_kind
+                            == rsi_agent_session_protocol::AgentMessageSourceKind::Human,
+                    )?;
                 }
                 turn.review.clone_from(&session.review);
                 turn.prepared_lane = lane;

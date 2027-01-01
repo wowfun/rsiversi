@@ -56,6 +56,7 @@ impl ContextContributor for Seed {
     async fn contribute(
         &self,
         context: &ContributionContext,
+        _: &[rsi_agent_session_protocol::SessionFact],
         cancellation: CancellationToken,
     ) -> ContributionResult<ContributionOutput> {
         if cancellation.is_cancelled() {
