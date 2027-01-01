@@ -2708,7 +2708,9 @@ least 44 pixels and controller and sandbox text meet 4.5 to 1 contrast.
 Read-only shells offer **Take control**. Slow followers reset to a clean screen.
 Overlay **Return to agent** only on a live writer with a positive
 `can_hand_back` takeover receipt. The confirmation explains that the
-foreground program can receive the Agent's input. A successful return
+foreground program can receive the Agent's input. A cancellation allows
+an immediate retry as focus returns. A confirmed choice stays bound to
+the same Session, terminal and takeover epoch. A successful return
 makes the user read-only. Only an attached writer may send input. Accept a write only for
 the selected Session, controller epoch and sequence, then continue from the
 acknowledged byte prefix. An unconfirmed write leaves output running and

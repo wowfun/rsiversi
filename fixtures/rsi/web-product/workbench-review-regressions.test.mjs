@@ -30979,7 +30979,7 @@ async function checkTerminalReturn(page,locale,compact) {
   assert.equal(await badge.textContent(),locale === "en" ? "Agent" : "智能体");
   const take = page.locator('[data-action=takeover-terminal]');
   const handBack = page.locator('[data-action=hand-back-terminal]');
-  const confirm = page.locator('[data-action=confirm-hand-back]');
+  const confirm = page.locator('dialog[open] [data-action=confirm-hand-back]');
   const report = async name => {
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,
       [name,locale,compact ? "touch" : "wide"].join("-")+".png")});
@@ -31014,6 +31014,13 @@ async function checkTerminalReturn(page,locale,compact) {
   await confirm.waitFor({state:"hidden"});
   assert(await handBack.evaluate(el=>el===document.activeElement));
   await handBack.press("Enter");
+  await confirm.waitFor();
+  // The browser queues a dialog's close event after restoring focus.
+  assert(await handBack.evaluate(button => {
+    document.querySelector('dialog[open] button[value=cancel]').click();
+    button.click();
+    return !!document.querySelector('dialog[open] [data-action=confirm-hand-back]');
+  }), "cancelled hand-back permits a retry before the next frame");
   await confirm.click();
   await take.waitFor();
   assert(!await handBack.isVisible());

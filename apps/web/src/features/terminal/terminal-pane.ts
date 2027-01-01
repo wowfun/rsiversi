@@ -91,11 +91,13 @@ export function mountTerminalPane(
   handBackBtn.className = "rsi-btn rsi-terminal-hand-back";
   handBackBtn.dataset.action = "hand-back-terminal";
   handBackBtn.textContent = t("terminal.handBack");
-  let pending: { dialog: HTMLDialogElement; key: string; epoch: number; session: string | null } | undefined;
+  let pending: { dialog: HTMLDialogElement; epoch: number; session: string | null } | undefined;
   handBackBtn.addEventListener("click", () => {
     const state = controller.store.getSnapshot();
     const tab = state.terminalTabs.find(tab => tab.key === key);
-    if (pending || tab?.handBackEpoch == null) return;
+    if (tab?.handBackEpoch == null) return;
+    // Focus returns before close fires. Only a confirmed choice still needs delivery.
+    if (pending?.dialog.open || pending?.dialog.returnValue === "confirm") return;
     const epoch = tab.handBackEpoch;
     const dialog = showConfirmation(doc, {
       action: "confirm-hand-back",
@@ -105,9 +107,9 @@ export function mountTerminalPane(
     }, confirmed => {
       if (pending?.dialog !== dialog) return;
       pending = undefined;
-      if (confirmed) void controller.handBackTerminal(tab.key, epoch);
+      if (confirmed) void controller.handBackTerminal(key, epoch);
     });
-    pending = { dialog, key: tab.key, epoch, session: state.activeSessionId };
+    pending = { dialog, epoch, session: state.activeSessionId };
   });
 
   const reconnect = doc.createElement("button");
@@ -346,8 +348,7 @@ export function mountTerminalPane(
       reconnect.disabled = !state.connected;
     }
     handBackBtn.hidden = activeTab?.handBackEpoch == null;
-    if (pending && (state.activeSessionId !== pending.session || activeTab?.key !== pending.key ||
-        activeTab.handBackEpoch !== pending.epoch)) {
+    if (pending && (state.activeSessionId !== pending.session || activeTab?.handBackEpoch !== pending.epoch)) {
       pending.dialog.close();
       pending = undefined;
     }
