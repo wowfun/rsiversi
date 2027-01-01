@@ -352,6 +352,28 @@ impl EffectRecord {
         }
     }
 
+    fn claim_disposal(&self) -> Option<Arc<Fiber>> {
+        if self.run.started.load(Ordering::Acquire) {
+            return None;
+        }
+        let owner = self.owner;
+        rsi_counters::observe!(Verification);
+        let fiber = self.generation.upgrade()?.fiber.upgrade()?;
+        let data = owner.generation_on(&fiber).ok()?;
+        // Only closed records reach this path. Claim the shared run before
+        // retirement can take the effect table, then release the owner guard.
+        if !data
+            .active
+            .as_ref()
+            .is_some_and(|active| active.transactions.contains_key(&self.id))
+            || !self.run.try_start()
+        {
+            return None;
+        }
+        drop(data);
+        Some(fiber)
+    }
+
     pub(super) async fn retire(self: &Arc<Self>, runtime: &Runtime) -> CleanupReport {
         if self.run.try_start() {
             self.drive(runtime, None).await;
@@ -429,8 +451,18 @@ impl EffectRecord {
                 maximum_bytes,
             );
         }
+        self.complete(runtime, owner, report, transaction_reservation);
+    }
+
+    fn complete(
+        &self,
+        runtime: &Runtime,
+        owner: Option<&Fiber>,
+        report: CleanupReport,
+        transaction: Option<TransactionReservation>,
+    ) {
         runtime.finish_effect_disposal(owner, self.id, &report);
-        drop(transaction_reservation);
+        drop(transaction);
         self.run.finish(report);
     }
 
@@ -675,12 +707,30 @@ impl EffectHandle {
     /// Once this future is first polled, the cleanup driver remains
     /// Runtime-owned if the caller drops the future.
     pub async fn dispose(&self) -> CleanupReport {
-        self.start_disposal();
+        self.runtime.try_start_effect_disposal(&self.record);
         self.record.run.join().await
     }
 
-    pub(super) fn start_disposal(&self) -> bool {
-        self.runtime.try_start_effect_disposal(&self.record)
+    // The caller ran the sole synchronous undo before claiming its wrapper.
+    // If retirement already owns the record it will collect the same result.
+    pub(super) fn finish_registration(&self, removal: &ownership::RegistrationRemoval) -> bool {
+        let Some(fiber) = self.record.claim_disposal() else {
+            return false;
+        };
+        let (entries, transaction) = self
+            .record
+            .state
+            .lock()
+            .expect("effect record poisoned")
+            .drain();
+        drop(entries);
+        self.record.complete(
+            &self.runtime,
+            Some(&fiber),
+            removal.completed_report(),
+            transaction,
+        );
+        true
     }
 }
 
@@ -788,32 +838,9 @@ impl Runtime {
     }
 
     fn try_start_effect_disposal(&self, record: &Arc<EffectRecord>) -> bool {
-        if record.run.started.load(Ordering::Acquire) {
-            return false;
-        }
-        let owner = record.owner;
-        rsi_counters::observe!(Verification);
-        let Some(fiber) = record
-            .generation
-            .upgrade()
-            .and_then(|generation| generation.fiber.upgrade())
-        else {
+        let Some(fiber) = record.claim_disposal() else {
             return false;
         };
-        let Ok(data) = owner.generation_on(&fiber) else {
-            return false;
-        };
-        // Only closed records reach this path. Claim the shared run before
-        // retirement can take the effect table, then release the owner guard.
-        if !data
-            .active
-            .as_ref()
-            .is_some_and(|active| active.transactions.contains_key(&record.id))
-            || !record.run.try_start()
-        {
-            return false;
-        }
-        drop(data);
         let record = Arc::clone(record);
         let runtime = self.clone();
         self.execution().spawn_detached(async move {

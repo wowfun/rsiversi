@@ -260,7 +260,10 @@ Only effects installed while Active need a table keyed by transaction ID.
 `defer` appends a bounded exact undo. Explicit effect
 disposal and Fiber retirement claim the same idempotent record. Cleanup runs last-in,
 first-out. Local contribution and listener entries retain the removal itself. A
-synchronous removal returns its recorded result directly. Cleanup joins an
+synchronous removal returns its recorded result directly. When the caller
+finishes an Active registration's undo and still owns the transaction, it
+releases the entry and transaction and publishes the result before returning.
+No scheduler turn is required to reuse that capacity. Cleanup joins an
 in-flight owner if another caller claimed removal first. Early withdrawal
 removes just that registration, preserving the order and identities of the
 remaining entries and later appends.

@@ -1055,6 +1055,31 @@ fn recursive_cleanup_panic_payload_is_bounded_without_skipping_sibling_undos() {
 }
 
 #[tokio::test]
+async fn active_registrations_release_completed_undo_without_a_driver_or_scheduler_turn() {
+    let mut limits = RuntimeLimits::default();
+    limits.topology.maximum_effect_transactions_per_fiber = 1;
+    limits.topology.maximum_effects_per_fiber = 1;
+    let (runtime, clock) = support::clock::ManualClock::runtime(limits);
+    let (fiber, context) = active_context(&runtime, "registration").await;
+    let registrar = context.registration_context().unwrap();
+    let before = clock.spawn_count();
+    for explicit in [false, true] {
+        let (position, lease) = registrar.register("entry", || Ok(()), Ok).unwrap();
+        if explicit {
+            assert!(lease.dispose().await.is_clean());
+        }
+        drop(lease);
+        assert!(!position.is_admitting());
+        assert_eq!(clock.spawn_count(), before);
+        let resources = runtime.resource_snapshot();
+        assert_eq!(resources.effect_transactions.current, 0);
+        assert_eq!(resources.effects.current, 0);
+    }
+    assert!(fiber.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn retirement_drives_all_owned_effects_without_additional_tasks() {
     async fn retire(labels: &[&'static str]) -> usize {
         let (runtime, clock) = support::clock::ManualClock::runtime(RuntimeLimits::default());

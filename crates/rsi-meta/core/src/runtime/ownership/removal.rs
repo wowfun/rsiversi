@@ -157,9 +157,17 @@ impl RegistrationRemoval {
     }
 
     pub(super) async fn report(&self) -> CleanupReport {
+        self.report_for(&self.run.join().await)
+    }
+
+    pub(in crate::runtime) fn completed_report(&self) -> CleanupReport {
+        self.report_for(self.run.result.get().expect("removal completed"))
+    }
+
+    fn report_for(&self, result: &RemovalResult) -> CleanupReport {
         let mut report = CleanupReport::default();
-        if let Err(error) = self.run.join().await {
-            self.push_failure(&mut report, &error);
+        if let Err(error) = result {
+            self.push_failure(&mut report, error);
         }
         report
     }

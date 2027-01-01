@@ -61,12 +61,12 @@ impl RegistrationOwnership {
             RegistrationEffect::Dynamic(effect) => self
                 .removal
                 .start(None)
-                .is_some_and(|removed| effect.start_disposal() && removed),
+                .is_some_and(|removed| effect.finish_registration(&self.removal) && removed),
             RegistrationEffect::RegistryDynamic(effect) => {
                 self.removal.start(None).is_some_and(|removed| {
                     effect
                         .upgrade()
-                        .is_some_and(|effect| effect.start_disposal())
+                        .is_some_and(|effect| effect.finish_registration(&self.removal))
                         && removed
                 })
             }
@@ -96,8 +96,11 @@ impl RegistrationOwnership {
             }
             RegistrationEffect::Dynamic(effect) => return effect.dispose().await,
             RegistrationEffect::RegistryDynamic(effect) => {
-                self.removal.start(None);
+                let completed = self.removal.start(None);
                 if let Some(effect) = effect.upgrade() {
+                    if completed.is_some() {
+                        effect.finish_registration(&self.removal);
+                    }
                     return effect.dispose().await;
                 }
             }
