@@ -73,13 +73,15 @@ impl SurfaceRenderer for Source {
         maximum: usize,
     ) -> BoxFuture<'static, Result<Vec<u8>>> {
         Box::pin(async move {
-            Ok(b"source"
-                .get(usize::try_from(offset).unwrap_or(usize::MAX)..)
-                .unwrap_or_default()
-                .iter()
-                .take(maximum)
-                .copied()
-                .collect())
+            let mut window = Vec::with_capacity(maximum);
+            window.extend(
+                b"source"
+                    .get(usize::try_from(offset).unwrap_or(usize::MAX)..)
+                    .unwrap_or_default()
+                    .iter()
+                    .take(maximum),
+            );
+            Ok(window)
         })
     }
 }
@@ -339,6 +341,32 @@ async fn escaped_transport_bytes_keep_snapshot_slots_and_retired_readers_keep_th
 }
 
 #[tokio::test]
+async fn releasing_a_retained_source_window_resumes_a_byte_blocked_refresh() {
+    let (runtime, ui, source, _fiber, lease) = setup().await;
+    source.gate.add_permits(1);
+    let snapshot = lease.ready().await.unwrap();
+    let mut windows = Vec::new();
+    // The live snapshot occupies part of the last potential view window.
+    for _ in 0..(MAXIMUM_SNAPSHOT_BYTES - MAXIMUM_VIEW_BYTES) / MAXIMUM_INPUT_BYTES {
+        let window = lease
+            .source(snapshot.revision(), "raw", 0, MAXIMUM_INPUT_BYTES)
+            .await
+            .unwrap();
+        assert_eq!(window.allocation_weight(), MAXIMUM_INPUT_BYTES);
+        windows.push(window);
+    }
+    lease.invalidate().unwrap();
+    until(|| lease.status().diagnostic.is_some()).await;
+    assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+    assert_eq!(ui.presentation_usage().1, 1);
+    source.gate.add_permits(1);
+    windows.pop();
+    until(|| lease.status().revision == 2).await;
+    assert!(lease.status().diagnostic.is_none());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn dropped_action_waiter_and_presentation_close_drain_admitted_mutation() {
     let (runtime, ui, source, fiber, lease) = setup().await;
     source.gate.add_permits(1);
@@ -394,6 +422,19 @@ async fn models_cannot_publish_actions_outside_the_contribution() {
     lease.invalidate().unwrap();
     until(|| lease.status().revision == 1).await;
     assert!(lease.snapshot().unwrap().unwrap().action("run").is_some());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn invalidations_arriving_while_the_first_source_is_blocked_coalesce() {
+    let (runtime, _ui, source, _fiber, lease) = setup().await;
+    until(|| source.reads.load(Ordering::SeqCst) == 1).await;
+    for _ in 0..100 {
+        lease.invalidate().unwrap();
+    }
+    source.gate.add_permits(2);
+    until(|| lease.status().revision == 2).await;
+    assert_eq!(source.reads.load(Ordering::SeqCst), 2);
     assert!(runtime.shutdown().await.is_clean());
 }
 

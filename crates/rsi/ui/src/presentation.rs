@@ -4,26 +4,26 @@ use crate::{
     Result, UiError, UiModel, UiReference,
 };
 use futures_util::{FutureExt as _, future::BoxFuture};
-use rsi_api_protocol::{ByteBudget, ByteReceiver, ByteReservation, RetainedBytes};
+use rsi_api_protocol::{ByteBudget, ByteReservation, RetainedBytes};
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex, Weak},
 };
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Clone, Debug)]
 pub(super) struct SnapshotPool {
     slots: Arc<Semaphore>,
     bytes: ByteBudget,
-    released: watch::Sender<()>,
+    released: Arc<Notify>,
 }
 impl SnapshotPool {
     pub(super) fn new() -> Self {
         Self {
             slots: Arc::new(Semaphore::new(crate::MAXIMUM_SNAPSHOTS)),
             bytes: ByteBudget::new(crate::MAXIMUM_SNAPSHOT_BYTES).expect("snapshot byte limit"),
-            released: watch::channel(()).0,
+            released: Arc::new(Notify::new()),
         }
     }
     fn reserve(&self) -> Result<Reservation> {
@@ -52,12 +52,12 @@ struct Reservation {
 }
 struct Release {
     slot: Option<OwnedSemaphorePermit>,
-    changed: watch::Sender<()>,
+    changed: Arc<Notify>,
 }
 impl Drop for Release {
     fn drop(&mut self) {
         self.slot.take();
-        self.changed.send_replace(());
+        self.changed.notify_waiters();
     }
 }
 impl Reservation {
@@ -72,13 +72,14 @@ impl Reservation {
             revision,
             model,
         };
-        let mut writer = SnapshotWriter(self.bytes.receive());
+        let mut writer = self.bytes.receive();
         snapshot.write_json(&mut writer)?;
         let bytes = writer
-            .0
             .finish_compact()
             .map_err(|_| UiError::Invalid("encoded snapshot exceeds admission".into()))?;
-        self.release.changed.send_replace(());
+        if bytes.allocation_weight() < MAXIMUM_VIEW_BYTES {
+            self.release.changed.notify_waiters();
+        }
         let bytes = bytes.with_retention(self.release);
         Ok(SnapshotPin(Arc::new(Snapshot {
             identity: snapshot.presentation,
@@ -97,16 +98,6 @@ impl Reservation {
                 .collect(),
             bytes,
         })))
-    }
-}
-struct SnapshotWriter(ByteReceiver);
-impl std::io::Write for SnapshotWriter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0.append(bytes).map_err(std::io::Error::other)?;
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
     }
 }
 #[derive(Debug)]
@@ -182,7 +173,7 @@ struct Publication {
     snapshot: Option<SnapshotPin>,
     action_epoch: u64,
     active_actions: usize,
-    dirty: bool,
+    refresh_after_actions: bool,
 }
 #[derive(Clone, Copy)]
 struct RefreshTicket {
@@ -211,8 +202,11 @@ impl Drop for ActionCompletion {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         current.active_actions -= 1;
-        current.dirty |= self.failed;
-        self.state.wake.send_replace(());
+        current.refresh_after_actions |= self.failed;
+        if current.active_actions == 0 && std::mem::take(&mut current.refresh_after_actions) {
+            drop(current);
+            self.state.wake.notify_waiters();
+        }
     }
 }
 #[derive(Debug)]
@@ -220,7 +214,7 @@ struct Presentation {
     identity: PresentationIdentity,
     renderer: Weak<dyn crate::SurfaceRenderer>,
     current: Mutex<Publication>,
-    wake: watch::Sender<()>,
+    wake: Notify,
     changed: watch::Sender<PresentationStatus>,
     stop: CancellationToken,
     finished: CancellationToken,
@@ -236,16 +230,12 @@ impl Presentation {
             && !capture.entry.owner.stop.is_cancelled()
             && !capture.target.owner.stop.is_cancelled()
     }
-    fn invalidate(&self) {
-        self.current.lock().expect("presentation poisoned").dirty = true;
-        self.wake.send_replace(());
-    }
     fn begin_refresh(&self) -> Option<RefreshTicket> {
         let mut current = self.current.lock().expect("presentation poisoned");
-        if !current.dirty || current.active_actions != 0 {
+        if current.active_actions != 0 {
+            current.refresh_after_actions = true;
             return None;
         }
-        current.dirty = false;
         Some(RefreshTicket {
             revision: current.revision(),
             action_epoch: current.action_epoch,
@@ -327,11 +317,21 @@ pub struct PresentationLease {
 impl PresentationLease {
     /// Requests one coalesced refresh for this exact live presentation.
     pub fn invalidate(&self) -> Result<()> {
-        self.snapshot()?;
-        self.state.invalidate();
+        self.ensure_current()?;
+        if self.state.actions.is_closed() {
+            return Err(UiError::Retired);
+        }
+        self.state.wake.notify_waiters();
         Ok(())
     }
 
+    fn ensure_current(&self) -> Result<()> {
+        let ui = self.ui.upgrade().ok_or(UiError::Retired)?;
+        if !ui.is_current(&self.state.identity.reference) {
+            return Err(UiError::Retired);
+        }
+        Ok(())
+    }
     /// Exact presentation identity, available before the first model is produced.
     pub fn identity(&self) -> &PresentationIdentity {
         &self.state.identity
@@ -341,10 +341,7 @@ impl PresentationLease {
     /// # Panics
     /// Panics if the presentation mutex was poisoned by an earlier panic.
     pub fn snapshot(&self) -> Result<Option<SnapshotPin>> {
-        let ui = self.ui.upgrade().ok_or(UiError::Retired)?;
-        if !ui.is_current(&self.state.identity.reference) {
-            return Err(UiError::Retired);
-        }
+        self.ensure_current()?;
         let current = self.state.current.lock().expect("presentation poisoned");
         if self.state.actions.is_closed() {
             return Err(UiError::Retired);
@@ -527,10 +524,12 @@ impl PresentationLease {
                 () = capture.target.owner.stop.cancelled() => return Err(UiError::Retired),
                 bytes = renderer.source(action_target(&capture, &state), name, offset, maximum) => bytes?,
             };
-            reservation.bytes.retain_vec(bytes).map(|bytes| {
-                    reservation.release.changed.send_replace(());
-                    bytes.with_retention(reservation.release)
-                }).map_err(|_| UiError::Invalid("source exceeded its admitted window".into()))
+            let bytes = reservation.bytes.retain_vec(bytes)
+                .map_err(|_| UiError::Invalid("source exceeded its admitted window".into()))?;
+            if bytes.allocation_weight() < maximum {
+                reservation.release.changed.notify_waiters();
+            }
+            Ok(bytes.with_retention(reservation.release))
         });
         Box::pin(async move {
             task.await
@@ -578,9 +577,9 @@ impl Ui {
                 snapshot: None,
                 action_epoch: 0,
                 active_actions: 0,
-                dirty: true,
+                refresh_after_actions: false,
             }),
-            wake: watch::channel(()).0,
+            wake: Notify::new(),
             changed: status_sender,
             stop: CancellationToken::new(),
             finished: CancellationToken::new(),
@@ -588,12 +587,7 @@ impl Ui {
             bound_context: Mutex::new(None),
             cleanup_error: Mutex::new(None),
         });
-        let changes = (
-            capture.entry.owner.changed.subscribe(),
-            renderer
-                .observes_target()
-                .then(|| capture.target.owner.changed.subscribe()),
-        );
+        let observes_target = renderer.observes_target();
         let lease = PresentationLease {
             ui: Arc::downgrade(self),
             state: state.clone(),
@@ -609,7 +603,13 @@ impl Ui {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner) =
                     binding.as_ref().map(|binding| binding.context().clone());
-                materialize(&state, &capture, renderer, pool, initial, changes).await;
+                tokio::select! {
+                    biased;
+                    () = state.stop.cancelled() => {}
+                    () = capture.entry.owner.stop.cancelled() => {}
+                    () = capture.target.owner.stop.cancelled() => {}
+                    () = materialize(&state, &capture, renderer, pool, initial, observes_target) => {}
+                }
                 Ok::<_, UiError>(())
             })
             .catch_unwind()
@@ -686,66 +686,39 @@ async fn materialize(
     renderer: Arc<dyn crate::SurfaceRenderer>,
     pool: SnapshotPool,
     initial: Reservation,
-    changes: (watch::Receiver<()>, Option<watch::Receiver<()>>),
+    observes_target: bool,
 ) {
-    let (mut contribution_changes, mut target_changes) = changes;
     let mut initial = Some(initial);
-    let mut released = pool.released.subscribe();
-    let mut wake = state.wake.subscribe();
-    let mut capacity_blocked = false;
     loop {
-        wake.borrow_and_update();
-        for changes in std::iter::once(&mut contribution_changes).chain(&mut target_changes) {
-            if changes.has_changed().unwrap_or(false) {
-                changes.borrow_and_update();
-                state.invalidate();
-            }
-        }
-        if !capacity_blocked && let Some(ticket) = state.begin_refresh() {
-            released.borrow_and_update();
-            let reservation = initial.take().map_or_else(|| pool.reserve(), Ok);
-            let result = match reservation {
-                Ok(reservation) => tokio::select! {
-                    biased;
-                    () = state.stop.cancelled() => break,
-                    () = capture.entry.owner.stop.cancelled() => break,
-                    () = capture.target.owner.stop.cancelled() => break,
-                    result = renderer.model_in(context(capture, state), state.identity.clone()) =>
-                        result.and_then(|model| state.publish(reservation, capture, model, ticket.revision, Some(ticket))),
-                },
+        // notify_waiters reaches a Notified from its creation, even before
+        // its first poll. Any changes during this read request one more read.
+        let wake = state.wake.notified();
+        let contribution = capture.entry.owner.changed.notified();
+        let target = observes_target.then(|| capture.target.owner.changed.notified());
+        if let Some(ticket) = state.begin_refresh() {
+            let released = pool.released.notified();
+            let reservation = match initial.take().map_or_else(|| pool.reserve(), Ok) {
+                Ok(reservation) => reservation,
                 Err(error) => {
-                    capacity_blocked = true;
-                    state.invalidate();
-                    Err(error)
+                    state.fail_refresh(capture, ticket, &error);
+                    released.await;
+                    continue;
                 }
             };
+            let result = renderer
+                .model_in(context(capture, state), state.identity.clone())
+                .await
+                .and_then(|model| {
+                    state.publish(reservation, capture, model, ticket.revision, Some(ticket))
+                });
             if let Err(error) = result {
                 state.fail_refresh(capture, ticket, &error);
             }
-            if !capacity_blocked {
-                continue;
-            }
         }
         tokio::select! {
-            biased;
-            () = state.stop.cancelled() => break,
-            () = capture.entry.owner.stop.cancelled() => break,
-            () = capture.target.owner.stop.cancelled() => break,
-            result = contribution_changes.changed() => {
-                if result.is_err() { break; }
-                state.invalidate();
-            },
-            result = async {
-                match &mut target_changes {
-                    Some(target) => target.changed().await,
-                    None => std::future::pending().await,
-                }
-            } => {
-                if result.is_err() { break; }
-                state.invalidate();
-            },
-            _ = wake.changed() => {},
-            _ = released.changed(), if capacity_blocked => { capacity_blocked = false; },
+            () = wake => {}
+            () = contribution => {}
+            Some(()) = futures_util::future::OptionFuture::from(target) => {}
         }
     }
 }

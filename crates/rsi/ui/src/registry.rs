@@ -12,7 +12,7 @@ use rsi_meta::{
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Notify, Semaphore, watch};
 use tokio_util::{
     sync::CancellationToken,
     task::{TaskTracker, task_tracker::TaskTrackerToken},
@@ -21,20 +21,11 @@ use tokio_util::{
 mod presentation;
 pub use presentation::{PresentationLease, PresentationStatus, SnapshotPin};
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct Owner {
     stop: CancellationToken,
     tasks: TaskTracker,
-    changed: watch::Sender<()>,
-}
-impl Default for Owner {
-    fn default() -> Self {
-        Self {
-            stop: CancellationToken::new(),
-            tasks: TaskTracker::new(),
-            changed: watch::channel(()).0,
-        }
-    }
+    changed: Notify,
 }
 fn admit_task(tasks: &TaskTracker) -> Result<TaskTrackerToken> {
     // Track before checking closure. These trackers never reopen: either
@@ -51,7 +42,7 @@ impl Owner {
         if self.tasks.is_closed() {
             return Err(UiError::Retired);
         }
-        let _ = self.changed.send(());
+        self.changed.notify_waiters();
         Ok(())
     }
     fn retire(&self) {

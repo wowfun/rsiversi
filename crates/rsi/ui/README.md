@@ -94,8 +94,11 @@ An admitted action fences older reads before its handler starts; a background
 result or diagnostic cannot publish during an action or after that ticket changes.
 Concurrent actions retain their displayed predecessor: a reply conflict after
 execution is an unknown outcome, never permission to replay the mutation.
-Invalidations coalesce while work runs. Failed actions request a trailing refresh;
-successful actions keep their returned model unless data was explicitly invalidated.
+Invalidations coalesce while work runs. The reader subscribes to changes before
+reading the source and to capacity releases before attempting a reservation.
+Only a failed action or an invalidation during admitted work requests a trailing
+read when the last action finishes. Successful actions otherwise keep their reply.
+A request to refresh checks live registry ownership without pinning a snapshot.
 Candidates are validated and encoded outside the publication lock; that lock only
 checks freshness and installs a complete immutable snapshot.
 
