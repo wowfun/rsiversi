@@ -500,9 +500,10 @@ fn validate_patch_text(patch: &str) -> Result<(), EngineFailure> {
             format!("patch exceeds {MAXIMUM_PATCH_BYTES} UTF-8 bytes"),
         ));
     }
-    if patch.chars().any(|character| {
-        (character <= '\u{1f}' && !matches!(character, '\t' | '\n' | '\r')) || character == '\u{7f}'
-    }) {
+    if patch
+        .bytes()
+        .any(|byte| byte.is_ascii_control() && !matches!(byte, b'\t' | b'\n' | b'\r'))
+    {
         return Err(EngineFailure::new(
             "invalid_patch_text",
             "patch contains a disallowed control character",

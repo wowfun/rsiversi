@@ -9,6 +9,11 @@ preflights the bounded patch before confinement, invokes the helper through
 Process with the exact sole marker `--rsi-run-as-apply-patch`, joins it even
 after cooperative cancellation, and accepts exactly one bounded JSON line with
 internally consistent status/effect metadata.
+Preparation and execution borrow patch text from the same admitted
+[Tool arguments](../../rsi-tools/protocol/README.md).
+Only a patch admitted for size and control characters gets a prepared
+process. The Tool reports invalid text without starting a helper. The
+helper checks its own input independently before parsing.
 Helper input uses a bounded version-2 JSON header followed by the raw patch;
 the header carries a host-supplied optional-evidence allowance. Model arguments
 cannot set it. Results retain version-1 `evidence` alongside the complete effect

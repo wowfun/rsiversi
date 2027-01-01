@@ -10,6 +10,7 @@ publish = false
 async-trait.workspace = true
 getrandom.workspace = true
 hex.workspace = true
+memchr.workspace = true
 rsi-execution = { path = "../../rsi-execution/core" }
 rsi-files-native-fs = { path = "../native-fs" }
 rsi-files-protocol = { path = "../protocol" }

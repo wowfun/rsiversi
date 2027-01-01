@@ -199,6 +199,80 @@ async fn read_and_grep_bound_display_bytes_after_replacing_control_characters() 
 }
 
 #[tokio::test]
+async fn write_reports_lf_delimited_lines_and_exact_utf8_bytes() {
+    let (runtime, tools) = files_runtime().await;
+    let temp = tempfile::tempdir().unwrap();
+    for (contents, lines) in [("", 1), ("行", 1), ("one\r\ntwo\n", 3), ("\n\n\n", 4)] {
+        let result = invoke(
+            tools.as_ref(),
+            "write",
+            json!({"file_path": "entry.txt", "content": contents}),
+            start(temp.path(), SandboxMode::WorkspaceWrite),
+        )
+        .await;
+        assert_eq!(
+            result.value,
+            json!({"path": "entry.txt", "lines": lines, "bytes_written": contents.len()})
+        );
+        assert_eq!(
+            std::fs::read(temp.path().join("entry.txt")).unwrap(),
+            contents.as_bytes()
+        );
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn malformed_write_and_edit_inputs_leave_the_parent_untouched() {
+    let (runtime, tools) = files_runtime().await;
+    let temp = tempfile::tempdir().unwrap();
+    let path = "new/entry.txt";
+    for (tool, input, code) in [
+        (
+            "write",
+            json!({"file_path": path, "content": null}),
+            "INVALID_ARGUMENTS",
+        ),
+        (
+            "write",
+            json!({"file_path": path, "content": "x\0"}),
+            "INVALID_CONTENT",
+        ),
+        (
+            "edit",
+            json!({"file_path": path, "old_string": "a"}),
+            "INVALID_ARGUMENTS",
+        ),
+        (
+            "edit",
+            json!({"file_path": path, "old_string": "", "new_string": "b"}),
+            "INVALID_ARGUMENTS",
+        ),
+        (
+            "edit",
+            json!({"file_path": path, "old_string": "a", "new_string": "a"}),
+            "NO_OP_EDIT",
+        ),
+        (
+            "edit",
+            json!({"file_path": path, "old_string": "a", "new_string": "b\0"}),
+            "INVALID_CONTENT",
+        ),
+    ] {
+        let result = invoke(
+            tools.as_ref(),
+            tool,
+            input,
+            start(temp.path(), SandboxMode::WorkspaceWrite),
+        )
+        .await;
+        assert_eq!(result.value["error"], code);
+        assert!(!temp.path().join("new").exists());
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn native_read_write_edit_glob_and_grep_work_end_to_end_and_enforce_sandbox_modes() {
     let (runtime, tools) = files_runtime().await;
     let temp = tempfile::tempdir().unwrap();

@@ -318,8 +318,8 @@ mod linux {
 
     #[derive(Debug, Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct ApplyPatchArguments<T = String> {
-        patch: T,
+    struct ApplyPatchArguments<'a> {
+        patch: &'a str,
     }
 
     #[derive(Debug)]
@@ -335,7 +335,7 @@ mod linux {
             arguments: &Value,
             execution: &ToolExecution,
         ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
-            let Ok(arguments) = ApplyPatchArguments::<&str>::deserialize(arguments) else {
+            let Ok(arguments) = ApplyPatchArguments::deserialize(arguments) else {
                 return Ok(rsi_tools_protocol::ToolPlan::default());
             };
             if patch_engine::validate_patch_document(arguments.patch).is_err() {
@@ -366,7 +366,7 @@ mod linux {
             arguments: ToolArguments,
             execution: ToolExecution,
         ) -> rsi_tools_protocol::Result<ToolResult> {
-            let arguments: ApplyPatchArguments = match arguments.decode() {
+            let arguments: ApplyPatchArguments<'_> = match arguments.decode() {
                 Ok(arguments) => arguments,
                 Err(_) => {
                     return error_result(
@@ -375,10 +375,17 @@ mod linux {
                     );
                 }
             };
-            if let Err(failure) = patch_engine::validate_patch_document(&arguments.patch) {
-                return error_result(&failure.code, failure.message);
-            }
-            let confined = execution.take_prepared_process()?;
+            let confined = match execution.take_prepared_process() {
+                Ok(process) => process,
+                // Invalid text receives no process. Explain that refusal without
+                // rescanning every admitted document on the way to the helper.
+                Err(error) => {
+                    return match patch_engine::validate_patch_document(arguments.patch) {
+                        Err(failure) => error_result(&failure.code, failure.message),
+                        Ok(()) => Err(error),
+                    };
+                }
+            };
             let evidence_bytes = execution
                 .extension::<rsi_tools_protocol::ToolEvidenceBudget>()
                 .map_or(patch_engine::evidence::MAXIMUM_EVIDENCE_BYTES, |budget| {
@@ -387,7 +394,7 @@ mod linux {
                 .min(patch_engine::evidence::MAXIMUM_EVIDENCE_BYTES);
             let guard = execution.extension::<patch_engine::WorkspaceGuard>();
             let stdin = helper_input(
-                &arguments.patch,
+                arguments.patch,
                 evidence_bytes,
                 guard.as_ref().map(|g| g.identity),
             )?;

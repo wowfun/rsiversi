@@ -68,6 +68,15 @@ staging files on error. New files use workspace creation permissions. Unix
 replacements stage privately and restore the existing permissions before
 sync. Windows staging inherits the workspace directory permissions.
 
+The filesystem worker borrows the submitted content and edit strings from
+the [admitted Tool arguments](../../rsi-tools/protocol/README.md). Check
+the operation's fields and NUL restrictions before opening a parent
+for mutation.
+The argument byte bound covers the submitted text. The file size limit
+applies to the edited output, which can grow with each replacement.
+A write reports the path, byte length and line count. Counting starts at
+one even on an empty file and increases for each LF, as in a numbered read.
+
 `edit` counts non-overlapping literal matches and reports the exact count on
 ambiguity. Only a literal miss permits an LF-normalized search. For that
 fallback each replacement uses CRLF if its matched text contains CRLF, and

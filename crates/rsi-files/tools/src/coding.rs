@@ -2,6 +2,7 @@
 
 use crate::error as files_tool_error;
 use async_trait::async_trait;
+use memchr::{memchr, memchr_iter};
 use rsi_execution::ExecutionLocation;
 use rsi_files_native_fs::{
     Directory, DirectoryCreationError, EntryKind, create_absolute_directory_and_sync_no_follow,
@@ -47,6 +48,7 @@ const MAX_GREP_FILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_GREP_SCAN_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EDIT_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_WRITE_BYTES: usize = 16 * 1024 * 1024;
+const _: () = assert!(rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES <= MAX_WRITE_BYTES);
 const MAX_GLOB_BRANCHES: usize = 32;
 const MAX_GLOB_SEGMENTS: usize = 64;
 
@@ -117,7 +119,7 @@ pub(super) fn registrations(
                 "type": "object",
                 "properties": {
                     "file_path": { "type": "string", "minLength": 1, "maxLength": MAXIMUM_FILE_PATH_BYTES },
-                    "content": { "type": "string", "maxLength": MAX_WRITE_BYTES }
+                    "content": { "type": "string" }
                 },
                 "required": ["file_path", "content"],
                 "additionalProperties": false
@@ -132,8 +134,8 @@ pub(super) fn registrations(
                 "type": "object",
                 "properties": {
                     "file_path": { "type": "string", "minLength": 1, "maxLength": MAXIMUM_FILE_PATH_BYTES },
-                    "old_string": { "type": "string", "minLength": 1, "maxLength": MAX_WRITE_BYTES },
-                    "new_string": { "type": "string", "maxLength": MAX_WRITE_BYTES },
+                    "old_string": { "type": "string", "minLength": 1 },
+                    "new_string": { "type": "string" },
                     "replace_all": { "type": "boolean" }
                 },
                 "required": ["file_path", "old_string", "new_string"],
@@ -254,7 +256,7 @@ impl ToolExecutor for LineReadTool {
 }
 
 fn text_body(bytes: &[u8]) -> Result<&str, &'static str> {
-    if bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)].contains(&0) {
+    if memchr(0, &bytes[..bytes.len().min(BINARY_SAMPLE_BYTES)]).is_some() {
         return Err("file contains NUL bytes and appears to be binary");
     }
     std::str::from_utf8(bytes).map_err(|_| "file is not valid UTF-8 text")
@@ -957,7 +959,7 @@ impl ToolExecutor for GrepTool {
 }
 
 fn join_write_path(cwd: &Path, raw_path: &str) -> Result<PathBuf, (String, String)> {
-    if raw_path.is_empty() || raw_path.as_bytes().contains(&0) {
+    if raw_path.is_empty() || memchr(0, raw_path.as_bytes()).is_some() {
         return Err((
             "INVALID_PATH".into(),
             "file_path must be non-empty without NUL".into(),
@@ -1432,9 +1434,9 @@ fn local_lease(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct WriteArgs {
+struct WriteArgs<'a> {
     file_path: String,
-    content: String,
+    content: &'a str,
 }
 
 #[derive(Debug)]
@@ -1455,22 +1457,16 @@ impl ToolExecutor for WriteTool {
         arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let args: WriteArgs = match arguments.decode() {
-            Ok(v) => v,
-            Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid write arguments"),
-        };
-        if args.content.len() > MAX_WRITE_BYTES {
-            return tool_err("FILE_TOO_LARGE", "write content exceeds 16 MiB limit");
-        }
-        if args.content.as_bytes().contains(&0) {
-            return tool_err(
-                "INVALID_CONTENT",
-                "write content must not contain NUL bytes",
-            );
-        }
-        let file_path = args.file_path;
-        let content = args.content;
         let write_outcome = tokio::task::spawn_blocking(move || -> Result<_, (String, String)> {
+            let WriteArgs { file_path, content } = arguments
+                .decode()
+                .map_err(|_| ("INVALID_ARGUMENTS".into(), "invalid write arguments".into()))?;
+            if memchr(0, content.as_bytes()).is_some() {
+                return Err((
+                    "INVALID_CONTENT".into(),
+                    "write content must not contain NUL bytes".into(),
+                ));
+            }
             let (parent_dir, file_name) = write_parent(&execution, &file_path, true)?;
             let existing_perms =
                 match open_relative_file_no_follow(&parent_dir, Path::new(&file_name)) {
@@ -1504,7 +1500,11 @@ impl ToolExecutor for WriteTool {
                 content.as_bytes(),
                 &execution.cancellation,
             )?;
-            Ok((file_path, content.len(), content.split('\n').count()))
+            Ok((
+                file_path,
+                content.len(),
+                1 + memchr_iter(b'\n', content.as_bytes()).count(),
+            ))
         })
         .await
         .map_err(|e| ToolError::Execution(format!("write worker failed: {e}")))?;
@@ -1637,10 +1637,10 @@ fn apply_bounded_edit(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct EditArgs {
+struct EditArgs<'a> {
     file_path: String,
-    old_string: String,
-    new_string: String,
+    old_string: &'a str,
+    new_string: &'a str,
     #[serde(default)]
     replace_all: bool,
 }
@@ -1689,7 +1689,7 @@ fn read_for_edit(
             "file exceeds 16 MiB edit limit".into(),
         ));
     }
-    if raw.contains(&0) {
+    if memchr(0, &raw).is_some() {
         return Err((
             "BINARY_FILE".into(),
             "cannot edit binary file containing NUL bytes".into(),
@@ -1723,32 +1723,39 @@ impl ToolExecutor for EditTool {
         arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let args: EditArgs = match arguments.decode() {
-            Ok(v) => v,
-            Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid edit arguments"),
-        };
-        if args.old_string.is_empty() {
-            return tool_err("INVALID_ARGUMENTS", "old_string must not be empty");
-        }
-        if args.old_string.len() > MAX_WRITE_BYTES || args.new_string.len() > MAX_WRITE_BYTES {
-            return tool_err("FILE_TOO_LARGE", "edit strings exceed 16 MiB limit");
-        }
-        if args.old_string == args.new_string {
-            return tool_err("NO_OP_EDIT", "old_string and new_string are identical");
-        }
-        if args.old_string.as_bytes().contains(&0) || args.new_string.as_bytes().contains(&0) {
-            return tool_err("INVALID_CONTENT", "edit strings must not contain NUL bytes");
-        }
-        let file_path = args.file_path;
-        let old_string = args.old_string;
-        let new_string = args.new_string;
-        let replace_all = args.replace_all;
-
         let edit_outcome = tokio::task::spawn_blocking(move || -> Result<_, (String, String)> {
+            let EditArgs {
+                file_path,
+                old_string,
+                new_string,
+                replace_all,
+            } = arguments
+                .decode()
+                .map_err(|_| ("INVALID_ARGUMENTS".into(), "invalid edit arguments".into()))?;
+            if old_string.is_empty() {
+                return Err((
+                    "INVALID_ARGUMENTS".into(),
+                    "old_string must not be empty".into(),
+                ));
+            }
+            if old_string == new_string {
+                return Err((
+                    "NO_OP_EDIT".into(),
+                    "old_string and new_string are identical".into(),
+                ));
+            }
+            if memchr(0, old_string.as_bytes()).is_some()
+                || memchr(0, new_string.as_bytes()).is_some()
+            {
+                return Err((
+                    "INVALID_CONTENT".into(),
+                    "edit strings must not contain NUL bytes".into(),
+                ));
+            }
             let (parent_dir, file_name) = write_parent(&execution, &file_path, false)?;
             let (original, existing_perms) = read_for_edit(&parent_dir, &file_name, &file_path)?;
             let (updated, replacements) =
-                apply_bounded_edit(&original, &file_path, &old_string, &new_string, replace_all)?;
+                apply_bounded_edit(&original, &file_path, old_string, new_string, replace_all)?;
 
             stage_and_publish_in_parent(
                 &parent_dir,
@@ -1779,6 +1786,35 @@ impl ToolExecutor for EditTool {
 #[cfg(test)]
 mod tests {
     use super::{CompiledGlob, apply_bounded_edit};
+
+    #[test]
+    fn write_and_edit_borrow_the_admitted_file_text() {
+        let write = super::ToolArguments::try_from(serde_json::json!({
+            "file_path": "file.txt", "content": "字".repeat(128 * 1024)
+        }))
+        .unwrap();
+        let args: super::WriteArgs<'_> = write.decode().unwrap();
+        assert!(std::ptr::eq(
+            args.content.as_bytes(),
+            write["content"].as_str().unwrap().as_bytes()
+        ));
+
+        let edit = super::ToolArguments::try_from(serde_json::json!({
+            "file_path": "file.txt",
+            "old_string": "a".repeat(128 * 1024),
+            "new_string": "β".repeat(128 * 1024)
+        }))
+        .unwrap();
+        let args: super::EditArgs<'_> = edit.decode().unwrap();
+        assert!(std::ptr::eq(
+            args.old_string.as_bytes(),
+            edit["old_string"].as_str().unwrap().as_bytes()
+        ));
+        assert!(std::ptr::eq(
+            args.new_string.as_bytes(),
+            edit["new_string"].as_str().unwrap().as_bytes()
+        ));
+    }
 
     #[test]
     fn wildcards_accept_literal_stars_and_count_unicode_scalars() {

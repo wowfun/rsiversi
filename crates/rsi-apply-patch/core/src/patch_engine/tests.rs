@@ -112,6 +112,19 @@ fn preserves_unchanged_mixed_line_endings_and_terminates_nonempty_output() {
 }
 
 #[test]
+fn patch_text_accepts_unicode_and_only_the_patch_whitespace_controls() {
+    for byte in 0..=127u8 {
+        let document = format!("目录 🎋{}行", char::from(byte));
+        let accepted = matches!(byte, 9 | 10 | 13 | 32..=126);
+        assert_eq!(
+            super::validate_patch_text(&document).is_ok(),
+            accepted,
+            "{byte}"
+        );
+    }
+}
+
+#[test]
 fn rejects_parent_escape_symlinks_special_files_and_controls() {
     let root = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
