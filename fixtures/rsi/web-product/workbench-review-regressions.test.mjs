@@ -24151,6 +24151,13 @@ async function checkStreamingMarkdown(page) {
     const tight = '- Stable [docs](https://example.invalid/)\n- two';
     const list = show(tight);
     if (list.querySelector('ul').hasAttribute('data-loose')) throw Error("A tight list acquired loose spacing");
+    const listSpacing = gap => {
+      const [first, second] = list.querySelector("ul").children;
+      if (getComputedStyle(first).marginTop !== "0px" || getComputedStyle(second).marginTop !== gap) {
+        throw Error("Expected " + gap + " between items only");
+      }
+    };
+    listSpacing("4px");
     const stable = list.querySelector('li').firstChild;
     const docs = list.querySelector('a');
     docs.focus();
@@ -24158,6 +24165,7 @@ async function checkStreamingMarkdown(page) {
     const loose = tight + '\n\n- three';
     show(loose);
     if (list.querySelector('ul').getAttribute('data-loose') !== '') throw Error("Missing loose list marker");
+    listSpacing("12px");
     renderSafeMarkdown(fresh, loose);
     if (list.innerHTML !== fresh.innerHTML) mismatch ??= loose;
     const listMarkers = new MutationObserver(() => {});
@@ -24171,6 +24179,7 @@ async function checkStreamingMarkdown(page) {
     }
     if (listMarkers.takeRecords().length) throw Error("Settlement rewrote unchanged bullet spacing");
     settle(tight);
+    listSpacing("4px");
     if (document.activeElement !== docs || selection.toString() !== 'Stable' ||
         selection.anchorNode !== stable || selection.anchorOffset !== 6) {
       throw Error("Removing paragraph spacing lost focus or changed the selection");
@@ -31403,6 +31412,10 @@ async function checkBatchApproval(page, locale, compact, sideInput) {
   assert.deepEqual(await page.evaluate(()=>window.__E2E__.batchDecisions),[]);
   const items = list.getByRole("listitem");
   assert.deepEqual(await items.locator("strong").allTextContents(),calls.map(call=>call.name));
+  assert.deepEqual(await items.evaluateAll(rows => rows.map(row => {
+    const {marginTop, paddingTop, borderTopWidth} = getComputedStyle(row);
+    return [marginTop, paddingTop, borderTopWidth];
+  })), calls.map((_, index) => index ? ["10px", "10px", "1px"] : ["0px", "0px", "0px"]));
   assert.deepEqual(await items.first().locator("dt").allTextContents(),locale === "en"
     ? ["Description","Code","Other arguments"] : ["描述","代码","其他参数"]);
   assert.equal(await items.first().locator("dd").first().textContent(),description);

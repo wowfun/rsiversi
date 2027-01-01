@@ -517,7 +517,8 @@ after a link or task marker. Nested ordered lists use letters then Roman
 numerals.
 Links and file mentions keep the surrounding ink with a dim underline.
 Inline code has padding on each line and quotes use a rounded bar. Literal source preserves its own line breaks.
-Starting or extending a reply leaves earlier paragraphs styled.
+Starting, extending or settling a reply leaves earlier paragraphs and list
+items styled.
 
 In assistant replies, top-level Markdown headings start one level below
 the conversation title. The first three source levels use the content
@@ -4714,7 +4715,8 @@ it follows the [Host policy](../../../crates/rsi-agent/permission/README.md).
 For new Sessions, show the [effective default](../../../crates/rsi/core/README.md#live-agent-settings)
 when the saved Auto default is unavailable.
 A pending review fallback shows the total above the ordered list so the
-scope of the decision stays visible while scrolling. Each numbered Tool
+scope of the decision stays visible while scrolling. Separate consecutive
+proposals with a rule and 10px on each side. Each numbered Tool
 uses the same previews as a direct approval, with literal commands and
 program text. The Host supplies the original arguments here. Keep unrecognized
 arguments and requested timing options visible as JSON, without inferring

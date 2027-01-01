@@ -5064,8 +5064,8 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 }
 .rsi-entry-body :is(ul, ol) { padding-inline-start: 24px; }
 .rsi-entry-body li { padding-inline-start: 4px; }
-.rsi-entry-body li + li { margin-block-start: 4px; }
-.rsi-entry-body [data-loose] > li + li { margin-block-start: 12px; }
+.rsi-entry-body li:not(:first-child) { margin-block-start: 4px; }
+.rsi-entry-body [data-loose] > li:not(:first-child) { margin-block-start: 12px; }
 .rsi-entry-body ol ol { list-style-type: lower-alpha; }
 .rsi-entry-body ol ol ol { list-style-type: lower-roman; }
 .rsi-entry-body li.rsi-task-item { list-style: none; }
@@ -5626,7 +5626,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
   padding-inline-start: 2em;
   list-style: decimal;
 }
-.rsi-response-calls li + li {
+.rsi-response-calls li:not(:first-child) {
   margin-top: 10px;
   padding-top: 10px;
   border-top: 1px solid var(--rsi-border);
