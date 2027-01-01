@@ -242,20 +242,27 @@ function replaceSuffix(node: Text, prior: string, value: string) {
 function fenceState(raw: string) {
   const opening = /^ {0,3}(`{3,}|~{3,})[^\n]*\n/.exec(raw)?.[1];
   if (!opening) return;
-  // Marked accepts extra backticks or tildes after the matching run.
-  const closing = /\n {0,3}([`~]{3,}) *\n*\r?$/.exec(raw)?.[1];
+  const closing = /\n {0,3}(`{3,}|~{3,})[ \t]*\n*\r?$/.exec(raw)?.[1];
   return closing?.startsWith(opening) ? "closed" : "open";
 }
 
 function fence(doc: Document, token: Tokens.Code, view: Rendering, node?: HTMLElement) {
   const language = token.lang ?? "";
-  if (!view.stream && /^(?:math|tex|latex)$/i.test(language)) {
-    return formula(doc, token.text, token.raw, true, view);
-  }
   const state = fenceState(token.raw);
   const open = state === "open";
-  const text = open && token.raw.endsWith("\n") && token.raw.indexOf("\n") < token.raw.length - 1
-    ? token.text + "\n" : token.text;
+  // Marked keeps the final line ending only after a blank line. While
+  // streaming it belongs to the code until a closing delimiter arrives.
+  let text = token.text;
+  if (state === "closed") {
+    if (text.endsWith("\n")) text = text.slice(0, -1);
+  } else if (token.raw.endsWith("\r") && token.raw.includes("\n")) {
+    text = (text.endsWith("\n") ? text.slice(0, -1) : text) + "\r";
+  } else if (open && text && !text.endsWith("\n") && token.raw.endsWith("\n")) {
+    text += "\n";
+  }
+  if (!view.stream && /^(?:math|tex|latex)$/i.test(language)) {
+    return formula(doc, text, token.raw, true, view);
+  }
   let block = node && "codeInfo" in node && node.codeInfo === language ? node as FenceBlock : undefined;
   if (block) {
     const code = block.source;
@@ -265,7 +272,7 @@ function fence(doc: Document, token: Tokens.Code, view: Rendering, node?: HTMLEl
         const appended = text.slice(prior.length);
         code.appendData(appended);
         block.highlight?.(appended);
-      } else if (view.stream || (state === "closed" && prior.startsWith(text) && /^\r?\n? {0,3}[`~]*$/.test(prior.slice(text.length)))) {
+      } else if (view.stream || (state === "closed" && prior.startsWith(text) && /^\r?\n? {0,3}[`~]*[ \t]*$/.test(prior.slice(text.length)))) {
         // A closing fence can arrive across chunks after its newline or first markers.
         replaceSuffix(code, prior, text);
         block.highlight?.("");
@@ -553,7 +560,6 @@ function parse(source: string, streaming: boolean, plain = isPlainSingleLinePros
     const tail = tokens.at(-1);
     if (source.endsWith("\r") && tail?.type === "code" && tail.raw.endsWith("\n")) {
       tail.raw = tail.raw.slice(0, -1) + "\r";
-      if (tail.raw.includes("\n") && fenceState(tail.raw) !== "closed") tail.text += "\r";
     }
     return tokens;
   } catch (error) {
@@ -654,9 +660,13 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
     const from = previous.length;
     prior = cursor;
     previous = markdown;
-    if (append && prose && isPlainSingleLineProse(markdown.slice(proseStart), from - proseStart)) {
-      prose.appendData(markdown.slice(from));
-      return;
+    if (append && prose) {
+      if (isPlainSingleLineProse(markdown.slice(proseStart), from - proseStart)) {
+        prose.appendData(markdown.slice(from));
+        return;
+      }
+      // Direct appends grow the text node beyond the last parsed paragraph.
+      before?.pop();
     }
     prose = undefined;
     if (!grammarModCache && ((append && fallback) || !isPlainSingleLineProse(markdown))) {
@@ -682,7 +692,7 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
       // Direct growth requires a final top-level fence with no indent to strip.
       // Include the preceding character for a split closing line or CRLF.
       if (tail?.type === "code" && tail.raw[0] !== " " &&
-          !/\r|(?:^[ `~]|\n) {0,3}[`~]+ *(?:\n|$)/.test(markdown.slice(from - 1))) {
+          !/\r|(?:^[ `~]|\n) {0,3}[`~]+[ \t]*(?:\n|$)/.test(markdown.slice(from - 1))) {
         const delta = markdown.slice(from);
         const block = stream.open;
         block.source.appendData(delta);
@@ -734,7 +744,15 @@ export function streamMarkdown(container: HTMLElement, copy?: CopyText, files?: 
     retained = 0;
     while (end && retained < 2) {
       const token = tokens[--end]!;
-      if (token.type !== "space" && token.type !== "def") retained++;
+      if (hasNode(token)) retained++;
+    }
+    // A bare list marker next to a possible table delimiter can still
+    // belong to a multiline setext heading. Keep that paragraph together.
+    const first = tokens[end];
+    if (end && tokens[end - 1]!.type === "paragraph" && first?.type === "list" &&
+        first.items.length === 1 && first.items[0]!.text === "") {
+      end--;
+      retained++;
     }
     before = tokens.slice(end);
     if (!end) return;

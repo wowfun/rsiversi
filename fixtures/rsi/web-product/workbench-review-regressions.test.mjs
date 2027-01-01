@@ -24089,7 +24089,7 @@ async function checkStreamingMarkdown(page) {
     for (const [fragment, expected] of [
       ['one\r', 'one\r'], ['\n', 'one\n'], ['two\r\n\r\n', 'one\ntwo\n\n'],
       ['`', 'one\ntwo\n\n`'], ['`', 'one\ntwo\n\n``'], ['`', 'one\ntwo\n'],
-      ['   \r\nAfter', 'one\ntwo\n'],
+      [' \t \r\nAfter', 'one\ntwo\n'],
     ]) {
       fence += fragment;
       const live = show(fence);

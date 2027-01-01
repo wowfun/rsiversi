@@ -3951,6 +3951,67 @@ test("workspace file links resolve only within the selected root and preserve so
   assert.deepEqual(opened, [["docs/a b.md",11],["src/app.rs",3]]);
 });
 
+test("only the task item's own marker becomes a checkbox", () => {
+  const {doc} = createFakeDoc();
+  for (const gap of ["\n", "\n\n"]) {
+    const host = doc.createElement("div");
+    const source = "- [x] first\n  > [x] literal" + gap + "- [ ] later";
+    renderSafeMarkdown(host, source);
+    assert.deepEqual(host.querySelectorAll("input").map(item => item.checked), [true, false]);
+    assert.equal(host.querySelector("blockquote").textContent, "[x] literal");
+    assert.equal(host.textContent, "first[x] literallater");
+  }
+});
+
+test("a hard break consumes directly appended spaces and keeps the text node", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const stream = appendStream(host);
+  const start = "# Intro\n\nNotes\n\nFirst";
+  stream(start);
+  const first = host.lastChild.firstChild;
+  stream(start + "  ");
+  stream(start + "  \nSecond");
+  assert.equal(host.lastChild.firstChild, first);
+  assert.equal(first.data, "First");
+  assert.equal(host.lastChild.querySelectorAll("br").length, 1);
+});
+
+test("a setext underline can complete a heading over a provisional list and table", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const stream = appendStream(host);
+  const start = "First\r\n+\r\n| - | - |\r\n";
+  stream(start);
+  stream(start + "---\nNext");
+  assert.equal(host.querySelector("h3")?.textContent, "First\n+\n| - | - |");
+  assert.equal(host.lastChild.textContent, "Next");
+});
+
+test("fence closure matches the opener and ignores trailing tabs across chunks", () => {
+  const {doc} = createFakeDoc();
+  for (const marker of ["~~~", "```"]) {
+    const start = marker + "ts\nvalue\n";
+    const mixed = marker + (marker === "~~~" ? "`" : "~");
+    const host = doc.createElement("div");
+    const stream = appendStream(host);
+    stream(start);
+    const code = host.querySelector("code");
+    const body = start + mixed + "\n\n";
+    stream(body);
+    stream(body + marker.slice(0, 2));
+    const final = body + marker + "\t\n\nAfter";
+    stream(final);
+    assert(code === host.querySelector("code"));
+    const fresh = doc.createElement("div");
+    renderSafeMarkdown(fresh, final);
+    for (const target of [host, fresh]) {
+      assert.equal(target.querySelector("code").textContent, "value\n" + mixed + "\n");
+      assert.equal(target.lastChild.textContent, "After");
+    }
+  }
+});
+
 test("streaming fences retain the parser's indentation, quotation and list boundaries", () => {
   const {doc} = createFakeDoc();
   for (const [start, more] of [

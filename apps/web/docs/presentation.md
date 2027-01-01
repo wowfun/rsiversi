@@ -533,7 +533,9 @@ and their links mounted. A blank line between later items gives the
 whole list paragraph spacing. Earlier items keep the focused link and
 selected text as their inline content moves into or out of paragraphs.
 Settlement updates spacing and numbering to match the final source.
-An unchanged task checkbox stays with its label through either transition.
+Each task marker belongs only to its item. A marker inside a nested quote
+or later paragraph stays literal. An unchanged checkbox stays with its
+label through either transition.
 The checkbox has a localized task status label. Its checked state comes
 from the control.
 Resolving a reference elsewhere leaves unchanged list markers and selection
@@ -545,7 +547,10 @@ a final pass that resolves references elsewhere in the reply. An uninterrupted
 single line of plain prose in the final paragraph grows by its suffix
 without reading back the displayed text, including after earlier formatted
 blocks. A link or list marker split across updates still activates the
-full grammar with the preceding block in context.
+full grammar with the preceding block in context. Two trailing spaces
+followed by a newline form one hard break without leaving spaces in
+the preceding text. An underline can still turn adjacent lines into
+a heading while the last list or table marker is incomplete.
 A link definition in a later block does not restart the reply. Cross-block
 references may remain literal until settlement, when the whole document
 resolves link targets in both the answer and its reasoning. Keyboard focus
@@ -631,7 +636,10 @@ line in the inspector after the ordinary workspace path check.
 Fenced code groups its language label, Copy and Wrap lines controls in a
 header above the snippet. Once the opening line ends, the source and controls
 stay mounted as the code arrives and when the fence closes. A selected
-prefix survives the removal of a partial closing marker. Direct appends
+prefix survives the removal of a partial closing marker. A closing fence
+uses the same character as its opener, at least as many times, followed
+by optional spaces or tabs. Exclude its separating newline from copied
+code and preserve any earlier blank lines. Direct appends
 apply only to a final unindented top-level fence. For indented, quoted or
 listed fences the parser decides which characters belong to the code
 and where prose resumes. A settled parse for formulas, footnotes or
