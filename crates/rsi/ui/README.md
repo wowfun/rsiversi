@@ -11,8 +11,14 @@ A registration belongs to the exact contributing Meta generation. Membership
 uses Meta registration admission and declaration-order snapshots, including
 live reorder. A contribution bundle declares surfaces, named actions and block
 renderers. Each surface and renderer chooses application or surface targets.
-Callbacks run outside registry locks. Renderers borrow bounded presentation
-input; neither the registry nor its views retain Facts or observation leases.
+A bound menu or block dispatch orders only bundles with a declaration of the
+requested kind on that target. Block views and inline presentations share
+one first-match rule. They capture the exact target and candidates once,
+then admit each callback against the live registration and owners. A callback
+can withdraw a contribution before the next candidate runs. Only a match
+produces a reference. Callbacks run outside registry locks. Renderers borrow
+bounded presentation input. The registry and views retain no Facts or
+observation leases.
 
 A catalog exposes live declarations for an authorized target kind. Pages use
 logical names in lexical order, independently of the declaration order of a

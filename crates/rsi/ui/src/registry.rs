@@ -1,8 +1,8 @@
 use crate::{
-    ActionInput, ActionTarget, BlockInput, BoundView, CatalogCursor, CatalogEntry, CatalogPage,
-    Contributions, MAXIMUM_ACTIONS, MAXIMUM_BUNDLES, MAXIMUM_CONTRIBUTIONS, MAXIMUM_TARGETS,
-    MAXIMUM_VIEW_BYTES, Result, SurfaceDescriptor, TargetKind, UiElement, UiError, UiReference,
-    UiView,
+    ActionInput, ActionTarget, BlockInput, BlockRenderer, BoundView, CatalogCursor, CatalogEntry,
+    CatalogPage, Contributions, MAXIMUM_ACTIONS, MAXIMUM_BUNDLES, MAXIMUM_CONTRIBUTIONS,
+    MAXIMUM_TARGETS, MAXIMUM_VIEW_BYTES, Result, SurfaceDescriptor, TargetKind, UiElement, UiError,
+    UiReference, UiView,
 };
 use futures_util::future::BoxFuture;
 use rsi_meta::{
@@ -78,6 +78,12 @@ impl Entry {
             .map(|surface| &surface.renderer)
             .ok_or(UiError::Retired)
     }
+    fn renders(&self, kind: TargetKind) -> bool {
+        self.value
+            .renderers
+            .iter()
+            .any(|renderer| renderer.target == kind)
+    }
     fn is_admitting(&self) -> bool {
         self.position.is_admitting() && !self.owner.stop.is_cancelled()
     }
@@ -92,13 +98,13 @@ struct Target {
 #[derive(Debug, Default)]
 struct State {
     next: u64,
-    entries: BTreeMap<String, Arc<Entry>>,
-    targets: BTreeMap<String, Arc<Target>>,
+    entries: BTreeMap<Arc<str>, Arc<Entry>>,
+    targets: BTreeMap<Arc<str>, Arc<Target>>,
 }
 impl State {
-    fn next(&mut self) -> Result<String> {
+    fn next(&mut self) -> Result<Arc<str>> {
         self.next = self.next.checked_add(1).ok_or(UiError::Capacity)?;
-        Ok(self.next.to_string())
+        Ok(self.next.to_string().into())
     }
 }
 /// One ordinary application's UI registry, independent of domains and layout.
@@ -125,7 +131,7 @@ impl LocalContract for UiContract {
 #[derive(Debug)]
 pub struct UiTarget {
     ui: Weak<Ui>,
-    id: String,
+    id: Arc<str>,
     kind: TargetKind,
 }
 /// Nominal exact target capability published within its own surface mapping.
@@ -375,20 +381,26 @@ impl Ui {
             name: name.into(),
         }
     }
-    fn ordered(state: &State) -> Result<Vec<(String, Arc<Entry>)>> {
+    fn ordered(
+        state: &State,
+        eligible: impl Fn(&Entry) -> bool,
+    ) -> Result<Vec<(Arc<str>, Arc<Entry>)>> {
         let entries: Vec<_> = state
             .entries
             .iter()
-            .filter(|(_, entry)| entry.is_admitting())
+            .filter(|(_, entry)| eligible(entry) && entry.is_admitting())
             .map(|(id, entry)| (id.clone(), entry.clone()))
             .collect();
+        if entries.len() < 2 {
+            return Ok(entries);
+        }
         let positions: Vec<_> = entries
             .iter()
             .map(|(_, entry)| entry.position.clone())
             .collect();
         let order = RegistrationOrderSnapshot::capture(&positions)?;
         let mut ranked: Vec<_> = entries.into_iter().zip(order.ranks()).collect();
-        ranked.sort_by(|((_, left), lrank), ((_, right), rrank)| {
+        ranked.sort_unstable_by(|((_, left), lrank), ((_, right), rrank)| {
             lrank
                 .compare_position(rrank)
                 .then_with(|| left.value.name.cmp(&right.value.name))
@@ -476,8 +488,15 @@ impl Ui {
     /// Panics if an earlier panic poisoned registry state.
     pub fn surfaces(&self, handle: &UiTarget) -> Result<Vec<SurfaceDescriptor>> {
         let state = self.state.lock().expect("UI state poisoned");
-        let target = self.target(&state, handle)?;
-        let entries = Self::ordered(&state)?;
+        let kind = self.target(&state, handle)?.kind;
+        let entries = Self::ordered(&state, |entry| {
+            entry
+                .value
+                .surfaces
+                .iter()
+                .any(|surface| surface.target == kind)
+        })?;
+        drop(state);
         Ok(entries
             .iter()
             .flat_map(|(id, entry)| {
@@ -485,7 +504,7 @@ impl Ui {
                     .value
                     .surfaces
                     .iter()
-                    .filter(|surface| surface.target == target.kind)
+                    .filter(|surface| surface.target == kind)
                     .map(|surface| SurfaceDescriptor {
                         bundle: entry.value.name.clone(),
                         reference: self.reference(&handle.id, id, &surface.name),
@@ -507,7 +526,7 @@ impl Ui {
     /// Tests whether this reference belongs to the supplied exact live target.
     pub fn matches_target(&self, handle: &UiTarget, reference: &UiReference) -> bool {
         std::ptr::eq(handle.ui.as_ptr(), self)
-            && handle.id == reference.target
+            && handle.id.as_ref() == reference.target
             && self.is_current(reference)
     }
     /// Whether the target has any currently admitting block renderer.
@@ -517,14 +536,10 @@ impl Ui {
     pub fn has_block_renderers(&self, handle: &UiTarget) -> bool {
         let state = self.state.lock().expect("UI state poisoned");
         self.target(&state, handle).is_ok()
-            && state.entries.values().any(|entry| {
-                entry.is_admitting()
-                    && entry
-                        .value
-                        .renderers
-                        .iter()
-                        .any(|renderer| renderer.target == handle.kind)
-            })
+            && state
+                .entries
+                .values()
+                .any(|entry| entry.renders(handle.kind) && entry.is_admitting())
     }
 
     fn resolve<'a>(
@@ -540,7 +555,7 @@ impl Ui {
         let target = self.target_id(state, &reference.target)?;
         let entry = state
             .entries
-            .get(&reference.contribution)
+            .get(reference.contribution.as_str())
             .filter(|entry| entry.is_admitting())
             .ok_or(UiError::Retired)?;
         Ok((entry, target))
@@ -562,7 +577,7 @@ impl Ui {
             _tokens: tokens,
         })
     }
-    fn bind(&self, reference: &UiReference, capture: &Capture, view: UiView) -> Result<BoundView> {
+    fn bind(&self, reference: UiReference, capture: &Capture, view: UiView) -> Result<BoundView> {
         view.validate()?;
         let mut actions = BTreeMap::new();
         for element in &view.elements {
@@ -583,7 +598,7 @@ impl Ui {
             }
         }
         Ok(BoundView {
-            reference: reference.clone(),
+            reference,
             view,
             actions,
         })
@@ -595,38 +610,16 @@ impl Ui {
             .entry
             .surface(capture.target.kind, &reference.name)?;
         let view = surface.render(&capture.target.context)?;
-        self.bind(reference, &capture, view)
+        self.bind(reference.clone(), &capture, view)
     }
     /// Returns the first matching renderer in current declaration order.
     ///
     /// # Panics
     /// Panics if an earlier panic poisoned registry state.
     pub fn block(&self, handle: &UiTarget, block: &BlockInput<'_>) -> Result<Option<BoundView>> {
-        if block.text.len() > MAXIMUM_VIEW_BYTES || block.key.len() > 4096 {
-            return Err(UiError::Invalid(
-                "block input window exceeds UI limit".into(),
-            ));
-        }
-        let entries = {
-            let state = self.state.lock().expect("UI state poisoned");
-            self.target(&state, handle)?;
-            Self::ordered(&state)?
-        };
-        for (id, entry) in entries {
-            for renderer in &entry.value.renderers {
-                if renderer.target != handle.kind {
-                    continue;
-                }
-                let reference = self.reference(&handle.id, &id, &renderer.name);
-                let Ok(capture) = self.capture(&reference) else {
-                    continue;
-                };
-                if let Some(view) = renderer.renderer.render(&capture.target.context, block)? {
-                    return self.bind(&reference, &capture, view).map(Some);
-                }
-            }
-        }
-        Ok(None)
+        self.render_block(handle, block, BlockRenderer::render)?
+            .map(|(reference, capture, view)| self.bind(reference, &capture, view))
+            .transpose()
     }
 
     /// Starts the first matching inline source under its exact registered owners.
@@ -638,32 +631,53 @@ impl Ui {
         handle: &UiTarget,
         block: &BlockInput<'_>,
     ) -> Result<Option<PresentationLease>> {
+        self.render_block(handle, block, BlockRenderer::inline)?
+            .map(|(reference, capture, source)| self.present_captured(reference, capture, source))
+            .transpose()
+    }
+
+    fn render_block<T>(
+        &self,
+        handle: &UiTarget,
+        block: &BlockInput<'_>,
+        render: impl Fn(&dyn BlockRenderer, &Context, &BlockInput<'_>) -> Result<Option<T>>,
+    ) -> Result<Option<(UiReference, Capture, T)>> {
         if block.text.len() > MAXIMUM_VIEW_BYTES || block.key.len() > 4096 {
             return Err(UiError::Invalid(
                 "block input window exceeds UI limit".into(),
             ));
         }
-        let entries = {
+        let (target, entries) = {
             let state = self.state.lock().expect("UI state poisoned");
-            self.target(&state, handle)?;
-            Self::ordered(&state)?
+            let target = self.target(&state, handle)?;
+            let entries = Self::ordered(&state, |entry| entry.renders(target.kind))?;
+            (target.clone(), entries)
         };
         for (id, entry) in entries {
             for renderer in &entry.value.renderers {
-                if renderer.target != handle.kind {
+                if renderer.target != target.kind {
                     continue;
                 }
-                let reference = self.reference(&handle.id, &id, &renderer.name);
-                let Ok(capture) = self.capture(&reference) else {
-                    continue;
+                // A previous callback may have withdrawn either registration.
+                // Admission belongs to this candidate, not to the whole dispatch.
+                if !target.position.is_admitting() {
+                    return Ok(None);
+                }
+                if !entry.position.is_admitting() {
+                    break;
+                }
+                let Ok(capture) = self.admit(&entry, &target) else {
+                    break;
                 };
-                if let Some(source) = renderer.renderer.inline(&capture.target.context, block)? {
-                    return self.present_captured(reference, capture, source).map(Some);
+                if let Some(value) = render(renderer.renderer.as_ref(), &target.context, block)? {
+                    let reference = self.reference(&handle.id, &id, &renderer.name);
+                    return Ok(Some((reference, capture, value)));
                 }
             }
         }
         Ok(None)
     }
+
     /// Admits once before returning; dropping the waiter never cancels admitted work.
     pub fn invoke(
         self: &Arc<Self>,
@@ -718,7 +732,7 @@ impl Ui {
             };
             let result = handler.invoke(target, input).await;
             let _ = capture.target.owner.invalidate();
-            ui.bind(&reference, &capture, result?)
+            ui.bind(reference, &capture, result?)
         });
         Box::pin(async move {
             task.await
