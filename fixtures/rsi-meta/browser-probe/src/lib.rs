@@ -194,12 +194,27 @@ async fn lifecycle_probe(execution: Execution) {
         .await
         .unwrap();
     assert_eq!(observed.load(Ordering::SeqCst), 41);
-    assert!(provider.dispose().await.is_clean());
     let mut changes = consumer.subscribe();
+    let generation = changes.borrow().generation;
+    {
+        let mut reload = std::pin::pin!(provider.reconfigure(serde_json::json!({ "value": 42 })));
+        assert!(futures_util::poll!(&mut reload).is_pending());
+    }
+    assert!(matches!(
+        provider.reconfigure(serde_json::Value::Null).await,
+        Err(rsi_meta::MetaError::Busy { .. })
+    ));
+    changes
+        .wait_for(|s| s.generation != generation && s.state == FiberState::Active)
+        .await
+        .unwrap();
+    assert_eq!(observed.load(Ordering::SeqCst), 42);
+    assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+    assert!(provider.dispose().await.is_clean());
     while !matches!(changes.borrow().state, FiberState::Pending(_)) {
         changes.changed().await.unwrap();
     }
-    assert_eq!(cleanups.load(Ordering::SeqCst), 1);
+    assert_eq!(cleanups.load(Ordering::SeqCst), 2);
 
     let order = Arc::new(Mutex::new(Vec::new()));
     let failed = runtime
@@ -261,7 +276,7 @@ pub async fn run_probe() -> Result<String, JsValue> {
         "active_alarms": timers.active_alarms,
         "cases": ["named isolation includes", "static namespace independence", "timer cancellation", "detached task", "detached preparation",
             "clock expiry", "non-yielding late result", "activation", "withdrawal",
-            "wait cancellation", "rollback order", "shutdown resources",
+            "wait cancellation", "detached reconfiguration", "rollback order", "shutdown resources",
             "Profile bundle and Rhai", "Profile reload without files",
             "child Profile isolation and disposal", "declaration order and prepend",
             "registration snapshot and selective rebuild", "Scope contribution cleanup",

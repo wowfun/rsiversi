@@ -3,11 +3,11 @@
 This library supplies explicit execution authority for owned asynchronous tasks,
 synchronous preparation jobs and monotonic deadlines. An Execution retains its
 platform backend; it does not create another composition or lifetime graph.
-Use `spawn` when the caller consumes a task result. Dropping the waiter never
-cancels the submitted job. Use `spawn_detached` for work with a separate
-completion path or no result. It submits a unit future directly to the same
-backend without a waiter. The caller still owns any cancellation, drain and
-error reporting required by its domain.
+Use `spawn` for an asynchronous task result and `prepare` for a synchronous
+preparation result. Dropping the waiter never cancels the submitted job.
+`spawn_detached` and `prepare_detached` submit work without a result channel
+when the owner already handles completion. The owner remains responsible for
+cancellation, drain and error reporting.
 
 Backend lifetime
 is an embedder responsibility: stopping the platform before owned work finishes

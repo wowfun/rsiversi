@@ -1,5 +1,6 @@
 #![allow(clippy::wildcard_imports)] // This is one implementation partition of runtime.
 
+use super::reconciliation_queue::{Reconfiguration, ReconfigurationClaim};
 use super::*;
 
 #[derive(Clone, Copy)]
@@ -543,14 +544,6 @@ impl Context {
     }
 }
 
-struct Reconfiguration(Arc<Fiber>);
-
-impl Drop for Reconfiguration {
-    fn drop(&mut self) {
-        self.0.reconfiguring.store(false, Ordering::Release);
-    }
-}
-
 impl FiberHandle {
     /// Returns the stable Runtime-local Fiber identity.
     pub fn id(&self) -> FiberId {
@@ -610,7 +603,6 @@ impl FiberHandle {
     /// Owned work uses the Runtime's explicit execution dependency. One absolute
     /// transition deadline includes normalization and convergence. Once
     /// admitted, timeout or caller cancellation detaches only the waiter.
-    #[allow(clippy::too_many_lines)] // The returned future owns serialized preparation, installation, and convergence.
     pub fn reconfigure(
         &self,
         config: ConfigValue,
@@ -636,7 +628,7 @@ impl FiberHandle {
                         operation: "plugin reconfiguration",
                     });
                 }
-                let claim = Reconfiguration(Arc::clone(fiber));
+                let claim = ReconfigurationClaim(Arc::clone(fiber));
                 let revision = data
                     .desired
                     .as_ref()
@@ -657,59 +649,27 @@ impl FiberHandle {
             };
             let preparation = self.runtime.begin_preparation()?;
             let runtime = self.runtime.clone();
-            let operation = self.runtime.execution().spawn(async move {
-                let fiber = &claim.0;
-                let preparing_runtime = runtime.clone();
-                let (desired, attempt) = runtime
-                    .execution()
-                    .prepare(move || {
-                        preparing_runtime.prepare_attempt_admitted(
-                            &factory,
-                            config,
-                            desired_revision,
-                            preparation,
-                        )
-                    })
-                    .await
-                    .map_err(|error| {
-                        MetaError::InvalidConfig(super::diagnostics::bound_formatted(
-                            format_args!("validation task failed: {error}"),
-                            maximum_diagnostic_bytes,
-                        ))
-                    })?
-                    .map_err(|error| {
-                        super::diagnostics::bound_error(error, maximum_diagnostic_bytes)
-                    })?;
-                let (retired, ticket, action) = {
-                    let mut state = runtime.inner.state.lock().expect("runtime state poisoned");
-                    let mut data = fiber.data.lock().expect("fiber state poisoned");
-                    if fiber.disposal_started() {
-                        return Err(MetaError::FiberDisposed { fiber: fiber.id });
-                    }
-                    data.target_revision = desired.revision;
-                    let retired_desired = data.desired.replace(desired);
-                    let retired_attempts = data.replace_attempt(&mut state, fiber, attempt);
-                    fiber.publish_snapshot(&data);
-                    let (ticket, action) = state.queue_reconfiguration(fiber.id, &data);
-                    ((retired_desired, retired_attempts), ticket, action)
-                };
-                drop(retired);
-                runtime.start_reconciliation_requests(action);
-                Ok(ticket
-                    .await
-                    .expect("an admitted replacement receives its transition result"))
+            let (reply, result) = tokio::sync::oneshot::channel();
+            self.runtime.execution().prepare_detached(move || {
+                let prepared = runtime.prepare_attempt_admitted(
+                    &factory,
+                    config,
+                    desired_revision,
+                    preparation,
+                );
+                drop(factory);
+                Reconfiguration { claim, reply }.install(&runtime, prepared);
             });
             deadline
-                .timeout(operation)
+                .timeout(result)
                 .await
                 .map_err(|_| MetaError::Timeout("plugin transition"))?
-                .map_err(|error| {
-                    MetaError::Activation(super::diagnostics::bound_formatted(
-                        format_args!("reconfiguration task failed: {error}"),
+                .map_err(|_| {
+                    MetaError::Activation(super::diagnostics::bound_owned(
+                        "reconfiguration stopped without a result".to_owned(),
                         maximum_diagnostic_bytes,
                     ))
                 })?
-                .map_err(|error| super::diagnostics::bound_error(error, maximum_diagnostic_bytes))
         }
     }
 

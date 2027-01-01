@@ -13,9 +13,66 @@ pub(super) enum SchedulerAction {
     Start { first: Arc<Fiber>, more: bool },
 }
 
+pub(super) struct ReconfigurationClaim(pub(super) Arc<Fiber>);
+
+impl Drop for ReconfigurationClaim {
+    fn drop(&mut self) {
+        self.0.reconfiguring.store(false, Ordering::Release);
+    }
+}
+
+pub(super) struct Reconfiguration {
+    pub(super) claim: ReconfigurationClaim,
+    pub(super) reply: oneshot::Sender<Result<FiberSnapshot>>,
+}
+
+impl Reconfiguration {
+    fn complete(self, result: Result<FiberSnapshot>) {
+        drop(self.claim);
+        let _ = self.reply.send(result);
+    }
+
+    pub(super) fn install(
+        self,
+        runtime: &Runtime,
+        prepared: Result<(DesiredConfig, PreparedAttempt)>,
+    ) {
+        let (desired, attempt) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                return self.complete(Err(diagnostics::bound_error(
+                    error,
+                    runtime.inner.limits.payloads.maximum_diagnostic_bytes,
+                )));
+            }
+        };
+        let fiber = &self.claim.0;
+        let (retired, action) = {
+            let mut state = runtime.inner.state.lock().expect("runtime state poisoned");
+            let mut data = fiber.data.lock().expect("fiber state poisoned");
+            if fiber.disposal_started() {
+                let id = fiber.id;
+                drop(data);
+                drop(state);
+                drop((desired, attempt));
+                return self.complete(Err(MetaError::FiberDisposed { fiber: id }));
+            }
+            data.target_revision = desired.revision;
+            let previous = data.desired.replace(desired);
+            let attempts = data.replace_attempt(&mut state, fiber, attempt);
+            fiber.publish_snapshot(&data);
+            data.cancel_loading_activation();
+            drop(data);
+            ((previous, attempts), state.queue_reconfiguration(self))
+        };
+        drop(retired);
+        runtime.start_reconciliation_requests(action);
+    }
+}
+
 enum Waiter {
     Done(oneshot::Sender<()>),
-    Snapshot(oneshot::Sender<FiberSnapshot>),
+    Snapshot(Reconfiguration),
 }
 
 type Waiters = smallvec::SmallVec<[Waiter; 1]>;
@@ -92,13 +149,13 @@ impl Completion {
                 Waiter::Done(tx) => {
                     let _ = tx.send(());
                 }
-                Waiter::Snapshot(tx) => {
+                Waiter::Snapshot(request) => {
                     let snapshot = if waiters.len() == 0 {
                         self.snapshot.take()
                     } else {
                         self.snapshot.clone()
                     };
-                    let _ = tx.send(snapshot.expect("reconfiguration captured its snapshot"));
+                    request.complete(Ok(snapshot.expect("reconfiguration captured its snapshot")));
                 }
             }
         }
@@ -117,17 +174,11 @@ impl RuntimeState {
         Completion { waiters, snapshot }
     }
 
-    pub(super) fn queue_reconfiguration(
-        &mut self,
-        id: FiberId,
-        data: &FiberData,
-    ) -> (oneshot::Receiver<FiberSnapshot>, SchedulerAction) {
-        data.cancel_loading_activation();
-        let (answer, reply) = oneshot::channel();
+    fn queue_reconfiguration(&mut self, request: Reconfiguration) -> SchedulerAction {
         self.reconciliations
-            .enqueue(id)
-            .push(Waiter::Snapshot(answer));
-        (reply, self.claim_scheduler())
+            .enqueue(request.claim.0.id)
+            .push(Waiter::Snapshot(request));
+        self.claim_scheduler()
     }
 
     pub(super) fn claim_scheduler(&mut self) -> SchedulerAction {
@@ -691,11 +742,14 @@ mod tests {
     fn request_snapshot(
         runtime: &Runtime,
         fiber: &FiberHandle,
-    ) -> oneshot::Receiver<FiberSnapshot> {
-        let (reply, action) = {
+    ) -> oneshot::Receiver<Result<FiberSnapshot>> {
+        let (answer, reply) = oneshot::channel();
+        let action = {
             let mut state = runtime.inner.state.lock().unwrap();
-            let data = fiber.fiber.data.lock().unwrap();
-            state.queue_reconfiguration(fiber.id(), &data)
+            state.queue_reconfiguration(Reconfiguration {
+                claim: ReconfigurationClaim(Arc::clone(&fiber.fiber)),
+                reply: answer,
+            })
         };
         runtime.start_reconciliation_requests(action);
         reply
@@ -722,7 +776,7 @@ mod tests {
             .collect::<Vec<_>>();
         tokio::time::timeout(std::time::Duration::from_secs(2), async {
             for reply in replies {
-                assert_eq!(reply.await.unwrap().state, FiberState::Active);
+                assert_eq!(reply.await.unwrap().unwrap().state, FiberState::Active);
             }
         })
         .await
@@ -823,6 +877,7 @@ mod tests {
         let snapshot = tokio::time::timeout(std::time::Duration::from_millis(100), ticket)
             .await
             .expect("terminal disposal left a registered reconciliation ticket pending")
+            .unwrap()
             .unwrap();
         assert!(matches!(snapshot.state, FiberState::Disposed));
     }

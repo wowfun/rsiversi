@@ -78,13 +78,18 @@ impl Execution {
         Task(receiver)
     }
 
+    /// Submits a preparation job that owns its own result delivery.
+    pub fn prepare_detached(&self, job: impl FnOnce() + Send + 'static) {
+        self.0.prepare(Box::new(job));
+    }
+
     /// Schedules preparation independently from the lifetime of its waiter.
     pub fn prepare<T: Send + 'static>(&self, job: impl FnOnce() -> T + Send + 'static) -> Task<T> {
         let (sender, receiver) = oneshot::channel();
-        self.0.prepare(Box::new(move || {
+        self.prepare_detached(move || {
             let result = job();
             let _ = sender.send(result);
-        }));
+        });
         Task(receiver)
     }
 

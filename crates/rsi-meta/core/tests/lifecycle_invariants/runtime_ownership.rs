@@ -1,6 +1,31 @@
 use super::*;
 
 #[tokio::test]
+async fn reconfiguring_an_idle_fiber_only_starts_the_scheduler() {
+    let (runtime, clock) = support::clock::ManualClock::runtime(RuntimeLimits::default());
+    let fiber = runtime
+        .root()
+        .apply(
+            resolved(Arc::new(PassiveFactory::new(FactoryIdentity::linked(
+                "reconfiguration",
+                "1",
+            )))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let workers = clock.spawn_count();
+    for revision in 1..=2 {
+        let before = fiber.snapshot();
+        let after = fiber.reconfigure(Value::from(revision)).await.unwrap();
+        assert_ne!(after.generation, before.generation);
+        assert_eq!(after.state, FiberState::Active);
+        assert_eq!(clock.spawn_count(), workers + revision);
+    }
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn admitted_disposal_rejects_reconfiguration_before_the_worker_runs() {
     let (runtime, clock) = support::clock::ManualClock::runtime(RuntimeLimits::default());
     let fiber = runtime

@@ -608,6 +608,7 @@ async fn disposal_does_not_deadlock_behind_a_blocking_reconfiguration() {
         .await
         .unwrap();
     let id = fiber.id();
+    let retained = runtime.resource_snapshot().retained_plugin_bytes.current;
 
     let reconfiguration = tokio::spawn({
         let fiber = fiber.clone();
@@ -646,6 +647,10 @@ async fn disposal_does_not_deadlock_behind_a_blocking_reconfiguration() {
         reconfiguration,
         Err(MetaError::FiberDisposed { fiber }) if fiber == id
     ));
+    assert_eq!(
+        runtime.resource_snapshot().retained_plugin_bytes.current,
+        retained
+    );
 
     cleanup_release.notify_one();
     assert!(disposal.await.unwrap().is_clean());
