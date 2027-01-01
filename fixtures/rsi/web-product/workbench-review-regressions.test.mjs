@@ -4788,7 +4788,8 @@ Object.assign(window.__E2E__, {
         ? /build.*\/.*@.*file.*session/i : /做什么.*\/.*@.*文件.*对话/);
       assert.equal(await prompt.getAttribute('aria-label'), locale === 'en' ? 'Message' : '消息');
       assert(await prompt.evaluate(field => field.scrollHeight <= field.clientHeight));
-      const touchControls = touchPage.locator('.rsi-composer-bar .rsi-composer-icon');
+      assert(await touchPage.locator('[data-action=stop-turn]').isHidden());
+      const touchControls = touchPage.locator('.rsi-composer-bar .rsi-composer-icon:visible');
       assert.deepEqual(await touchControls.evaluateAll(buttons => buttons.map(button => {
         const target = button.getBoundingClientRect();
         const card = button.closest('.rsi-composer').getBoundingClientRect();
