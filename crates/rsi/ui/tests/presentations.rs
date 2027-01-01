@@ -273,6 +273,33 @@ async fn asynchronous_refresh_preserves_current_data_and_fences_displayed_member
 }
 
 #[tokio::test]
+async fn ready_waiters_observe_the_only_publication_and_retirement_is_idempotent() {
+    let (runtime, _ui, source, _fiber, lease) = setup().await;
+    until(|| source.reads.load(Ordering::SeqCst) == 1).await;
+    let mut first = std::pin::pin!(lease.ready());
+    let mut second = std::pin::pin!(lease.ready());
+    assert!(futures_util::poll!(first.as_mut()).is_pending());
+    assert!(futures_util::poll!(second.as_mut()).is_pending());
+    source.gate.add_permits(1);
+    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        tokio::join!(first, second)
+    })
+    .await
+    .unwrap();
+    assert_eq!(a.unwrap().revision(), 1);
+    assert_eq!(b.unwrap().revision(), 1);
+    assert_eq!(source.reads.load(Ordering::SeqCst), 1);
+    let mut changes = lease.changes();
+    lease.close().await.unwrap();
+    assert!(changes.has_changed().unwrap());
+    assert!(changes.borrow_and_update().stopped);
+    lease.close().await.unwrap();
+    assert!(!changes.has_changed().unwrap());
+    assert!(matches!(lease.ready().await, Err(UiError::Retired)));
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn escaped_transport_bytes_keep_snapshot_slots_and_retired_readers_keep_their_budget() {
     let (runtime, ui, source, _fiber, lease) = setup().await;
     source.gate.add_permits(1);

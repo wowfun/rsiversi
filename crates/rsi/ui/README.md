@@ -77,8 +77,14 @@ its own namespace within the bundle.
 Retiring entries keep their admitted action capacity until completion. A
 registry generation cannot admit replacement work by forgetting old tasks.
 
-`PresentationLease` owns asynchronous model refresh for one exact surface. Its
-background reads capture the displayed revision and action admission epoch.
+`PresentationLease` owns asynchronous model refresh for one exact surface.
+A readiness waiter subscribes before reading the snapshot. Checking a
+diagnostic cannot consume a concurrent first publication. Retirement
+publishes a stopped status once, even if multiple callers join cleanup.
+The publication lock admits actions and source reads against the displayed
+snapshot. Retirement removes that snapshot and closes their task tracker
+under the same lock, then cancels readers after releasing it.
+Background reads capture the displayed revision and action admission epoch.
 An admitted action fences older reads before its handler starts; a background
 result or diagnostic cannot publish during an action or after that ticket changes.
 Concurrent actions retain their displayed predecessor: a reply conflict after

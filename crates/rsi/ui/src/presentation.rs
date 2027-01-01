@@ -1,4 +1,4 @@
-use super::{Capture, Owner, Ui};
+use super::{Capture, Ui};
 use crate::{
     ActionInput, MAXIMUM_VIEW_BYTES, ModelSnapshot, PresentationAction, PresentationIdentity,
     Result, UiError, UiModel, UiReference,
@@ -10,7 +10,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
-use tokio_util::sync::CancellationToken;
+use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 #[derive(Clone, Debug)]
 pub(super) struct SnapshotPool {
@@ -224,13 +224,13 @@ struct Presentation {
     changed: watch::Sender<PresentationStatus>,
     stop: CancellationToken,
     finished: CancellationToken,
-    actions: Arc<Owner>,
+    actions: TaskTracker,
     bound_context: Mutex<Option<rsi_meta::Context>>,
     cleanup_error: Mutex<Option<String>>,
 }
 impl Presentation {
     fn live(&self, capture: &Capture) -> bool {
-        !self.stop.is_cancelled()
+        !self.actions.is_closed()
             && capture.entry.position.is_admitting()
             && capture.target.position.is_admitting()
             && !capture.entry.owner.stop.is_cancelled()
@@ -304,11 +304,17 @@ impl Presentation {
         });
     }
     fn retire(&self) {
-        let mut current = self.current.lock().expect("presentation poisoned");
+        let snapshot = {
+            let mut current = self.current.lock().expect("presentation poisoned");
+            if !self.actions.close() {
+                return;
+            }
+            let snapshot = current.snapshot.take();
+            self.changed.send_modify(|status| status.stopped = true);
+            snapshot
+        };
         self.stop.cancel();
-        self.actions.retire();
-        current.snapshot.take();
-        self.changed.send_modify(|status| status.stopped = true);
+        drop(snapshot);
     }
 }
 /// One live surface's materialization and displayed-action authority.
@@ -336,16 +342,14 @@ impl PresentationLease {
     /// Panics if the presentation mutex was poisoned by an earlier panic.
     pub fn snapshot(&self) -> Result<Option<SnapshotPin>> {
         let ui = self.ui.upgrade().ok_or(UiError::Retired)?;
-        if !ui.is_current(&self.state.identity.reference) || self.state.stop.is_cancelled() {
+        if !ui.is_current(&self.state.identity.reference) {
             return Err(UiError::Retired);
         }
-        Ok(self
-            .state
-            .current
-            .lock()
-            .expect("presentation poisoned")
-            .snapshot
-            .clone())
+        let current = self.state.current.lock().expect("presentation poisoned");
+        if self.state.actions.is_closed() {
+            return Err(UiError::Retired);
+        }
+        Ok(current.snapshot.clone())
     }
     /// Latest bounded state for an owner-rendered diagnostic.
     pub fn status(&self) -> PresentationStatus {
@@ -363,7 +367,8 @@ impl PresentationLease {
                 return Ok(snapshot);
             }
             {
-                let status = changes.borrow_and_update();
+                // A successful publication after snapshot() must still wake changed().
+                let status = changes.borrow();
                 if let Some(failure) = status.failure {
                     return Err(failure.error(status.diagnostic.clone().unwrap_or_default()));
                 }
@@ -401,8 +406,7 @@ impl PresentationLease {
             let ui = self.ui.upgrade().ok_or(UiError::Retired)?;
             let mut current = self.state.current.lock().expect("presentation poisoned");
             let snapshot = current.snapshot.as_ref().ok_or(UiError::Retired)?;
-            if self.state.stop.is_cancelled()
-                || reference.presentation != self.state.identity
+            if reference.presentation != self.state.identity
                 || reference.revision != snapshot.revision()
                 || !snapshot.0.actions.contains(&reference.action)
             {
@@ -425,7 +429,7 @@ impl PresentationLease {
                 .clone()
                 .try_acquire_owned()
                 .map_err(|_| UiError::Capacity)?;
-            let token = self.state.actions.admit()?;
+            let token = self.state.actions.token();
             let reservation = ui.snapshots.reserve()?;
             current.action_epoch = current
                 .action_epoch
@@ -483,15 +487,12 @@ impl PresentationLease {
             let ui = self.ui.upgrade().ok_or(UiError::Retired)?;
             let current = self.state.current.lock().expect("presentation poisoned");
             let snapshot = current.snapshot.as_ref().ok_or(UiError::Retired)?;
-            if self.state.stop.is_cancelled()
-                || revision != snapshot.revision()
-                || !snapshot.0.sources.contains(name)
-            {
+            if revision != snapshot.revision() || !snapshot.0.sources.contains(name) {
                 return Err(UiError::Retired);
             }
             let capture = ui.capture(&self.state.identity.reference)?;
             let renderer = self.state.renderer.upgrade().ok_or(UiError::Retired)?;
-            let token = self.state.actions.admit()?;
+            let token = self.state.actions.token();
             let permit = ui
                 .slots
                 .clone()
@@ -583,7 +584,7 @@ impl Ui {
             changed: status_sender,
             stop: CancellationToken::new(),
             finished: CancellationToken::new(),
-            actions: Arc::new(Owner::default()),
+            actions: TaskTracker::new(),
             bound_context: Mutex::new(None),
             cleanup_error: Mutex::new(None),
         });
@@ -619,7 +620,7 @@ impl Ui {
                 Ok(Ok(())) => {}
             }
             state.retire();
-            state.actions.drain().await;
+            state.actions.wait().await;
             state
                 .bound_context
                 .lock()
