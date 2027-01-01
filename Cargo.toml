@@ -137,6 +137,10 @@ opt-level = 3
 [profile.release.package.zstd-sys]
 opt-level = 3
 
+# History windows and the JSON reader both scan compact records for delimiters.
+[profile.release.package.memchr]
+opt-level = 3
+
 [profile.dist]
 inherits = "release"
 opt-level = "z"
