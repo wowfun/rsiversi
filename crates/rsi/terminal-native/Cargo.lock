@@ -1838,6 +1838,7 @@ name = "rsi-agent-session-protocol"
 version = "0.0.1"
 dependencies = [
  "bytes",
+ "compact_str",
  "hex",
  "jsonschema",
  "memchr",
