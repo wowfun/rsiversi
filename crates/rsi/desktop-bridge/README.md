@@ -69,8 +69,10 @@ While the guest initializes, only the last requested URL is loaded.
 `back`, `forward` and `reload` use native history. Only `external` asks the
 system browser to open a validated destination. `close` and main document
 replacement release the child. Navigation events carry tab, address, busy,
-error and history availability to the main document. When opening another
-guest would exceed the two-view limit, a hidden guest's `released` event
+error and history availability to the main document. A page can change
+its history without a load. An omitted address leaves the current target
+intact, including on failure. When opening another guest would exceed
+the two-view limit, a hidden guest's `released` event
 returns its tab to the checkpoint Restore screen. External pages never
 receive the main document's invocation function. A denied native popup may
 emit a validated `rsi-browser-open-requested` event for its source tab. The

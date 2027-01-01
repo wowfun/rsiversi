@@ -251,7 +251,13 @@ fn observe(view: &WebView, tab: &Rc<Tab>) {
     let current = Rc::downgrade(tab);
     let notify = move |view: &WebView, url: Option<&str>, load| {
         if let Some(tab) = current.upgrade() {
-            tab.notify(url, view.can_go_back(), view.can_go_forward(), load);
+            let url = url.and_then(|value| guest_url(&tab.origin, value));
+            tab.notify(
+                url.as_ref(),
+                view.can_go_back(),
+                view.can_go_forward(),
+                load,
+            );
         }
     };
     let document = Rc::new(Cell::new(Load::Finished));

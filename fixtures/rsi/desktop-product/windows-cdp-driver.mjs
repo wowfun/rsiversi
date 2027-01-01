@@ -202,6 +202,72 @@ function dialog(kind, destination) {
   return promisify(execFile)(opts.python, args, { timeout: 25000, windowsHide: true });
 }
 
+async function verifyGuestHistory(page, guest) {
+  const ready = guest.url();
+  const failed = new URL('/guest-disconnect', ready).href;
+  await page.evaluate(() => {
+    window.guestUpdates = [];
+    addEventListener('rsi-browser', ({detail}) => window.guestUpdates.push(detail));
+  });
+  const visit = url => page.evaluate(value => {
+    const input = document.querySelector('.rsi-browser-address');
+    input.value = value;
+    input.form.requestSubmit();
+  }, url);
+  const settled = (url, forward = false, failures = 0) => page.waitForFunction(({url, forward, failures, error}) =>
+    document.querySelector('.rsi-browser-address').value === url &&
+    document.querySelector('.rsi-browser-content').ariaBusy === 'false' &&
+    document.querySelector('[data-browser-action=forward]').disabled === !forward &&
+    document.querySelector('.rsi-browser-viewport').hidden === error &&
+    document.querySelector('.rsi-browser-error').hidden === !error &&
+    window.guestUpdates.filter(event => event.failed).length === failures,
+  {url, forward, failures, error:url === failed}, {timeout:5000});
+
+  await guest.evaluate(() => history.replaceState(null, '', '#notes'));
+  await settled(ready + '#notes');
+  await guest.evaluate(() => history.pushState(null, '', '#more'));
+  await settled(ready + '#more');
+  const nav = key => page.locator('[data-browser-action=' + key + ']').click();
+  await nav('back');
+  await settled(ready + '#notes', true);
+  await nav('forward');
+  await settled(ready + '#more');
+  await guest.evaluate(() => history.back());
+  await settled(ready + '#notes', true);
+  await guest.evaluate(() => history.pushState(null, '', location.href));
+  await settled(ready + '#notes');
+  await guest.evaluate(() => location.hash = 'other');
+  await settled(ready + '#other');
+
+  const pending = new URL('/guest-pending', ready).href;
+  const loading = () => page.waitForFunction(url =>
+    window.guestUpdates.at(-1)?.busy && window.guestUpdates.at(-1).url === url, pending);
+  // Stop the request in the calling page. A second Playwright evaluation
+  // would wait for the pending navigation to complete first.
+  const interrupt = async stop => {
+    await guest.evaluate(stop => {
+      setTimeout(() => {
+        location.assign('/guest-pending');
+        setTimeout(() => stop ? window.stop() : location.assign('/guest-ready?case=replaced'), 350);
+      });
+    }, stop);
+    await loading();
+  };
+  await interrupt(true);
+  await settled(ready + '#other');
+  await interrupt(false);
+  await settled(new URL('/guest-ready?case=replaced', ready).href);
+  await visit(pending);
+  await loading();
+  await visit(failed);
+  await settled(failed, false, 1);
+  await nav('reload');
+  await settled(failed, false, 2);
+  await visit(ready);
+  await settled(ready, false, 2);
+  return page.evaluate(() => window.guestUpdates);
+}
+
 async function verifySession(page) {
   const hello = await page.evaluate(async (proto) => {
     try {
@@ -234,6 +300,7 @@ async function verifySession(page) {
     observed.popupHints = await page.evaluate(()=>window.popupHints);
     assert.deepEqual(observed.popupHints,[`http://127.0.0.1:${opts.nativeBrowser}/guest-page?case=popup`]);
     await page.screenshot({path:join(reportDir,'browser-workbench.png')});
+    observed.history = await verifyGuestHistory(page, guest);
     await guest.evaluate(() => document.querySelector('a').remove());
     // DOM clicks in the main document must not themselves transfer native focus.
     for (const action of ['permission-options','open-settings']) {

@@ -97,17 +97,19 @@ workbench. Dialogs and menus hide the child without navigating it.
 When the guest holds native keyboard focus, hiding or closing it returns
 focus immediately to the workbench WebView. Layout updates for an
 unfocused guest leave keyboard focus in place.
+Both WebKitGTK and WebView2 report page edits to the address and history
+without a document load, including fragments and new entries at an unchanged
+URL. A superseded request must not replace the new address or show an error.
+On WebView2, stopping a pending navigation leaves the active document
+visible. A cancellation from the page itself is not a load failure.
+When a permitted page fails to load, keep its address as the Reload target
+even if the engine has returned to the previous document.
 On Linux each guest viewport shares the window's content overlay with
 the workbench. The page must reflow to its viewport as the pane shrinks
 or expands, including in a split. Resizing leaves the document loaded
 and a fixed floating viewport keeps its size as the window changes.
 The workbench WebView must remain exactly two widget levels below the
 GTK window for Tauri's borderless pointer and touch resizing.
-WebKitGTK reports same-document address and history changes to the
-workbench, including fragments and new history entries at an unchanged URL.
-A superseded request must not replace the new address or show an error.
-When a permitted page fails to load, keep its address as the Reload
-target even if the engine has returned to the previous document.
 WebKitGTK compiles the Host traffic blocklist once for a live workspace
 profile, even when the first guest is evicted while a replacement
 inherits the profile. Each guest receives its own content manager with

@@ -5,13 +5,14 @@
 use super::{BrowserAction, BrowserBounds, Load, Rc, Tab, Url, guest_url};
 use crate::error;
 use rsi_desktop_bridge::is_host_endpoint;
+use std::cell::Cell;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BasicAuthenticationRequestedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, DownloadStartingEventHandler,
-    FocusChangedEventHandler, Microsoft::Web::WebView2::Win32::*, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler,
-    PermissionRequestedEventHandler, ProcessFailedEventHandler, WebResourceRequestedEventHandler,
-    take_pwstr,
+    FocusChangedEventHandler, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    NavigationCompletedEventHandler, NavigationStartingEventHandler,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
+    WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::{
     Win32::{
@@ -73,6 +74,7 @@ pub(super) struct View {
     viewport: Viewport,
     controller: ICoreWebView2Controller,
     web: ICoreWebView2,
+    navigation: Cell<Option<u64>>,
 }
 
 impl Drop for View {
@@ -130,6 +132,9 @@ impl View {
     }
 
     pub(super) fn navigate(&self, url: &Url) -> Result<(), String> {
+        // Replacing a pending request can cancel it before the new
+        // NavigationStarting event. Retire that completion now.
+        self.navigation.set(None);
         // SAFETY: Navigate consumes the live UTF-16 address on this UI thread.
         unsafe {
             self.web
@@ -144,7 +149,10 @@ impl View {
             match action {
                 BrowserAction::Back {} => self.web.GoBack(),
                 BrowserAction::Forward {} => self.web.GoForward(),
-                BrowserAction::Reload {} => self.web.Reload(),
+                BrowserAction::Reload {} => {
+                    self.navigation.set(None);
+                    self.web.Reload()
+                }
                 _ => return Err("Unsupported browser action".into()),
             }
             .map_err(error)
@@ -241,6 +249,7 @@ fn configure(
             viewport,
             controller,
             web,
+            navigation: Cell::new(None),
         };
         let web = &view.web;
         let settings = web.Settings()?.cast::<ICoreWebView2Settings4>()?;
@@ -414,7 +423,6 @@ fn guard_requests(
 
 fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
     let mut token = 0;
-    let origin = tab.origin.clone();
     let current = Rc::downgrade(tab);
     // SAFETY: Event arguments and sender interfaces are used only on the
     // owning apartment. The out parameters have exact types. Each returned
@@ -426,11 +434,45 @@ fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
                     let mut uri = PWSTR::null();
                     args.Uri(&mut uri)?;
                     let value = take_pwstr(uri);
-                    if guest_url(&origin, &value).is_none() {
+                    if let Some(tab) = current.upgrade()
+                        && let Some(child) = tab.child.get()
+                        && let Some(url) = guest_url(&tab.origin, &value)
+                    {
+                        let mut id = 0;
+                        args.NavigationId(&mut id)?;
+                        child.navigation.set(Some(id));
+                        tab.notify(Some(&url), false, false, Load::Started);
+                    } else {
                         args.SetCancel(true)?;
-                    } else if let Some(tab) = current.upgrade() {
-                        tab.notify(Some(&value), false, false, Load::Started);
                     }
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
+        let changed = |tab: &Tab, web: &ICoreWebView2, load| -> ComResult<()> {
+            let (mut back, mut forward) = (BOOL::default(), BOOL::default());
+            web.CanGoBack(&mut back)?;
+            web.CanGoForward(&mut forward)?;
+            // A failed load can restore the previous document's Source.
+            let url = if matches!(load, Load::Finished) {
+                let mut uri = PWSTR::null();
+                web.Source(&mut uri)?;
+                guest_url(&tab.origin, &take_pwstr(uri))
+            } else {
+                None
+            };
+            tab.notify(url.as_ref(), back.as_bool(), forward.as_bool(), load);
+            Ok(())
+        };
+        let current = Rc::downgrade(tab);
+        web.add_HistoryChanged(
+            &HistoryChangedEventHandler::create(Box::new(move |web, _| {
+                if let (Some(tab), Some(web)) = (current.upgrade(), web)
+                    && let Some(child) = tab.child.get()
+                    && child.navigation.get().is_none()
+                {
+                    changed(&tab, &web, Load::Finished)?;
                 }
                 Ok(())
             })),
@@ -439,24 +481,31 @@ fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
         let current = Rc::downgrade(tab);
         web.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |web, args| {
-                if let (Some(tab), Some(web), Some(args)) = (current.upgrade(), web, args) {
-                    let (mut back, mut forward, mut ok) =
-                        (BOOL::default(), BOOL::default(), BOOL::default());
-                    web.CanGoBack(&mut back)?;
-                    web.CanGoForward(&mut forward)?;
+                if let (Some(tab), Some(web), Some(args)) = (current.upgrade(), web, args)
+                    && let Some(child) = tab.child.get()
+                {
+                    let mut id = 0;
+                    args.NavigationId(&mut id)?;
+                    if child.navigation.get() != Some(id) {
+                        return Ok(());
+                    }
+                    child.navigation.set(None);
+                    let mut ok = BOOL::default();
                     args.IsSuccess(&mut ok)?;
-                    let mut uri = PWSTR::null();
-                    web.Source(&mut uri)?;
-                    tab.notify(
-                        Some(&take_pwstr(uri)),
-                        back.as_bool(),
-                        forward.as_bool(),
-                        if ok.as_bool() {
-                            Load::Finished
-                        } else {
-                            Load::Failed
-                        },
-                    );
+                    if !ok.as_bool() {
+                        // A page can stop or replace a pending request. Both
+                        // leave its current document and history available.
+                        let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
+                        args.WebErrorStatus(&mut status)?;
+                        if !matches!(
+                            status,
+                            COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
+                                | COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED
+                        ) {
+                            return changed(&tab, &web, Load::Failed);
+                        }
+                    }
+                    changed(&tab, &web, Load::Finished)?;
                 }
                 Ok(())
             })),

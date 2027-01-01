@@ -68,9 +68,9 @@ impl Tab {
         child.navigate(&url)
     }
 
-    fn notify(&self, url: Option<&str>, back: bool, forward: bool, load: Load) {
+    fn notify(&self, url: Option<&Url>, back: bool, forward: bool, load: Load) {
         let detail = serde_json::json!({
-            "tab":self.id, "url":url.and_then(|url| guest_url(&self.origin,url)).as_ref().map(Url::as_str),
+            "tab":self.id, "url":url.map(Url::as_str),
             "back":back, "forward":forward, "busy":matches!(load, Load::Started), "failed":matches!(load, Load::Failed)
         });
         let _ = self.main.eval(format!(
