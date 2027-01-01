@@ -17,7 +17,7 @@ pub(crate) struct Tail<R> {
 
 #[derive(Debug, Default)]
 struct ByteTail {
-    bytes: Box<[u8]>,
+    bytes: Vec<u8>,
     end: usize,
     total: u64,
     capture: Capture,
@@ -53,9 +53,9 @@ impl Capture {
 }
 
 impl ByteTail {
-    fn capture(&mut self, chunk: &[u8]) {
+    fn capture(&mut self, chunk: &[u8], maximum: usize) {
         if let Capture::Waiting(plan) = &self.capture {
-            if plan.inline.is_some() && self.end + chunk.len() <= self.bytes.len() {
+            if plan.inline.is_some() && self.end + chunk.len() <= maximum {
                 return;
             }
             self.capture = Capture::start(plan, &self.bytes[..self.end])
@@ -65,6 +65,34 @@ impl ByteTail {
             && !spill.push(chunk)
         {
             self.capture = Capture::None;
+        }
+    }
+
+    fn append(&mut self, mut chunk: &[u8], maximum: usize) {
+        self.capture(chunk, maximum);
+        if chunk.len() >= maximum {
+            self.bytes.clear();
+            self.end = 0;
+            chunk = &chunk[chunk.len() - maximum..];
+        }
+        let (first, rest) = chunk.split_at(chunk.len().min(maximum - self.end));
+        let next = self.end + first.len();
+        if self.bytes.len() < maximum {
+            // Before the first wrap the retained range is a single prefix.
+            let capacity = self.bytes.capacity();
+            if next > capacity {
+                self.bytes
+                    .reserve_exact(next.max(capacity * 2).min(maximum) - self.end);
+            }
+            self.bytes.extend_from_slice(first);
+        } else {
+            self.bytes[self.end..next].copy_from_slice(first);
+        }
+        if rest.is_empty() {
+            self.end = next;
+        } else {
+            self.bytes[..rest.len()].copy_from_slice(rest);
+            self.end = rest.len();
         }
     }
 
@@ -97,7 +125,6 @@ impl<R> Tail<R> {
             changes: OutputChanges::default(),
             maximum,
             inner: Mutex::new(ByteTail {
-                bytes: vec![0; maximum].into_boxed_slice(),
                 capture: capture.map_or(Capture::None, Capture::Waiting),
                 ..ByteTail::default()
             }),
@@ -121,27 +148,15 @@ impl<R> Tail<R> {
     }
 
     pub(crate) fn push(&self, chunk: &[u8]) -> Result<()> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
         let mut inner = self.lock();
         inner.total = inner
             .total
             .checked_add(chunk.len() as u64)
             .ok_or_else(|| ProcessError::Io("process output offset overflow".into()))?;
-        inner.capture(chunk);
-        let end = inner.end;
-        if chunk.len() >= self.maximum {
-            inner
-                .bytes
-                .copy_from_slice(&chunk[chunk.len() - self.maximum..]);
-            inner.end = self.maximum;
-        } else if end + chunk.len() <= self.maximum {
-            inner.bytes[end..end + chunk.len()].copy_from_slice(chunk);
-            inner.end += chunk.len();
-        } else {
-            let (first, rest) = chunk.split_at(self.maximum - end);
-            inner.bytes[end..].copy_from_slice(first);
-            inner.bytes[..rest.len()].copy_from_slice(rest);
-            inner.end = rest.len();
-        }
+        inner.append(chunk, self.maximum);
         drop(inner);
         self.changes.notify();
         Ok(())
@@ -314,17 +329,27 @@ mod tests {
     fn tail_overflow_keeps_exact_storage_and_raw_offsets() {
         for maximum in [1, 7, 8192, 1_048_576] {
             let tail = Tail::new(maximum, Arc::new(()));
-            let allocation = tail.inner.lock().unwrap().bytes.as_ptr();
+            assert!(tail.inner.lock().unwrap().bytes.is_empty());
+            let mut allocation = None;
             let mut all = Vec::new();
-            for length in [maximum - 1, maximum, maximum + 1, 8192, 3] {
+            for length in [0, 1, 2, 3, maximum - 1, maximum, maximum + 1, 8192, 3] {
                 let chunk: Vec<_> = (0..length)
                     .map(|i| u8::try_from(i % 256).unwrap())
                     .collect();
                 all.extend_from_slice(&chunk);
                 tail.push(&chunk).unwrap();
                 let inner = tail.inner.lock().unwrap();
-                assert_eq!(inner.bytes.len(), maximum);
-                assert_eq!(inner.bytes.as_ptr(), allocation);
+                assert_eq!(inner.bytes.len(), all.len().min(maximum));
+                assert!(inner.bytes.capacity() <= maximum);
+                if all.len() == 1 {
+                    assert_eq!(inner.bytes.capacity(), 1);
+                }
+                if all.len() >= maximum {
+                    assert_eq!(
+                        inner.bytes.as_ptr(),
+                        *allocation.get_or_insert(inner.bytes.as_ptr())
+                    );
+                }
                 drop(inner);
                 let read = tail.read_from(0).unwrap();
                 assert_eq!(read.bytes, all[all.len().saturating_sub(maximum)..]);
