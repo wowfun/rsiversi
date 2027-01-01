@@ -1546,6 +1546,21 @@ test("reasoning previews ignore blank work and wait for completed paragraph head
   assert.equal(turn.stepCount, 0);
 });
 
+test("new context keeps the first process record and its expanded step in place", () => {
+  const context = (source, factSeq) => ({ id:source, factSeq, turnId:"a", role:"system",
+    notice:{kind:"context",source}, text:"" });
+  const previous = [{id:"ask",role:"user",turnId:"a",factSeq:1,text:"Check"}, context("skill_catalog",2)];
+  const policy = {viewMode:"standard",collapseTiming:"completion",foldedReplies:"all"};
+  const open = new Map([["step:skill_catalog",true]]);
+  const keys = turns => projectFoldedChatItems(turns,policy,open,{lastTurnRunning:true}).map(row=>row.key);
+  const first = ["ask","step:skill_catalog","skill_catalog"];
+  assert.deepEqual(keys(assembleConversationTurns(previous)), first);
+  const next = [...previous,context("runtime_context",3),context("agent_instructions",4)];
+  const expected = [...first,"runtime_context","agent_instructions"];
+  assert.deepEqual(keys(assembleConversationTurns(next,previous)),expected);
+  assert.deepEqual(keys(assembleConversationTurns(next.slice())),expected);
+});
+
 test("context and prompt receipts preserve the group's actual tool activity", () => {
   const activity = (...calls) => {
     const entries = [{role:"user"},{role:"system",notice:{kind:"context",source:"runtime_context"}},

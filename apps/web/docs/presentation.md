@@ -572,8 +572,10 @@ retains keyboard focus through updates and settlement. Automatic folding
 keeps the enclosing Turn and step open when either would hide that focus.
 Context injection and system prompt rows start as compact disclosures
 with leading icons (`Context injection · <localized source>` and `System prompt`, without
-trailing angle brackets or button hover frames). Move the source below
-the title when the two cannot fit side by side. Opening a disclosure
+trailing angle brackets or button hover frames). Keep the process records
+in their recorded order. An arriving context record must leave an open
+step anchored to its first record. Move the source below the title when
+the two cannot fit side by side. Opening a disclosure
 reads only its recorded input, prompt or compaction summary. Closing it releases the
 body. Waking deliveries use the recorded source family, child outcome and
 available timestamp. If the time and source cannot fit together, move the
