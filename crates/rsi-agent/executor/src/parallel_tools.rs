@@ -179,7 +179,7 @@ impl ToolBatch<'_> {
         mut calls: ResponseCalls<'_>,
         fold: &mut ModelContextState,
     ) -> DriveResult<Vec<SettledToolCall>> {
-        let limit = self.driver.parallelism.limit().await?;
+        let limit = self.driver.parallelism.limit(calls.len()).await?;
         let mut settled = Vec::with_capacity(calls.len());
         let single = calls.len() == 1;
         while calls.len() != 0 {

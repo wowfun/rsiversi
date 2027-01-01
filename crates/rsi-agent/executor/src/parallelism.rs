@@ -40,8 +40,11 @@ impl Parallelism {
         Ok(limits)
     }
 
-    pub(super) async fn limit(&self) -> Result<usize, DriveFailure> {
+    pub(super) async fn limit(&self, calls: usize) -> Result<usize, DriveFailure> {
         const FIELD: &str = "max_parallel_tool_calls";
+        if calls == 1 {
+            return Ok(1);
+        }
         let scope = self
             .settings
             .lock()

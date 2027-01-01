@@ -373,14 +373,14 @@ including one ordered intent/start publication and durability wait per group
 admitted into a parallel-safe run. The executor starts with the Host's
 `maximum_parallel_tool_calls` (default 10, range 1–256). When Settings is
 composed, the Host owner can save a positive integer in
-`rsi.agent-loop.max_parallel_tool_calls`. Each provider batch reads its limit
-once before dispatch, including across exclusive tools in that batch. A save
-affects subsequent batches across Sessions, and clearing the override restores
-the active executor's configured value. If a previous save has an uncertain
-outcome, the next batch reads back the stored choice before starting tools.
-Ordinary batches read the resolved in-memory snapshot synchronously. Only a
-namespace awaiting recovery needs an asynchronous provider read. The default
-belongs to the active executor registration.
+`rsi.agent-loop.max_parallel_tool_calls`. Only a batch with multiple calls
+needs the live parallel limit. It reads that limit once before dispatch and
+keeps it across exclusive tools in the batch. A save affects subsequent
+batches across Sessions. Clearing the override restores the active executor's
+configured value. Ordinary reads use the in-memory snapshot synchronously.
+After an uncertain save, the next multi-call batch reads back the stored
+choice before starting tools. A single call can always run alone, even while
+the parallel limit is unavailable.
 A lone call uses direct execution with its declared scheduling authority,
 including a parallel-safe call at the end of a response. A parallel run pulls
 consecutive ready preparations up to the available slots while results awaiting

@@ -63,7 +63,7 @@ impl PluginFactory for StoragePlugin {
 }
 
 #[tokio::test]
-async fn next_batch_recovers_a_committed_setting_after_lost_acknowledgment() {
+async fn only_multi_call_batches_recover_the_parallel_limit_after_lost_acknowledgment() {
     let runtime = rsi_meta::Runtime::default();
     let ctx = runtime.root();
     let storage = Arc::new(Storage::default());
@@ -87,33 +87,30 @@ async fn next_batch_recovers_a_committed_setting_after_lost_acknowledgment() {
         .unwrap()
         .scope("rsi.agent-loop")
         .unwrap();
-    assert_eq!(limits.limit().await.unwrap(), 2);
-    assert!(matches!(
-        scope
-            .replace(0, json!({"max_parallel_tool_calls":10}))
-            .await,
-        Err(SettingsError::OutcomeUnknown(_))
-    ));
-    assert!(limits.limit().await.is_err());
-    storage.offline.store(false, Ordering::SeqCst);
-    assert_eq!(limits.limit().await.unwrap(), 10);
-    let reads = storage.reads.load(Ordering::SeqCst);
-    assert_eq!(limits.limit().await.unwrap(), 10);
-    assert_eq!(storage.reads.load(Ordering::SeqCst), reads);
-    assert_eq!(storage.writes.load(Ordering::SeqCst), 1);
+    assert_eq!(limits.limit(10).await.unwrap(), 2);
+    for (writes, expected) in [(1, 10), (2, 2)] {
+        let revision = scope.get().unwrap().revision;
+        let saved = if writes == 1 {
+            scope
+                .replace(revision, json!({"max_parallel_tool_calls":10}))
+                .await
+        } else {
+            scope.clear(revision).await
+        };
+        assert!(matches!(saved, Err(SettingsError::OutcomeUnknown(_))));
+        let reads = storage.reads.load(Ordering::SeqCst);
+        assert_eq!(limits.limit(1).await.unwrap(), 1);
+        assert_eq!(storage.reads.load(Ordering::SeqCst), reads);
+        assert!(limits.limit(10).await.is_err());
+        storage.offline.store(false, Ordering::SeqCst);
+        assert_eq!(limits.limit(10).await.unwrap(), expected);
 
-    let revision = scope.get().unwrap().revision;
-    assert!(matches!(
-        scope.clear(revision).await,
-        Err(SettingsError::OutcomeUnknown(_))
-    ));
-    assert!(limits.limit().await.is_err());
-    storage.offline.store(false, Ordering::SeqCst);
-    assert_eq!(limits.limit().await.unwrap(), 2);
-    let reads = storage.reads.load(Ordering::SeqCst);
+        let reads = storage.reads.load(Ordering::SeqCst);
+        assert_eq!(limits.limit(10).await.unwrap(), expected);
+        assert_eq!(storage.reads.load(Ordering::SeqCst), reads);
+        assert_eq!(storage.writes.load(Ordering::SeqCst), writes);
+    }
     storage.offline.store(true, Ordering::SeqCst);
-    assert_eq!(limits.limit().await.unwrap(), 2);
-    assert_eq!(storage.reads.load(Ordering::SeqCst), reads);
-    assert_eq!(storage.writes.load(Ordering::SeqCst), 2);
+    assert_eq!(limits.limit(10).await.unwrap(), 2);
     assert!(runtime.shutdown().await.is_clean());
 }
