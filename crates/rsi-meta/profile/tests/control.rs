@@ -623,6 +623,68 @@ fn write_ordered(path: &std::path::Path, ids: &[(&str, usize)]) {
 }
 
 #[tokio::test]
+async fn interrupted_replacement_preserves_both_sides_of_the_failure() {
+    use rsi_meta_profile::ProfileFailureKind::{Prepare, Retire};
+
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("profile.toml");
+    let write = |ids: &[(&str, usize)]| {
+        write_ordered(&path, ids);
+        let source = std::fs::read_to_string(&path)
+            .unwrap()
+            .replace("revision = 1", "revision = 1, mode = \"cleanup-fail\"")
+            .replace("revision = 2", "revision = 2, mode = \"prepare-fail\"");
+        std::fs::write(&path, source).unwrap();
+    };
+    write(&[("a", 0), ("b", 1), ("c", 0), ("d", 0), ("e", 0)]);
+    let (runtime, handle, _control, starts, updater, input) = start_input_in_runtime(
+        Runtime::default(),
+        temp.path(),
+        UpdateMode::Replayable,
+        ProfileLimits::default(),
+        None,
+        false,
+    )
+    .await;
+
+    // Retiring d then b fails at b. The untouched a and retained c, e must survive.
+    write(&[("e", 0), ("c", 0), ("new", 0)]);
+    let first = replace(&updater, &input).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 7);
+
+    // Retire d and a, then fail before the retained suffix and a new plugin.
+    write(&[("e", 0), ("bad", 2), ("never", 0), ("c", 0), ("b", 1)]);
+    let second = replace(&updater, &input).await;
+    assert_eq!(starts.load(Ordering::SeqCst), 9);
+
+    for (outcome, expected) in [(first, Retire), (second, Prepare)] {
+        let ReloadOutcome::RolledBack {
+            status, error_kind, ..
+        } = outcome
+        else {
+            panic!("{outcome:?}");
+        };
+        assert_eq!(error_kind, expected);
+        assert_eq!(
+            status
+                .observed()
+                .iter()
+                .map(|row| row.id().as_str())
+                .collect::<Vec<_>>(),
+            ["a", "b", "c", "d", "e"],
+        );
+    }
+    let order = Arc::new(Mutex::new(Vec::new()));
+    runtime
+        .root()
+        .dispatch_local::<OrderEvent>(order.clone())
+        .unwrap();
+    assert_eq!(*order.lock().unwrap(), ["a", "b", "c", "d", "e"]);
+    assert!(!handle.dispose().await.is_clean(), "b rejects cleanup");
+    let _ = runtime.shutdown().await;
+}
+
+#[tokio::test]
 async fn recovery_after_failed_compensation_retains_actual_positions_and_new_bindings() {
     #[derive(Debug)]
     struct AddedMarker(Resolver);

@@ -282,8 +282,10 @@ generation. A leaf's actual stable ChildPosition survives rebuild, including
 members left by failed compensation; pure reorder only
 publishes the new position ranks. Convergence retires changed/removed leaves in
 reverse old order, publishes the candidate order, then prepares and applies new
-members in new order. Compensation removes failed candidate members, restores
-old bindings/order and reconstructs only members this attempt retired. A retained
+members in new order. An interrupted replacement leaves the surviving children
+in the last published order, including children beyond a failed activation.
+Compensation removes failed candidate members, restores old bindings and
+order, and reconstructs only members this attempt retired. A retained
 member may still participate in ordinary Meta dependency convergence. There is
 no prefix/suffix fallback or cross-registry atomicity claim.
 

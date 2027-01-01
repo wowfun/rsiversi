@@ -1162,47 +1162,50 @@ impl Controller {
     ) -> std::result::Result<(), ConvergenceFailure> {
         let mut failure = None;
         let wanted = &candidate.target.bindings.index;
-        for index in (0..active.len()).rev() {
-            let retained = wanted
-                .get(active[index].resolved.candidate.id())
-                .is_some_and(|&next| candidate.keeps(&active[index], next));
-            if retained {
+        let mut retained = Vec::with_capacity(active.len().min(wanted.len()));
+        // Pop in reverse retirement order. Until publication the retained
+        // suffix can be appended back in its original order on any error.
+        let publication = loop {
+            let Some(leaf) = active.pop() else {
+                break publish_order(candidate).map_err(ConvergenceFailure::from);
+            };
+            if let Some(&index) = wanted.get(leaf.resolved.candidate.id())
+                && candidate.keeps(&leaf, index)
+            {
+                retained.push((index, leaf));
                 continue;
             }
-            let removed = active.remove(index);
-            let report = removed.handle.dispose().await;
+            let report = leaf.handle.dispose().await;
             if !report.is_clean() {
                 let error = ConvergenceFailure {
                     kind: ProfileFailureKind::Retire,
                     message: format!(
                         "disposing Profile instance `{}` reported {} cleanup failures",
-                        removed.resolved.candidate.id(),
+                        leaf.resolved.candidate.id(),
                         report.total_failures()
                     ),
                 };
                 if !keep_successful {
-                    return Err(error);
+                    break Err(error);
                 }
                 failure.get_or_insert(error);
             }
+        };
+        if let Err(error) = publication {
+            active.extend(retained.into_iter().rev().map(|(_, leaf)| leaf));
+            return Err(error);
         }
-        publish_order(candidate)?;
-        active.sort_by_key(|leaf| wanted[leaf.resolved.candidate.id()]);
-        for leaf in active.iter_mut() {
-            let index = wanted[leaf.resolved.candidate.id()];
-            debug_assert_eq!(leaf.position, candidate.target.bindings.positions[index]);
-            leaf.resolved = candidate.target.leaves[index].clone();
-        }
-        // The ordered retained subsequence is extended one leaf at a time. No
-        // preparation proof or Fiber admission is reserved for a second graph.
-        let mut position = 0;
-        for index in 0..candidate.target.leaves.len() {
-            let resolved = &candidate.target.leaves[index];
-            if active
-                .get(position)
-                .is_some_and(|leaf| leaf.resolved.candidate.id() == resolved.candidate.id())
-            {
-                position += 1;
+        // Extend the published order one leaf at a time. A failed replacement
+        // must still include every retained sibling for compensation.
+        retained.sort_unstable_by_key(|(index, _)| std::cmp::Reverse(*index));
+        for (index, resolved) in candidate.target.leaves.iter().enumerate() {
+            if let Some((_, mut leaf)) = retained.pop_if(|(next, _)| *next == index) {
+                debug_assert_eq!(leaf.position, candidate.target.bindings.positions[index]);
+                leaf.resolved = resolved.clone();
+                active.push(leaf);
+                continue;
+            }
+            if !keep_successful && failure.is_some() {
                 continue;
             }
             let handle = match resolved
@@ -1210,33 +1213,25 @@ impl Controller {
                 .await
             {
                 Ok(handle) => handle,
-                Err(error) if keep_successful => {
-                    failure.get_or_insert(error.into());
+                Err(error) => {
+                    failure.get_or_insert_with(|| error.into());
                     continue;
                 }
-                Err(error) => return Err(error.into()),
             };
             let changes = handle.subscribe();
             let diagnostic = settled_failure(resolved.candidate.id(), &changes.borrow().state);
-            active.insert(
-                position,
-                ActiveLeaf {
-                    changes,
-                    position: candidate.target.bindings.positions[index].clone(),
-                    resolved: resolved.clone(),
-                    handle,
-                    bindings: candidate.target.bindings.effective[index].clone(),
-                },
-            );
-            position += 1;
+            active.push(ActiveLeaf {
+                changes,
+                position: candidate.target.bindings.positions[index].clone(),
+                resolved: resolved.clone(),
+                handle,
+                bindings: candidate.target.bindings.effective[index].clone(),
+            });
             if let Some(diagnostic) = diagnostic {
                 let error = ConvergenceFailure {
                     kind: ProfileFailureKind::Apply,
                     message: diagnostic,
                 };
-                if !keep_successful {
-                    return Err(error);
-                }
                 failure.get_or_insert(error);
             }
         }
