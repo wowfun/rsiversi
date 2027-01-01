@@ -205,10 +205,6 @@ async fn native_tools_chat(
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn native_pwsh_and_files_execute_through_owned_windows_acp() {
-    use rsi_agent_session_protocol::{SessionFactBody, SessionId};
-    use rsi_agent_store_protocol::{MAXIMUM_STORE_FACT_PAGE_BYTES, SessionStore as _};
-    use rsi_sandbox::{SandboxBackend, SandboxFileSystem, SandboxNetwork};
-
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -280,11 +276,22 @@ async fn native_pwsh_and_files_execute_through_owned_windows_acp() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    provider.abort();
+    let _ = provider.await;
+    assert_windows_sandbox(&fixture, session["sessionId"].as_str().unwrap()).await;
+}
+
+#[cfg(windows)]
+async fn assert_windows_sandbox(fixture: &CliFixture, session: &str) {
+    use rsi_agent_session_protocol::{SessionFactBody, SessionId};
+    use rsi_agent_store_protocol::{MAXIMUM_STORE_FACT_PAGE_BYTES, SessionStore as _};
+    use rsi_sandbox::{SandboxBackend, SandboxFileSystem, SandboxNetwork};
+
     let store = rsi_agent_store_sqlite::SqliteStore::open(
         fixture.temporary.path().join("state/rsiversi/agent"),
     )
     .unwrap();
-    let id = SessionId::new(session["sessionId"].as_str().unwrap()).unwrap();
+    let id = SessionId::new(session).unwrap();
     let facts = store
         .read_facts(&id, 0, 128, MAXIMUM_STORE_FACT_PAGE_BYTES)
         .await
@@ -305,8 +312,6 @@ async fn native_pwsh_and_files_execute_through_owned_windows_acp() {
         SandboxFileSystem::WindowsAclWorkspaceWrite
     );
     assert_eq!(stamp.network, SandboxNetwork::Host);
-    provider.abort();
-    let _ = provider.await;
 }
 
 async fn truncated_chat(
