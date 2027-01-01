@@ -316,7 +316,7 @@ function mountHistory(
   readOnly.className = "rsi-subagent-readonly";
   readOnly.setAttribute("role","status");
   readOnly.textContent = t("childChat.readOnly");
-  const statistics = createUsageControls(doc);
+  const statistics = createUsageControls(doc, "side");
   region.append(header, body, notice, interactions, readOnly, statistics.popup);
   host.append(region);
   const userText = createUserText();

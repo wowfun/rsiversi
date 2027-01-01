@@ -29541,8 +29541,8 @@ async function checkChildFollowUp(context, origin, locale, compact = false) {
     assert.equal(await page.evaluate(() => window.__E2E__.rpcLog.filter(c =>
       c.req.target === "sess_child_1" && c.path.endsWith("/session/metrics/2/read")).length),1);
     const beforeUsage = await page.evaluate(() => window.__E2E__.rpcLog.length);
-    assert.match(await usage.getAttribute("aria-label"),/50/);
-    assert.match(await usage.innerText(),/50/);
+    assert.match(await usage.getAttribute("aria-label"),/usage.*50 tok|用量.*50 tok/i);
+    assert.equal(await usage.innerText(),"50 tok");
     await checkReplyAlignment(pane.locator(".rsi-entry-assistant"));
     if (compact) await checkMessageTargets(pane.locator('.rsi-entry-assistant'));
     await usage.press("Enter");

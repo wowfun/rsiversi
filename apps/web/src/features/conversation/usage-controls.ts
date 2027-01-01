@@ -77,7 +77,7 @@ function createContextRingSvg(doc: Document): SVGSVGElement {
   return svg;
 }
 
-export function createUsageControls(doc: Document, slots?: SlotRegistry) {
+export function createUsageControls(doc: Document, slots: SlotRegistry | "side") {
   const dock = doc.createElement("div");
   dock.className = "rsi-stat-dock";
   const popup = doc.createElement("section");
@@ -221,7 +221,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
     if (control.title !== description) {
       if (!control.firstChild) control.append(icon(doc, source === "activity" ? "gauge" : "tokens"), doc.createElement("span"));
       const amount = control.lastElementChild!;
-      amount.textContent = typeof source === "string" ? label : t("stats.turnTotal", {tokens:label});
+      amount.textContent = typeof source === "string" || slots === "side" ? label : t("stats.turnTotal", {tokens:label});
       if (detail) {
         const attempts = doc.createElement("small");
         attempts.textContent = detail;
@@ -337,7 +337,7 @@ export function createUsageControls(doc: Document, slots?: SlotRegistry) {
   const ids = ["activity", "usage", "context"] as const;
   let show: ((id: string | undefined) => void) | undefined;
   const remove: Array<() => void> = [];
-  if (slots) {
+  if (slots !== "side") {
     const plugin = "rsi.chat.statistics";
     const slot = "conversation.composer.dock";
     const registrar = slots.forGeneration(plugin, plugin);
