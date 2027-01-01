@@ -65,7 +65,11 @@ admission to the connection for release at transport flush. An upgraded
 HTTP/2 stream keeps its own delivery until the socket task ends.
 A finite response retains the same admission and deadline across all
 its body slices. Only subscriptions count outstanding frames to distinguish
-a stalled batch from an idle wait. A completed unclassified response can
+a stalled batch from an idle wait. A connection has one timeout waiter. A
+new earlier deadline or shutdown interrupts the wait after the stream lock
+is released. Later deadlines can reuse the earlier wake. The waiter checks
+current stream and idle deadlines before expiring the connection.
+A completed unclassified response can
 hand its permit directly back to the idle connection. An asset or Session
 file download moves a permit from the separate asset pool into its stream.
 The stream returns that permit to the asset pool after delivery. Only the

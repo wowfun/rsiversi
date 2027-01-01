@@ -15,7 +15,8 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore},
+    time::Instant,
 };
 
 pub(crate) fn reserve_slot(
@@ -68,8 +69,10 @@ impl Delivery {
             .expect("delivery owns its stream");
         let previous = stream.deadline;
         change(stream);
-        if stream.deadline != previous {
-            self.activity.publish_deadline(&state);
+        if previous.is_none()
+            && let Some(deadline) = stream.deadline
+        {
+            self.activity.schedule(state, deadline);
         }
     }
 
@@ -101,14 +104,14 @@ impl Delivery {
     }
 }
 
-fn delivery_deadline() -> tokio::time::Instant {
-    tokio::time::Instant::now() + std::time::Duration::from_secs(30)
+fn delivery_deadline() -> Instant {
+    Instant::now() + std::time::Duration::from_secs(30)
 }
 
 impl Drop for Delivery {
     fn drop(&mut self) {
         let mut state = self.activity.lock();
-        if state.socket_closed {
+        if state.phase == Phase::Closed {
             state.active.remove(&self.id);
         } else {
             state
@@ -237,42 +240,63 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for FlushIo<T> {
 pub(crate) struct Activity {
     slots: Arc<Semaphore>,
     state: Mutex<ActivityState>,
-    idle: watch::Sender<Option<tokio::time::Instant>>,
-    closed: tokio_util::sync::CancellationToken,
+    timeout: Notify,
     changed: AtomicWaker,
     flush_pending: AtomicBool,
 }
 struct ActivityState {
     active: std::collections::BTreeMap<u64, StreamDelivery>,
     next: u64,
-    idle: Option<OwnedSemaphorePermit>,
-    socket_closed: bool,
+    idle: Option<(OwnedSemaphorePermit, Instant)>,
+    check_at: Option<Instant>,
+    phase: Phase,
+}
+#[derive(Eq, PartialEq)]
+enum Phase {
+    Open,
+    // Admission is exhausted, but outstanding frames still require a flush.
+    Closing,
+    Closed,
+}
+impl ActivityState {
+    fn deadline(&self) -> Option<Instant> {
+        self.idle
+            .as_ref()
+            .map(|(_, deadline)| *deadline)
+            .or_else(|| {
+                self.active
+                    .values()
+                    .filter_map(|stream| stream.deadline)
+                    .min()
+            })
+    }
 }
 #[derive(Default)]
 struct StreamDelivery {
-    deadline: Option<tokio::time::Instant>,
+    deadline: Option<Instant>,
     // None covers finite replies and subscriptions awaiting their first frame.
     frames: Option<usize>,
     finished: Option<Admission>,
     upgraded: bool,
 }
 
-fn idle_deadline() -> tokio::time::Instant {
-    tokio::time::Instant::now() + std::time::Duration::from_secs(10)
+fn idle_deadline() -> Instant {
+    Instant::now() + std::time::Duration::from_secs(10)
 }
 
 impl Activity {
     pub fn new(slots: Arc<Semaphore>, permit: OwnedSemaphorePermit) -> Arc<Self> {
+        let deadline = idle_deadline();
         Arc::new(Self {
             slots,
             state: Mutex::new(ActivityState {
                 active: std::collections::BTreeMap::new(),
                 next: 0,
-                idle: Some(permit),
-                socket_closed: false,
+                idle: Some((permit, deadline)),
+                check_at: Some(deadline),
+                phase: Phase::Open,
             }),
-            idle: watch::channel(Some(idle_deadline())).0,
-            closed: tokio_util::sync::CancellationToken::new(),
+            timeout: Notify::new(),
             changed: AtomicWaker::new(),
             flush_pending: AtomicBool::new(false),
         })
@@ -284,41 +308,35 @@ impl Activity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn publish_deadline(&self, state: &ActivityState) {
-        let earliest = if state.idle.is_some() {
-            Some(idle_deadline())
-        } else {
-            state
-                .active
-                .values()
-                .filter_map(|stream| stream.deadline)
-                .min()
-        };
-        self.idle.send_if_modified(|deadline| {
-            if *deadline == earliest {
-                return false;
-            }
-            *deadline = earliest;
-            true
-        });
+    // An earlier timer is still a valid time to check for expiry. Only interrupt
+    // the waiter for a shorter deadline or when it has no timer at all.
+    fn schedule(&self, mut state: std::sync::MutexGuard<'_, ActivityState>, deadline: Instant) {
+        if state.check_at.is_none_or(|at| deadline < at) {
+            state.check_at = Some(deadline);
+            drop(state);
+            self.timeout.notify_one();
+        }
     }
 
     pub fn start(self: &Arc<Self>) -> Option<Delivery> {
         let mut state = self.lock();
-        if self.closed.is_cancelled() {
+        if state.phase != Phase::Open {
             return None;
         }
-        let permit = state.idle.take().or_else(|| reserve_slot(&self.slots).ok());
+        let permit = state
+            .idle
+            .take()
+            .map(|(permit, _)| permit)
+            .or_else(|| reserve_slot(&self.slots).ok());
         let Some(permit) = permit else {
-            self.closed.cancel();
+            state.phase = Phase::Closing;
+            drop(state);
+            self.timeout.notify_one();
             return None;
         };
         let id = state.next;
         state.next += 1;
         state.active.insert(id, StreamDelivery::default());
-        if state.active.len() == 1 {
-            self.publish_deadline(&state);
-        }
         Some(Delivery {
             activity: self.clone(),
             id,
@@ -336,22 +354,16 @@ impl Activity {
         // Both producers set the flag under this lock. A later completion arms the next flush.
         self.flush_pending.store(false, Ordering::Relaxed);
         if close {
-            state.socket_closed = true;
-            self.closed.cancel();
+            state.phase = Phase::Closed;
             state.idle = None;
         }
         let mut permit = None;
         let mut upgrade = None;
-        let mut changed = false;
         for (_, stream) in state.active.extract_if(.., |_, stream| {
-            if stream.finished.is_some() {
-                changed = true;
-                return true;
-            }
             if stream.frames == Some(0) {
-                changed |= stream.deadline.take().is_some();
+                stream.deadline = None;
             }
-            false
+            stream.finished.is_some()
         }) {
             let admission = stream.finished.expect("extracted completed delivery");
             if stream.upgraded && !close {
@@ -370,32 +382,43 @@ impl Activity {
             debug_assert!(state.active.is_empty());
             return upgrade;
         }
-        if changed && !close {
-            if state.active.is_empty() {
-                state.idle = permit.or_else(|| reserve_slot(&self.slots).ok());
-                if state.idle.is_none() {
-                    self.closed.cancel();
-                }
+        if state.phase == Phase::Open {
+            if !state.active.is_empty() {
+                return None;
             }
-            self.publish_deadline(&state);
+            if let Some(slot) = permit.or_else(|| reserve_slot(&self.slots).ok()) {
+                let deadline = idle_deadline();
+                state.idle = Some((slot, deadline));
+                self.schedule(state, deadline);
+                return None;
+            }
+            state.phase = Phase::Closing;
         }
+        drop(state);
+        self.timeout.notify_one();
         None
     }
 
     pub async fn expired(&self) {
-        let mut deadlines = self.idle.subscribe();
         loop {
-            let deadline = *deadlines.borrow_and_update();
-            tokio::select! { biased;
-                () = self.closed.cancelled() => return,
-                _ = deadlines.changed() => {},
-                () = async {
-                    if let Some(deadline) = deadline { tokio::time::sleep_until(deadline).await; }
-                    else { std::future::pending::<()>().await; }
-                } => {
-                    let _guard = self.lock();
-                    if *self.idle.borrow() == deadline { return; }
+            let deadline = {
+                let mut state = self.lock();
+                if state.phase != Phase::Open {
+                    return;
                 }
+                state.check_at = state.deadline();
+                if state.check_at.is_some_and(|at| at <= Instant::now()) {
+                    return;
+                }
+                state.check_at
+            };
+            if let Some(at) = deadline {
+                tokio::select! {
+                    () = self.timeout.notified() => {},
+                    () = tokio::time::sleep_until(at) => {},
+                }
+            } else {
+                self.timeout.notified().await;
             }
         }
     }
@@ -427,6 +450,81 @@ mod tests {
         fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
             Poll::Ready(Ok(()))
         }
+    }
+
+    struct WatchTimeout {
+        activity: Arc<Activity>,
+        wakes: std::sync::atomic::AtomicUsize,
+        locked: AtomicBool,
+    }
+
+    impl std::task::Wake for WatchTimeout {
+        fn wake(self: Arc<Self>) {
+            if self.activity.state.try_lock().is_err() {
+                self.locked.store(true, Ordering::Relaxed);
+            }
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn extending_idle_time_reuses_the_earlier_wake_and_checks_the_new_deadline() {
+        let slots = Arc::new(Semaphore::new(1));
+        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let monitor = Arc::new(WatchTimeout {
+            activity: activity.clone(),
+            wakes: 0.into(),
+            locked: false.into(),
+        });
+        let waker = std::task::Waker::from(monitor.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut expiry = std::pin::pin!(activity.expired());
+        assert!(expiry.as_mut().poll(&mut cx).is_pending());
+        tokio::time::advance(std::time::Duration::from_secs(9)).await;
+        for _ in 0..32 {
+            drop(
+                activity
+                    .start()
+                    .unwrap()
+                    .response(http::Response::new(crate::server::full(Bytes::new()))),
+            );
+            activity.release(false);
+        }
+        assert_eq!(monitor.wakes.load(Ordering::Relaxed), 0);
+        tokio::time::advance(std::time::Duration::from_secs(1)).await;
+        assert!(expiry.as_mut().poll(&mut cx).is_pending());
+        tokio::time::advance(std::time::Duration::from_secs(9)).await;
+        assert!(expiry.as_mut().poll(&mut cx).is_ready());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_reply_earlier_idle_and_close_can_wake_a_parked_timeout_owner() {
+        let slots = Arc::new(Semaphore::new(1));
+        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let request = activity.start().unwrap();
+        let monitor = Arc::new(WatchTimeout {
+            activity: activity.clone(),
+            wakes: 0.into(),
+            locked: false.into(),
+        });
+        let waker = std::task::Waker::from(monitor.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut expiry = std::pin::pin!(activity.expired());
+        assert!(expiry.as_mut().poll(&mut cx).is_pending());
+        let response = request.response(http::Response::new(crate::server::full(Bytes::new())));
+        assert_eq!(monitor.wakes.load(Ordering::Relaxed), 1);
+        assert!(expiry.as_mut().poll(&mut cx).is_pending());
+        drop(response);
+        activity.release(false);
+        assert_eq!(monitor.wakes.load(Ordering::Relaxed), 2);
+        assert!(expiry.as_mut().poll(&mut cx).is_pending());
+        activity.release(true);
+        assert_eq!(monitor.wakes.load(Ordering::Relaxed), 3);
+        assert!(
+            !monitor.locked.load(Ordering::Relaxed),
+            "deadline wake can inspect the connection"
+        );
+        assert!(expiry.as_mut().poll(&mut cx).is_ready());
     }
 
     #[tokio::test(start_paused = true)]
@@ -669,7 +767,13 @@ mod tests {
         let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
         let delivery = activity.start().unwrap();
         let flush = activity.clone();
-        let mut deadlines = activity.idle.subscribe();
+        let monitor = Arc::new(WatchTimeout {
+            activity: activity.clone(),
+            wakes: 0.into(),
+            locked: false.into(),
+        });
+        let waker = std::task::Waker::from(monitor.clone());
+        let mut cx = Context::from_waker(&waker);
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel::<Bytes>();
         let body = http_body_util::StreamBody::new(futures_util::stream::unfold(
             receiver,
@@ -694,24 +798,21 @@ mod tests {
         let gate = Gate::default();
         gate.0.store(true, Ordering::Release);
         let mut io = FlushIo::new(gate, flush);
-        assert!(deadlines.has_changed().unwrap());
-        assert_eq!(*deadlines.borrow_and_update(), Some(delivery_deadline()));
-        let mut duplicate_notifications = 0;
+        assert_eq!(activity.lock().deadline(), Some(delivery_deadline()));
+        let mut expiry = Box::pin(activity.expired());
+        assert!(expiry.as_mut().poll(&mut cx).is_pending());
         for _ in 0..32 {
             sender.send(Bytes::from_static(b"data: batch\n\n")).unwrap();
             let frame = body.frame().await.unwrap().unwrap();
-            duplicate_notifications += usize::from(deadlines.has_changed().unwrap());
-            deadlines.borrow_and_update();
             io.flush().await.unwrap();
-            duplicate_notifications += usize::from(deadlines.has_changed().unwrap());
-            deadlines.borrow_and_update();
             drop(frame);
-            duplicate_notifications += usize::from(deadlines.has_changed().unwrap());
-            deadlines.borrow_and_update();
         }
-        assert_eq!(duplicate_notifications, 0);
+        assert_eq!(monitor.wakes.load(Ordering::Relaxed), 0);
+        drop(expiry);
+        drop(waker);
+        drop(monitor);
         io.flush().await.unwrap();
-        assert!(deadlines.borrow_and_update().is_none());
+        assert!(activity.lock().deadline().is_none());
         tokio::time::advance(std::time::Duration::from_secs(31)).await;
         assert!(
             activity.expired().now_or_never().is_none(),
