@@ -3095,7 +3095,11 @@ const mockMux = {
       })), incomplete: false}};
     }
     rpcLog.push({ path, req });
-    if (path.includes("/browser-pairing/invite/")) throw new Error("Lost invitation reply");
+    if (path.includes("/browser-pairing/invite/")) {
+      if (window.__E2E__.inviting) await window.__E2E__.inviting;
+      throw new Error("Lost invitation reply");
+    }
+    if (path.includes("/browser-pairing/revoke/")) return {};
     if (path.endsWith("/session/chat-import-limits/1/read")) return window.__E2E__.limits?.promise ?? null;
     if (path.endsWith("/session/preset-view/1/read")) {
       return {target:req.target, body:sessionPresets.get(req.target) ?? {preset_id:"ptc", revision:null}};
@@ -13242,7 +13246,25 @@ async function checkRemoteSections(context, origin, locale) {
     assert.equal(await watches(), before + 1);
     const field=dialog.locator('.rsi-remote [data-action="create-qr"]');
     const form=await field.elementHandle();
+    const heading=dialog.locator(".rsi-remote h3");
+    const revoke=dialog.getByRole("listitem").filter({hasText:"Reader"});
+    await page.evaluate(()=>{
+      const env=window.__E2E__;
+      env.inviting=new Promise(resolve=>{env.finishInvite=resolve;});
+      const observer=[...env.streams.values()].find(s=>s.path.includes("/browser-pairing/"));
+      observer.handlers.onItem({listeners:[{id:1,origin:"https://example.test",invitation:null,requests:[]}],
+        devices:[{id:"reader-1",label:"Reader"}]});
+    });
+    await revoke.getByRole("button").press("Enter");
+    await revoke.getByRole("button").last().press("Enter");
+    assert(await heading.evaluate(el=>el===document.activeElement),"revocation must not focus Create QR");
+    assert.equal(await revoke.getByRole("button").count(),1,"do not keep a submitted confirmation armed");
+    await field.press("Enter");
+    assert(await field.isDisabled());
     await end.focus();
+    await page.evaluate(()=>window.__E2E__.finishInvite());
+    await dialog.locator(".rsi-remote").getByRole("button",{name:/^(Refresh|刷新)$/}).waitFor();
+    assert(await end.evaluate(el=>el===document.activeElement),"a late failure respects the new focus");
     await page.evaluate(()=>{
       const env=window.__E2E__;
       env.removeEnd();

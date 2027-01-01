@@ -4096,9 +4096,14 @@ from paired browser registrations. Use the same browser family and platform
 as Device information, including Chrome on iOS and in headless sessions.
 Keep the live status and current-device badges aligned
 with the name even when the line wraps. Only paired registrations offer revocation.
+Submitting a revocation closes its confirmation immediately, including while
+the device list is catching up or the result is uncertain.
 The local owner row needs no space for sign-in history. No history is stored.
-When another client removes the focused device, return keyboard focus to
-the section heading.
+When the focused device or request disappears, return keyboard focus to
+the section heading. Keep focus there during an owner action. When it
+finishes, follow an invitation to its next control or a failure to Refresh
+only if focus is still on that heading. A device change or a direct pairing
+decision must leave an unrelated invitation alone.
 The owner compares the number on the requesting browser before approving.
 Both screens identify pending, cancelled, exhausted and expired invitations.
 The owner can review and revoke registered devices. Show Refresh only

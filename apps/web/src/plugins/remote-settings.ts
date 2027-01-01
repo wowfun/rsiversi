@@ -300,7 +300,10 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
     const detail = element("small");
     info.append(state, detail);
     const revoke = button("remote.revoke", () => {
-      const confirm = button("remote.confirm", () => request("revoke", { id }), "rsi-btn-danger");
+      const confirm = button("remote.confirm", () => {
+        void request("revoke", { id });
+        item.replaceChildren(info, revoke);
+      }, "rsi-btn-danger");
       const cancel = button("common.cancel", () => {
         item.replaceChildren(info, revoke);
         revoke.focus();
@@ -505,6 +508,8 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
   async function request(action: "invite" | "decide" | "revoke", input: object) {
     const job = new AbortController();
     current = job;
+    const invitation = doc.activeElement === invite || offer.contains(doc.activeElement);
+    if (controls.contains(doc.activeElement)) title.focus({ preventScroll: invitation });
     controls.disabled = refresh.disabled = true;
     refresh.remove();
     notice.textContent = "";
@@ -518,10 +523,11 @@ function mountRemoteSettings(host: HTMLElement, mux: MuxClient, bridge: DesktopB
       current = undefined;
       controls.disabled = !unsubscribe;
       refresh.disabled = false;
-      if (host.isConnected) {
+      if (doc.activeElement === title) {
         if (refresh.isConnected) refresh.focus();
-        else if (controls.hidden) title.focus();
-        else (offer.querySelector<HTMLButtonElement>("button:last-child") ?? (invite.hidden ? title : invite)).focus();
+        else if (invitation && !controls.hidden) {
+          (offer.querySelector<HTMLButtonElement>("button:last-child") ?? (invite.hidden ? title : invite)).focus();
+        }
       }
     }
   }
