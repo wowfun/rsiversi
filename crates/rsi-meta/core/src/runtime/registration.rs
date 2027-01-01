@@ -55,6 +55,12 @@ pub struct RegistrationLease {
     ownership: RegistrationOwnership,
 }
 impl RegistrationLease {
+    /// Closes admission and starts exact withdrawal without waiting for cleanup.
+    /// Repeated calls are harmless. [Disposal](Self::dispose) joins the same result.
+    pub fn retire(&self) {
+        self.ownership.retire();
+    }
+
     /// Closes this contribution and joins the same cleanup as generation retirement.
     pub async fn dispose(&self) -> CleanupReport {
         self.ownership.dispose().await
@@ -62,7 +68,7 @@ impl RegistrationLease {
 }
 impl Drop for RegistrationLease {
     fn drop(&mut self) {
-        self.ownership.retire();
+        self.retire();
     }
 }
 

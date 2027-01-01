@@ -71,6 +71,8 @@ or DOM isolation is implied. Text never becomes HTML or an execution entry.
 
 This registry owns limits of 128 live bundles, 16 targets, 32 entries of each
 contribution type per bundle and 8 concurrent actions per application.
+Admission checks the collection sizes before scanning names. Each type has
+its own namespace within the bundle.
 [rsi-ui-protocol](../ui-protocol/README.md) owns view and action-input wire limits.
 Retiring entries keep their admitted action capacity until completion. A
 registry generation cannot admit replacement work by forgetting old tasks.
@@ -86,7 +88,10 @@ successful actions keep their returned model unless data was explicitly invalida
 Candidates are validated and encoded outside the publication lock; that lock only
 checks freshness and installs a complete immutable snapshot.
 
-`Ui::membership_changes` reports registration changes to menu/catalog consumers.
+`Ui::membership_changes` coalesces publication, withdrawal and registry
+shutdown for menus and catalogs. Rejected publication leaves subscribers
+undisturbed. Explicit lease retirement withdraws the entry and frees its
+registry slot immediately. Disposal also joins previously admitted work.
 Data refresh belongs to the exact contribution/target registration lease or
 presentation lease: their `invalidate` methods reject retired owners. Each
 presentation watches its contribution and its own coalesced invalidations. A

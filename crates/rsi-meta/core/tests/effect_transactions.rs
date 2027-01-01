@@ -1063,6 +1063,10 @@ async fn active_registrations_release_completed_undo_without_a_driver_or_schedul
     let (fiber, context) = active_context(&runtime, "registration").await;
     let registrar = context.registration_context().unwrap();
     let before = clock.spawn_count();
+    let (position, retired) = registrar.register("retired", |_| Ok(()), Ok).unwrap();
+    retired.retire();
+    retired.retire();
+    assert!(!position.is_admitting());
     for explicit in [false, true] {
         let (position, lease) = registrar.register("entry", |_| Ok(()), Ok).unwrap();
         if explicit {
@@ -1075,6 +1079,7 @@ async fn active_registrations_release_completed_undo_without_a_driver_or_schedul
         assert_eq!(resources.effect_transactions.current, 0);
         assert_eq!(resources.effects.current, 0);
     }
+    assert!(retired.dispose().await.is_clean());
     assert!(fiber.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
 }

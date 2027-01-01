@@ -9,7 +9,8 @@ use rsi_meta::{
     ActivationPlan, Context, Execution, LocalContract, RegistrationLease,
     RegistrationOrderRevision, RegistrationPosition, RuntimeIdentity,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Semaphore, watch};
 use tokio_util::{
@@ -97,26 +98,20 @@ struct Target {
 }
 #[derive(Debug, Default)]
 struct State {
-    next: u64,
     entries: BTreeMap<Arc<str>, Arc<Entry>>,
     targets: BTreeMap<Arc<str>, Arc<Target>>,
-}
-impl State {
-    fn next(&mut self) -> Result<Arc<str>> {
-        self.next = self.next.checked_add(1).ok_or(UiError::Capacity)?;
-        Ok(self.next.to_string().into())
-    }
 }
 /// One ordinary application's UI registry, independent of domains and layout.
 #[derive(Debug)]
 pub struct Ui {
     application: String,
+    next: AtomicU64,
     runtime: RuntimeIdentity,
     execution: Execution,
     state: Mutex<State>,
     owner: Arc<Owner>,
     slots: Arc<Semaphore>,
-    changed: watch::Sender<u64>,
+    changed: watch::Sender<()>,
     presentations: Arc<Semaphore>,
     snapshots: presentation::SnapshotPool,
 }
@@ -159,29 +154,24 @@ impl ContributionLease {
         self.owner.invalidate()
     }
 
-    /// Immediately fences new target/contribution work; disposal joins its cleanup.
+    /// Withdraws this entry now. Disposal joins previously admitted work.
     pub fn retire(&self) {
-        self.owner.retire();
+        self.registration.retire();
     }
     /// Withdraws and joins both Meta registration cleanup and admitted actions.
     pub async fn dispose(&self) -> rsi_meta::CleanupReport {
-        self.owner.retire();
         let report = self.registration.dispose().await;
-        self.owner.drain().await;
+        self.owner.tasks.wait().await;
         report
-    }
-}
-impl Drop for ContributionLease {
-    fn drop(&mut self) {
-        self.owner.retire();
     }
 }
 
 impl Ui {
     pub(crate) fn new(context: &Context) -> Result<Self> {
-        let (changed, _) = watch::channel(0);
+        let (changed, _) = watch::channel(());
         Ok(Self {
             application: crate::fresh_identity("ui").map_err(UiError::Action)?,
+            next: AtomicU64::new(1),
             runtime: context.runtime_identity(),
             execution: context.runtime().execution().clone(),
             state: Mutex::new(State::default()),
@@ -192,12 +182,18 @@ impl Ui {
             snapshots: presentation::SnapshotPool::new(),
         })
     }
+    fn next_id(&self) -> Result<Arc<str>> {
+        let id = self
+            .next
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .map_err(|_| UiError::Capacity)?;
+        Ok(id.to_string().into())
+    }
     fn membership_changed(&self) {
-        self.changed
-            .send_modify(|value| *value = value.saturating_add(1));
+        let _ = self.changed.send(());
     }
     /// Coalesced registration changes for catalogs and menus, never domain data.
-    pub fn membership_changes(&self) -> watch::Receiver<u64> {
+    pub fn membership_changes(&self) -> watch::Receiver<()> {
         self.changed.subscribe()
     }
     fn ensure_owner(&self, plan: &ActivationPlan) -> Result<()> {
@@ -236,7 +232,7 @@ impl Ui {
         validate_contributions(&value)?;
         let owner = Arc::new(Owner::default());
         Self::own_work(plan, &owner)?;
-        let id = self.state.lock().expect("UI state poisoned").next()?;
+        let id = self.next_id()?;
         let weak = Arc::downgrade(self);
         let undo_id = id.clone();
         let undo_owner = owner.clone();
@@ -252,8 +248,9 @@ impl Ui {
                         .expect("UI state poisoned")
                         .entries
                         .remove(&undo_id);
-                    drop(removed);
-                    ui.membership_changed();
+                    if removed.is_some() {
+                        ui.membership_changed();
+                    }
                 }
                 Ok(())
             },
@@ -303,7 +300,7 @@ impl Ui {
         self.ensure_owner(plan)?;
         let owner = Arc::new(Owner::default());
         Self::own_work(plan, &owner)?;
-        let id = self.state.lock().expect("UI state poisoned").next()?;
+        let id = self.next_id()?;
         let weak = Arc::downgrade(self);
         let undo_id = id.clone();
         let undo_owner = owner.clone();
@@ -319,8 +316,9 @@ impl Ui {
                         .expect("UI state poisoned")
                         .targets
                         .remove(&undo_id);
-                    drop(removed);
-                    ui.membership_changed();
+                    if removed.is_some() {
+                        ui.membership_changed();
+                    }
                 }
                 Ok(())
             },
@@ -738,6 +736,9 @@ impl Ui {
     }
     pub(crate) fn retire(&self) {
         let state = self.state.lock().expect("UI state poisoned");
+        if self.owner.stop.is_cancelled() {
+            return;
+        }
         self.owner.retire();
         self.slots.close();
         for entry in state.entries.values() {
@@ -746,6 +747,7 @@ impl Ui {
         for target in state.targets.values() {
             target.owner.retire();
         }
+        drop(state);
         self.membership_changed();
     }
     pub(crate) async fn close(&self) {
@@ -770,40 +772,34 @@ fn validate_contributions(value: &Contributions) -> Result<()> {
     if !rsi_ui_protocol::name_valid(&value.name) {
         return Err(UiError::Invalid("invalid UI bundle name".into()));
     }
-    for names in [
-        value
-            .surfaces
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect::<Vec<_>>(),
-        value
-            .actions
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect(),
-        value
-            .renderers
-            .iter()
-            .map(|entry| entry.name.as_str())
-            .collect(),
-    ] {
-        let mut seen = BTreeSet::new();
-        if names.len() > MAXIMUM_CONTRIBUTIONS
-            || names
-                .into_iter()
-                .any(|name| !rsi_ui_protocol::name_valid(name) || !seen.insert(name))
-        {
-            return Err(UiError::Invalid(
-                "invalid or duplicate UI contribution name".into(),
-            ));
-        }
+    if value.surfaces.len() > MAXIMUM_CONTRIBUTIONS
+        || value.actions.len() > MAXIMUM_CONTRIBUTIONS
+        || value.renderers.len() > MAXIMUM_CONTRIBUTIONS
+    {
+        return Err(UiError::Invalid("too many UI contributions".into()));
     }
+    validate_names(&value.surfaces, |entry| &entry.name)?;
+    validate_names(&value.actions, |entry| &entry.name)?;
+    validate_names(&value.renderers, |entry| &entry.name)?;
     if value
         .surfaces
         .iter()
         .any(|surface| surface.title.is_empty() || surface.title.len() > 256)
     {
         return Err(UiError::Invalid("invalid UI surface title".into()));
+    }
+    Ok(())
+}
+fn validate_names<T>(entries: &[T], name: impl Fn(&T) -> &str) -> Result<()> {
+    for (index, entry) in entries.iter().enumerate() {
+        let key = name(entry);
+        if !rsi_ui_protocol::name_valid(key)
+            || entries[..index].iter().any(|prior| name(prior) == key)
+        {
+            return Err(UiError::Invalid(
+                "invalid or duplicate UI contribution name".into(),
+            ));
+        }
     }
     Ok(())
 }

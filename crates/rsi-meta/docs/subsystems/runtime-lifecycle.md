@@ -325,8 +325,10 @@ closure only mutates the owning registrar and never invokes plugin callbacks
 or waits. Business callbacks run after capturing a snapshot and releasing all
 registrar and lifecycle locks.
 
-The returned registration lease closes new admission immediately when disposed
-or dropped. Generation retirement uses the same exact removal, and retained
+The returned registration lease closes new admission immediately on explicit
+retirement, disposal or drop. Synchronous retirement starts exact removal.
+Disposal joins the result even after retirement. Generation retirement uses
+the same exact removal, and retained
 registration tokens observe that closure. Registrars check token liveness when
 capturing new work; an already captured dispatch keeps its documented snapshot
 semantics. Synchronous undo is contained and owned by the same effect record,

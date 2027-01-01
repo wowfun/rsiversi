@@ -448,6 +448,7 @@ pub async fn duplicate_and_failed_activation_preserve_existing_bundle_and_reject
         ConfigValue::Null,
     )
     .await;
+    let membership = ui.membership_changes();
     let b = apply(
         &runtime.root(),
         "b",
@@ -456,6 +457,10 @@ pub async fn duplicate_and_failed_activation_preserve_existing_bundle_and_reject
     )
     .await;
     assert_ne!(b.snapshot().state, FiberState::Active);
+    assert!(
+        !membership.has_changed().unwrap(),
+        "a rejected duplicate changed no menu"
+    );
     let mut fail = Addon::new("failed");
     Arc::get_mut(&mut fail).unwrap().fail = true;
     let failed = apply(

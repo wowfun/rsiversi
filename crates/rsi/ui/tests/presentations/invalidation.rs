@@ -97,7 +97,7 @@ async fn data_invalidation_reaches_only_its_contribution_target_or_presentation(
             .map(|source| source.0.load(Ordering::SeqCst))
     };
     assert_eq!(counts(), [2, 2]);
-    let membership = ui.membership_changes();
+    let mut membership = ui.membership_changes();
     target_leases[0].invalidate().unwrap();
     until(|| presentations[0].status().revision == 2).await;
     assert_eq!(counts(), [3, 2]);
@@ -119,6 +119,12 @@ async fn data_invalidation_reaches_only_its_contribution_target_or_presentation(
         "domain data does not invalidate menus"
     );
     target_leases[0].retire();
+    assert!(matches!(ui.surfaces(&targets[0]), Err(UiError::Retired)));
+    assert!(membership.has_changed().unwrap());
+    membership.mark_unchanged();
+    target_leases[0].retire();
+    assert!(target_leases[0].dispose().await.is_clean());
+    assert!(!membership.has_changed().unwrap());
     assert!(matches!(
         target_leases[0].invalidate(),
         Err(UiError::Retired)
@@ -131,5 +137,60 @@ async fn data_invalidation_reaches_only_its_contribution_target_or_presentation(
         presentations[1].invalidate(),
         Err(UiError::Retired)
     ));
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[derive(Debug)]
+struct Slots;
+
+#[async_trait]
+impl PluginFactory for Slots {
+    fn prepare(&self, _: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
+        Ok(PreparedActivation::new(ConfigValue::Null).requiring_local::<UiContract>())
+    }
+
+    async fn activate(&self, plan: ActivationPlan) -> rsi_meta::Result<()> {
+        let ui = plan.local::<UiContract>()?;
+        let target = || ui.register_target(&plan, TargetKind::Application);
+        let leases: Vec<_> = (0..MAXIMUM_TARGETS).map(|_| target().unwrap()).collect();
+        assert!(target().is_err());
+        leases[0].1.retire();
+        let (new, _active) = target().expect("a retired target must free its slot");
+        assert!(ui.surfaces(&leases[0].0).is_err());
+        let renderer = Arc::new(Counter(AtomicUsize::new(0), false));
+        let bundle = |count: usize| Contributions {
+            name: "bundle".into(),
+            surfaces: (0..count)
+                .map(|i| SurfaceContribution {
+                    name: format!("item-{i}"),
+                    title: "Panel".into(),
+                    target: TargetKind::Application,
+                    renderer: renderer.clone(),
+                })
+                .collect(),
+            ..Contributions::default()
+        };
+        assert!(
+            ui.register(&plan, bundle(MAXIMUM_CONTRIBUTIONS + 1))
+                .is_err()
+        );
+        let mut duplicate = bundle(2);
+        duplicate.surfaces[1].name = "item-0".into();
+        assert!(ui.register(&plan, duplicate).is_err());
+        let full = ui.register(&plan, bundle(MAXIMUM_CONTRIBUTIONS)).unwrap();
+        assert_eq!(ui.surfaces(&new).unwrap().len(), MAXIMUM_CONTRIBUTIONS);
+        full.retire();
+        let _replacement = ui.register(&plan, bundle(1)).unwrap();
+        assert_eq!(ui.surfaces(&new).unwrap().len(), 1);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn retirement_releases_the_target_slot_and_bundle_name_before_lease_drop() {
+    let runtime = Runtime::default();
+    apply(&runtime, "ui", UiFactory, ConfigValue::Null).await;
+    let slots = apply(&runtime, "slots", Slots, ConfigValue::Null).await;
+    assert_eq!(slots.snapshot().state, rsi_meta::FiberState::Active);
     assert!(runtime.shutdown().await.is_clean());
 }
