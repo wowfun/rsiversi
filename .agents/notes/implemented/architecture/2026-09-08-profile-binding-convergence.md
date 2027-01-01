@@ -21,8 +21,15 @@ Fresh binding keys contain namespace, group InstanceId, lane, and contract key.
 Named keys replace group identity with a label shared inside the namespace.
 Each group stores its own binding delta and derives its effective inherited map.
 An immutable Arc per declared isolation lane avoids cloning identifier strings
-for every flattened descendant or candidate copy. The namespace lookup keeps
-weak allocation references and prunes dead entries when binding. Current,
+for every flattened descendant or candidate copy. The resolver supplies the
+nominal markers during preflight. Reconsulting it during application would
+make the binding depend on a second answer. A scoped sibling inherits only
+the selected maps and their original charge. Replaying those selections per
+leaf would duplicate the full inherited catalog on the first change. The
+position and effect owner continue to belong to the individual child.
+A static generation only shares labels within its one binding pass. A
+controlled generation needs the namespace lookup across successive inputs.
+It keeps weak allocation references and prunes dead entries once per binding. Current,
 candidate and compensation snapshots alone retain live allocations.
 
 Convergence keeps leaves whose InstanceId, resolved factory, update mode, evaluated config,

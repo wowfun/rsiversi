@@ -34,7 +34,7 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, Context, FiberState, LocalService, MetaError, PluginFactory,
     PreparedActivation, ResolvedFactory, UpdateMode,
 };
-use rsi_meta_profile::{ProfileError, ProfileGenerationPlan, ProfileResolver};
+use rsi_meta_profile::{ProfileError, ProfileGenerationPlan};
 use rsi_meta_scope::{ScopeHandle, ScopeRoot};
 use rsi_tools_protocol::{
     ToolCatalogProvider, ToolCatalogProviderContract, ToolCatalogStage, ToolRegistrar,
@@ -961,10 +961,11 @@ impl CompositionState {
         };
         let inputs = Arc::new(AgentGenerationInputs::new(seed.into_owned(), restoring));
         let manifest = Arc::new(snapshot.manifest(&compiled.candidate.snapshot())?);
-        let resolver: Arc<dyn ProfileResolver> = snapshot.contributions.clone();
-        let generation_plan =
-            ProfileGenerationPlan::resolve(Arc::clone(&compiled.candidate), resolver)
-                .map_err(|error| profile_unavailable(preset_id, &error))?;
+        let generation_plan = ProfileGenerationPlan::resolve(
+            Arc::clone(&compiled.candidate),
+            snapshot.contributions.as_ref(),
+        )
+        .map_err(|error| profile_unavailable(preset_id, &error))?;
         let identity = snapshot::GenerationIdentity::new(
             Arc::clone(&snapshot.contributions),
             &inputs,

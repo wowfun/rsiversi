@@ -19,8 +19,9 @@ its original position, retain old snapshots, and reclaim exact Scope registratio
 Inspector probes exercise bounded Fiber pagination, real Local provider bindings,
 effect accounting, redacted failed/configuration state, scoped membership and
 retirement fencing. They read actual composition ranks before and after reorder.
-The Profile-owned namespace scenario also runs unchanged here: includes share
-named Local/event/Portable bindings, while two static wrappers remain independent
+The Profile-owned namespace scenario runs here as well. A nested group selects
+fresh Local, event and Portable bindings. Its next sibling recovers the parent's
+named bindings shared across includes. Two static wrappers remain independent
 and retiring one leaves the other callable. Immutable browser Profile sources
 exercise unchanged reload; native file replacement exercises selective reload in
 the owning Profile tests.

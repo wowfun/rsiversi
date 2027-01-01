@@ -70,6 +70,21 @@ impl Context {
         self.runtime.provide_local::<C>(self, service)
     }
 
+    /// Shares an existing isolation selection within this exact parent generation.
+    /// The child position, setup effect and Portable call trace stay with the receiver.
+    pub fn with_isolations_from(mut self, source: &Self) -> Result<Self> {
+        self.ensure_same_authority(source)?;
+        self.scope.isolation.clone_from(&source.scope.isolation);
+        self.scope
+            .local_isolation
+            .clone_from(&source.scope.local_isolation);
+        self.scope
+            .event_isolation
+            .clone_from(&source.scope.event_isolation);
+        self.scope.retained.clone_from(&source.scope.retained);
+        Ok(self)
+    }
+
     /// Consumes this value and selects an explicit isolation for one Local contract.
     pub fn isolate_local<C: LocalContract>(self, isolation: LocalIsolationId) -> Result<Self> {
         self.isolate_local_type(TypeId::of::<C>(), C::KEY, isolation)
@@ -318,11 +333,26 @@ impl Context {
     /// Unbranched scope chains mutate their uniquely owned map in place; a
     /// cloned sibling causes copy-on-write and remains unchanged.
     pub fn isolate(self, service: impl AsRef<str>, isolation: IsolationId) -> Result<Self> {
-        let _runtime_admission = self.runtime.begin_owned_admission()?;
-        self.isolate_admitted(service.as_ref(), isolation)
+        self.select_service(service, Some(isolation))
+            .map(|(context, _)| context)
     }
 
-    fn isolate_admitted(mut self, service: &str, isolation: IsolationId) -> Result<Self> {
+    /// Consumes this value and selects a newly allocated isolation identity.
+    pub fn isolate_fresh(self, service: impl AsRef<str>) -> Result<(Self, IsolationId)> {
+        self.select_service(service, None)
+    }
+
+    fn select_service(
+        mut self,
+        service: impl AsRef<str>,
+        isolation: Option<IsolationId>,
+    ) -> Result<(Self, IsolationId)> {
+        let admission = self.runtime.begin_admission()?;
+        let isolation = match isolation {
+            Some(id) => id,
+            None => self.runtime.next_isolation_id()?,
+        };
+        let service = service.as_ref();
         self.scope.retained.select(
             &mut self.scope.isolation,
             service,
@@ -330,17 +360,8 @@ impl Context {
             service.len(),
             &self.runtime.inner.limits,
         )?;
-        Ok(self)
-    }
-
-    /// Consumes this value and selects a newly allocated isolation identity.
-    pub fn isolate_fresh(self, service: impl AsRef<str>) -> Result<(Self, IsolationId)> {
-        let _runtime_admission = self.runtime.begin_owned_admission()?;
-        let isolation = self.runtime.next_isolation_id()?;
-        Ok((
-            self.isolate_admitted(service.as_ref(), isolation)?,
-            isolation,
-        ))
+        drop(admission);
+        Ok((self, isolation))
     }
 
     /// Prepares and applies a factory as a child of this Context.

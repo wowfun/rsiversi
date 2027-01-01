@@ -1,4 +1,4 @@
-use super::{ProfileError, ProfileResolver, Result};
+use super::{CandidateLeaf, ProfileError, ProfileResolver, Result};
 use crate::{IsolationLane, IsolationSpec};
 use rsi_counters::Mutex;
 use rsi_meta::{
@@ -14,7 +14,12 @@ use std::sync::{Arc, Weak};
 pub(super) struct Namespace {
     runtime: RuntimeIdentity,
     owner: (FiberId, FiberGeneration),
-    allocations: Mutex<BTreeMap<AllocationKey, Weak<Allocation>>>,
+    allocations: Mutex<Allocations>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct Allocations {
+    keys: BTreeMap<AllocationKey, Weak<Allocation>>,
 }
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -25,9 +30,9 @@ enum AllocationKey {
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(super) enum ContractKey {
-    Local(String, TypeId),
-    Event(String, TypeId),
-    Portable(String),
+    Local(Arc<str>, TypeId),
+    Event(Arc<str>, TypeId),
+    Portable(Arc<str>),
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -72,6 +77,26 @@ impl BindingSnapshot {
         self.index.get(id).map(|&i| &self.positions[i])
     }
 
+    pub(super) fn restore(&self, base: &Context) -> Result<Vec<Context>> {
+        let positions = self.positions.iter().cloned().map(Some).collect();
+        let mut contexts = Vec::with_capacity(self.effective.len());
+        for (i, ((_, mut child), effective)) in base
+            .bind_child_positions(positions)?
+            .zip(&self.effective)
+            .enumerate()
+        {
+            if i > 0 && !effective.is_empty() && Arc::ptr_eq(effective, &self.effective[i - 1]) {
+                child = child.with_isolations_from(&contexts[i - 1])?;
+            } else {
+                for (contract, allocation) in effective.iter() {
+                    child = select(child, contract, allocation)?;
+                }
+            }
+            contexts.push(child);
+        }
+        Ok(contexts)
+    }
+
     // The temporary reload base also covers positions held by surviving
     // children outside the accepted target. They have no accepted leaf.
     pub(super) fn occupy(&mut self, id: &InstanceId, position: ChildPosition) {
@@ -95,81 +120,183 @@ impl Namespace {
                     "Profile binding namespace belongs to another activation".into(),
                 ));
             }
-            namespace
-                .allocations
-                .lock()
-                .expect("Profile allocations poisoned")
-                .retain(|_, value| value.strong_count() != 0);
             return Ok(namespace.clone());
         }
         Ok(Arc::new(Self {
             runtime: base.runtime_identity(),
             owner,
-            allocations: Mutex::new(BTreeMap::new()),
+            allocations: Mutex::default(),
         }))
     }
 
-    pub(super) fn delta(
-        &self,
-        base: &Context,
-        resolver: &dyn ProfileResolver,
-        group: &str,
-        spec: &IsolationSpec,
-    ) -> Result<BindingMap> {
-        let mut delta = BindingMap::new();
-        for (lane, keys) in [
-            (IsolationLane::Local, spec.local()),
-            (IsolationLane::Event, spec.events()),
-            (IsolationLane::Portable, spec.portable()),
-        ] {
-            for key in keys {
-                let contract = resolve_contract(resolver, lane, key)?;
-                let allocation = self.allocate(
-                    base,
-                    AllocationKey::Fresh(group.to_owned(), contract.clone()),
-                    &contract,
-                )?;
-                delta.insert(contract, allocation);
-            }
-        }
-        for named in spec.named() {
-            let contract = resolve_contract(resolver, named.lane(), named.key())?;
-            let allocation = self.allocate(
-                base,
-                AllocationKey::Named(named.label().to_owned(), contract.clone()),
-                &contract,
-            )?;
-            delta.insert(contract, allocation);
-        }
-        Ok(delta)
-    }
-
-    fn allocate(
-        &self,
-        base: &Context,
-        key: AllocationKey,
-        contract: &ContractKey,
-    ) -> Result<Arc<Allocation>> {
-        let mut allocations = self
+    pub(super) fn allocations(&self) -> std::sync::MutexGuard<'_, Allocations> {
+        let mut table = self
             .allocations
             .lock()
             .expect("Profile allocations poisoned");
-        if let Some(existing) = allocations.get(&key).and_then(Weak::upgrade) {
-            return Ok(existing);
+        table.keys.retain(|_, value| value.strong_count() != 0);
+        table
+    }
+}
+
+impl Allocations {
+    fn extend(
+        &mut self,
+        mut context: Context,
+        inherited: &EffectiveBindings,
+        keys: Vec<AllocationKey>,
+        named: &mut Vec<Arc<Allocation>>,
+    ) -> Result<(Context, EffectiveBindings)> {
+        let mut effective = (**inherited).clone();
+        for key in keys {
+            let contract = match &key {
+                AllocationKey::Fresh(_, contract) | AllocationKey::Named(_, contract) => contract,
+            };
+            if let Some(existing) = self.keys.get(&key).and_then(Weak::upgrade) {
+                context = select(context, contract, &existing)?;
+                effective.insert(contract.clone(), existing);
+                continue;
+            }
+            let allocation = Arc::new(match contract {
+                ContractKey::Local(key, nominal) => {
+                    let (scope, id) = context.isolate_local_type_fresh(*nominal, key)?;
+                    context = scope;
+                    Allocation::Local(id)
+                }
+                ContractKey::Event(key, nominal) => {
+                    let (scope, id) = context.isolate_event_type_fresh(*nominal, key)?;
+                    context = scope;
+                    Allocation::Local(id)
+                }
+                ContractKey::Portable(key) => {
+                    let (scope, id) = context.isolate_fresh(key)?;
+                    context = scope;
+                    Allocation::Portable(id)
+                }
+            });
+            // Disjoint groups can share a label even without a retained target.
+            if matches!(key, AllocationKey::Named(..)) {
+                named.push(allocation.clone());
+            }
+            effective.insert(contract.clone(), allocation.clone());
+            self.keys.insert(key, Arc::downgrade(&allocation));
         }
-        // Mint through the existing Context boundary; only Profile owns the
-        // allocation lookup. The frozen resolver supplies nominal metadata only.
-        let allocation = Arc::new(match contract {
-            ContractKey::Local(key, nominal) => {
-                Allocation::Local(base.clone().isolate_local_type_fresh(*nominal, key)?.1)
+        Ok((context, Arc::new(effective)))
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct ResolvedGroups(Vec<Group>);
+
+#[derive(Debug)]
+struct Group {
+    leaves: std::ops::Range<usize>,
+    keys: Vec<AllocationKey>,
+}
+
+fn resolve_keys(
+    resolver: &dyn ProfileResolver,
+    group: &str,
+    spec: &IsolationSpec,
+) -> Result<Vec<AllocationKey>> {
+    let mut selected = Vec::with_capacity(spec.len());
+    for (lane, keys) in [
+        (IsolationLane::Local, spec.local()),
+        (IsolationLane::Event, spec.events()),
+        (IsolationLane::Portable, spec.portable()),
+    ] {
+        for key in keys {
+            selected.push(AllocationKey::Fresh(
+                group.to_owned(),
+                resolve_contract(resolver, lane, key)?,
+            ));
+        }
+    }
+    for named in spec.named() {
+        selected.push(AllocationKey::Named(
+            named.label().to_owned(),
+            resolve_contract(resolver, named.lane(), named.key())?,
+        ));
+    }
+    Ok(selected)
+}
+
+// Enabled leaves are in depth-first order. A group ID is globally unique,
+// so one matching ID implies every ancestor above that position matches too.
+fn common_depth(previous: &[String], current: &[String]) -> usize {
+    let mut depth = previous.len().min(current.len());
+    while depth > 0 && previous[depth - 1] != current[depth - 1] {
+        depth -= 1;
+    }
+    depth
+}
+
+impl ResolvedGroups {
+    pub(super) fn resolve(
+        resolver: &dyn ProfileResolver,
+        leaves: &[CandidateLeaf],
+    ) -> Result<Self> {
+        let mut groups: Vec<Group> = Vec::new();
+        let mut active: Vec<(usize, usize)> = Vec::new();
+        let mut previous: &[String] = &[];
+        for (i, leaf) in leaves.iter().enumerate() {
+            let shared = common_depth(previous, leaf.groups());
+            while let Some(&(depth, index)) = active.last()
+                && depth >= shared
+            {
+                groups[index].leaves.end = i;
+                active.pop();
             }
-            ContractKey::Event(key, nominal) => {
-                Allocation::Local(base.clone().isolate_event_type_fresh(*nominal, key)?.1)
+            for (depth, spec) in leaf.isolations().iter().enumerate().skip(shared) {
+                if spec.len() == 0 {
+                    continue;
+                }
+                let keys = resolve_keys(resolver, &leaf.groups()[depth], spec)?;
+                active.push((depth, groups.len()));
+                groups.push(Group {
+                    leaves: i..leaves.len(),
+                    keys,
+                });
             }
-            ContractKey::Portable(key) => Allocation::Portable(base.clone().isolate_fresh(key)?.1),
-        });
-        allocations.insert(key, Arc::downgrade(&allocation));
-        Ok(allocation)
+            previous = leaf.groups();
+        }
+        Ok(Self(groups))
+    }
+
+    pub(super) fn bind(
+        self,
+        base: &Context,
+        allocations: &mut Allocations,
+        positions: Vec<Option<ChildPosition>>,
+        mut remember: impl FnMut(usize, ChildPosition, &EffectiveBindings),
+    ) -> Result<Vec<Context>> {
+        let siblings = base.bind_child_positions(positions)?;
+        let mut contexts = Vec::with_capacity(siblings.len());
+        let mut path: Vec<(usize, Context, EffectiveBindings)> = Vec::new();
+        let mut groups = self.0.into_iter().peekable();
+        let empty = EffectiveBindings::default();
+        let mut named = Vec::new();
+        for (i, (position, context)) in siblings.enumerate() {
+            while path.last().is_some_and(|(end, _, _)| *end == i) {
+                path.pop();
+            }
+            while let Some(group) = groups.next_if(|group| group.leaves.start == i) {
+                let (parent, inherited) = path
+                    .last()
+                    .map_or((base, &empty), |(_, scope, effective)| (scope, effective));
+                let (scope, effective) =
+                    allocations.extend(parent.clone(), inherited, group.keys, &mut named)?;
+                path.push((group.leaves.end, scope, effective));
+            }
+            if let Some((_, scope, effective)) = path.last() {
+                contexts.push(context.with_isolations_from(scope)?);
+                remember(i, position, effective);
+            } else {
+                contexts.push(context);
+                remember(i, position, &empty);
+            }
+        }
+        Ok(contexts)
     }
 }
 
@@ -180,27 +307,24 @@ fn resolve_contract(
 ) -> Result<ContractKey> {
     Ok(match lane {
         IsolationLane::Local => {
-            ContractKey::Local(key.to_owned(), resolver.local_contract_type(key)?)
+            ContractKey::Local(Arc::from(key), resolver.local_contract_type(key)?)
         }
-        IsolationLane::Event => ContractKey::Event(key.to_owned(), resolver.local_event_type(key)?),
-        IsolationLane::Portable => ContractKey::Portable(key.to_owned()),
+        IsolationLane::Event => ContractKey::Event(Arc::from(key), resolver.local_event_type(key)?),
+        IsolationLane::Portable => ContractKey::Portable(Arc::from(key)),
     })
 }
 
-pub(super) fn apply(mut base: Context, effective: &EffectiveBindings) -> Result<Context> {
-    for (contract, allocation) in effective.iter() {
-        base = match (contract, allocation.as_ref()) {
-            (ContractKey::Local(key, nominal), Allocation::Local(id)) => {
-                base.isolate_local_type(*nominal, key, *id)?
-            }
-            (ContractKey::Event(key, nominal), Allocation::Local(id)) => {
-                base.isolate_event_type(*nominal, key, *id)?
-            }
-            (ContractKey::Portable(key), Allocation::Portable(id)) => base.isolate(key, *id)?,
-            _ => unreachable!("Profile allocates identities for their exact contract lane"),
-        };
-    }
-    Ok(base)
+fn select(context: Context, contract: &ContractKey, allocation: &Allocation) -> Result<Context> {
+    Ok(match (contract, allocation) {
+        (ContractKey::Local(key, nominal), Allocation::Local(id)) => {
+            context.isolate_local_type(*nominal, key, *id)?
+        }
+        (ContractKey::Event(key, nominal), Allocation::Local(id)) => {
+            context.isolate_event_type(*nominal, key, *id)?
+        }
+        (ContractKey::Portable(key), Allocation::Portable(id)) => context.isolate(key, *id)?,
+        _ => unreachable!("Profile allocates identities for their exact contract lane"),
+    })
 }
 
 #[cfg(test)]
@@ -254,34 +378,29 @@ mod tests {
             namespace: Some(namespace.clone()),
             ..BindingSnapshot::default()
         };
-        let kept = namespace
-            .delta(
-                &base,
-                &Resolver,
-                "g",
-                &IsolationSpec::default().with_named(IsolationLane::Portable, "key", "kept"),
-            )
-            .unwrap();
+        let bind = |owner: &Namespace, label: &str| {
+            let spec = IsolationSpec::default().with_named(IsolationLane::Portable, "key", label);
+            let keys = resolve_keys(&Resolver, "g", &spec).unwrap();
+            owner
+                .allocations()
+                .extend(
+                    base.clone(),
+                    &EffectiveBindings::default(),
+                    keys,
+                    &mut Vec::new(),
+                )
+                .unwrap()
+                .1
+        };
+        let kept = bind(&namespace, "kept");
         for index in 0..1000 {
             let current = Namespace::select(&base, &snapshot).unwrap();
-            let temporary = current
-                .delta(
-                    &base,
-                    &Resolver,
-                    "g",
-                    &IsolationSpec::default().with_named(
-                        IsolationLane::Portable,
-                        "key",
-                        index.to_string(),
-                    ),
-                )
-                .unwrap();
-            assert_eq!(current.allocations.lock().unwrap().len(), 2);
+            let temporary = bind(&current, &index.to_string());
+            assert_eq!(current.allocations.lock().unwrap().keys.len(), 2);
             assert_ne!(temporary, kept);
         }
         drop(kept);
-        Namespace::select(&base, &snapshot).unwrap();
-        assert!(namespace.allocations.lock().unwrap().is_empty());
+        assert!(namespace.allocations().keys.is_empty());
         wrapper
             .reconfigure(serde_json::json!({"next": true}))
             .await

@@ -95,6 +95,87 @@ fn observed(root: &Context, log: &Arc<Mutex<Vec<&'static str>>>) -> Vec<&'static
 }
 
 #[tokio::test]
+async fn sibling_isolations_share_capacity_but_keep_each_child_position() {
+    struct Marker;
+    impl rsi_meta::LocalContract for Marker {
+        const KEY: &'static str = "test.sibling";
+        type Service = u32;
+    }
+    let runtime = Runtime::new(RuntimeLimits {
+        topology: rsi_meta::TopologyLimits {
+            maximum_context_entries: 3,
+            ..Default::default()
+        },
+        ..RuntimeLimits::default()
+    })
+    .unwrap();
+    let root = runtime.root();
+    let mut pair = root.bind_child_positions(vec![None, None]).unwrap();
+    let (_, first) = pair.next().unwrap();
+    let (_, second) = pair.next().unwrap();
+    let first = first
+        .isolate_event_fresh::<Notice>()
+        .unwrap()
+        .0
+        .isolate_local_fresh::<Marker>()
+        .unwrap()
+        .0
+        .isolate_fresh("service")
+        .unwrap()
+        .0;
+    let second = second.with_isolations_from(&first).unwrap();
+    assert!(second.clone().isolate_fresh("extra").is_err());
+    assert!(second.clone().isolate_fresh("service").is_ok());
+    let other = second.clone().isolate_event_fresh::<Notice>().unwrap().0;
+    let (a, first_child) = owner(&first).await;
+    let (b, second_child) = owner(&second).await;
+    let log = Arc::new(Mutex::new(Vec::new()));
+    listen(&second_child, "second", &log, false);
+    listen(&first_child, "first", &log, false);
+    assert_eq!(observed(&first, &log), ["first", "second"]);
+    assert_eq!(observed(&second, &log), ["first", "second"]);
+    assert!(observed(&other, &log).is_empty());
+    let supply = first_child.provide_local::<Marker>(Arc::new(17)).unwrap();
+    assert_eq!(second_child.lookup_local::<Marker>().as_deref(), Some(&17));
+    assert!(root.lookup_local::<Marker>().is_none());
+
+    let foreign = Runtime::default();
+    assert!(foreign.root().with_isolations_from(&first).is_err());
+    assert!(
+        first_child
+            .clone()
+            .with_isolations_from(&second_child)
+            .is_err()
+    );
+    drop(supply);
+    assert!(b.dispose().await.is_clean());
+    assert!(a.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+    assert!(foreign.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn sibling_isolations_reject_a_previous_generation_of_the_same_fiber() {
+    let runtime = Runtime::default();
+    let captured = Arc::new(Mutex::new(None));
+    let fiber = runtime
+        .root()
+        .apply(resolved(Arc::new(Capture(captured.clone()))), Value::Null)
+        .await
+        .unwrap();
+    let old = captured.lock().unwrap().take().unwrap();
+    fiber
+        .reconfigure(serde_json::json!({"changed":true}))
+        .await
+        .unwrap();
+    let new = captured.lock().unwrap().take().unwrap();
+    assert_ne!(old.owner(), new.owner());
+    assert!(new.with_isolations_from(&old).is_err());
+    assert!(fiber.dispose().await.is_clean());
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn reserved_positions_survive_rebuild_and_reorder_both_lanes_without_reactivation() {
     let runtime = Runtime::new(RuntimeLimits::default()).unwrap();
     let root = runtime.root();

@@ -27,6 +27,12 @@ lane. If the range would overflow, no identity is issued. An empty catalog
 needs none. A failed selection never changes the parent or recycles an
 issued identity. Only new markers use additional Context capacity.
 
+`Context::with_isolations_from` shares all three isolation maps and their
+capacity charge with a Context of the same Runtime and owning Fiber generation.
+It keeps the receiving Context's child position, call trace and effect owner.
+The maps remain copy-on-write. As with a clone, applying a child or changing
+a selection still requires live admission.
+
 Every structural mutation validates the Context's Runtime, Fiber, and
 generation at its linearization point. A stale Context can be inspected but
 cannot publish, open a call, register an effect, or create a child. Root

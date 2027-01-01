@@ -26,7 +26,9 @@ source and the exact factory/marker/isolation catalog identity.
 Hot-update probes compare that process-local identity as well as the durable
 selection; nominal Rust marker identities are never persisted. Each build obtains
 one application-owned immutable snapshot of the preset compiler and contributions
-before compilation. Existing pins retain their old generation across publication. A superseded generation remains alive while a draft,
+before compilation. The [Profile plan](../../../rsi-meta/profile/README.md)
+borrows the selected contribution catalog during resolution. The generation
+owner retains the catalog for executable identity. Existing pins retain their old generation across publication. A superseded generation remains alive while a draft,
 resident session, or admitted Tool result holds its pin, then tears down after
 the final pin releases. Domain registrations use exact Meta registration credentials
 and leases. Rollback and sealing close the unpublished registrar; frozen pins

@@ -10,7 +10,7 @@ use attempt::ConvergenceFailure;
 pub use attempt::{
     ProfileAttempt, ProfileAttemptOrigin, ProfileAttemptOutcome, ProfileFailureKind,
 };
-use bindings::{BindingSnapshot, EffectiveBindings, Namespace};
+use bindings::{Allocations, BindingSnapshot, EffectiveBindings, Namespace, ResolvedGroups};
 use updates::Command;
 pub use updates::{ProfileInput, ProfileUpdateHandle, ProfileUpdateTicket};
 #[cfg(not(target_family = "wasm"))]
@@ -395,7 +395,7 @@ impl fmt::Debug for ProfileBootstrap {
     }
 }
 
-fn prepare_target(input: &ProfileInput) -> Result<(ResolvedTarget, WatchPlan)> {
+fn prepare_target(input: &ProfileInput) -> Result<(ResolvedTarget<ResolvedGroups>, WatchPlan)> {
     let mut candidate = input.compiler.compile(&input.program)?;
     let watch = WatchPlan::take(&mut candidate);
     Ok((resolve_target(input.resolver.as_ref(), candidate)?, watch))
@@ -467,10 +467,10 @@ struct ResolvedSource {
 }
 
 #[derive(Clone, Debug)]
-struct ResolvedTarget {
+struct ResolvedTarget<B = BindingSnapshot> {
     source: Arc<ResolvedSource>,
     leaves: Vec<Arc<ResolvedLeaf>>,
-    bindings: BindingSnapshot,
+    bindings: B,
     status: Arc<[ProfileTargetStatus]>,
 }
 
@@ -481,7 +481,7 @@ struct ResolvedTarget {
 pub struct ProfileGenerationPlan {
     candidate: Arc<ProfileCandidate>,
     factories: Vec<ResolvedFactory>,
-    resolver: Arc<dyn ProfileResolver>,
+    groups: ResolvedGroups,
 }
 
 impl fmt::Debug for ProfileGenerationPlan {
@@ -501,9 +501,9 @@ impl ProfileGenerationPlan {
     /// Runtime mutation.
     pub fn resolve(
         candidate: Arc<ProfileCandidate>,
-        resolver: Arc<dyn ProfileResolver>,
+        resolver: &dyn ProfileResolver,
     ) -> Result<Self> {
-        resolve_isolations(resolver.as_ref(), candidate.leaves())?;
+        let groups = ResolvedGroups::resolve(resolver, candidate.leaves())?;
         let factories = candidate
             .leaves()
             .iter()
@@ -512,7 +512,7 @@ impl ProfileGenerationPlan {
         Ok(Self {
             candidate,
             factories,
-            resolver,
+            groups,
         })
     }
 
@@ -543,7 +543,7 @@ impl ProfileGenerationPlan {
         let Self {
             candidate,
             factories,
-            resolver,
+            groups,
         } = self;
         let context = Arc::new(OnceLock::new());
         let wrapper = ProfileGenerationFactory {
@@ -591,7 +591,7 @@ impl ProfileGenerationPlan {
         let result = mount_generation(
             candidate.leaves(),
             prepared,
-            resolver.as_ref(),
+            groups,
             &context,
             &handle,
             cancellation,
@@ -615,7 +615,7 @@ fn preparation_error(leaf: &CandidateLeaf, error: MetaError) -> ProfileError {
 async fn mount_generation(
     leaves: &[CandidateLeaf],
     prepared: Vec<PreparedPlugin>,
-    resolver: &dyn ProfileResolver,
+    groups: ResolvedGroups,
     context: &OnceLock<Context>,
     handle: &FiberHandle,
     cancellation: &CancellationToken,
@@ -634,7 +634,7 @@ async fn mount_generation(
         ));
     }
     let base = context.get().expect("active wrapper captured its Context");
-    let contexts = bind_generation(leaves, base, resolver)?;
+    let contexts = bind_generation(leaves, base, groups)?;
     for ((leaf, bound), proof) in leaves.iter().zip(contexts).zip(prepared) {
         let instance = || leaf.id().clone();
         let child = tokio::select! {
@@ -797,7 +797,11 @@ impl Controller {
             WatcherHealth::Inactive
         }
     }
-    fn new(runtime: &Runtime, input: ProfileInput, initial: &ResolvedTarget) -> Self {
+    fn new(
+        runtime: &Runtime,
+        input: ProfileInput,
+        initial: &ResolvedTarget<ResolvedGroups>,
+    ) -> Self {
         let initial_status = ProfileStatus {
             revision: 0,
             health: ProfileHealth::Converging,
@@ -949,7 +953,6 @@ impl Controller {
         let candidate = self.publish_pre_mutation_failure(bind_resolved_target(
             candidate,
             &context,
-            input.resolver.as_ref(),
             &previous_target.bindings,
         ))?;
         let unchanged = semantic_equal(&previous_target, &candidate.target);
@@ -1068,7 +1071,7 @@ impl Controller {
     async fn resolve_reload(
         &self,
         input: &Arc<ProfileInput>,
-    ) -> Result<(ResolvedTarget, WatchPlan)> {
+    ) -> Result<(ResolvedTarget<ResolvedGroups>, WatchPlan)> {
         let input = input.clone();
         self.execution
             .prepare(move || prepare_target(&input))
@@ -1136,18 +1139,7 @@ impl Controller {
                 state.watch_plan.clone(),
             )
         };
-        let positions = previous
-            .bindings
-            .positions
-            .iter()
-            .cloned()
-            .map(Some)
-            .collect();
-        let contexts = context
-            .bind_child_positions(positions)?
-            .zip(&previous.bindings.effective)
-            .map(|((_, context), effective)| bindings::apply(context, effective))
-            .collect::<Result<Vec<_>>>()?;
+        let contexts = previous.bindings.restore(context)?;
         let bound = BoundTarget {
             parent: context.clone(),
             target: Arc::new(previous),
@@ -1695,7 +1687,7 @@ impl ProfileControl for WeakControl {
 
 #[derive(Debug)]
 struct ProfileFactory {
-    initial: Mutex<Option<(ResolvedTarget, WatchPlan)>>,
+    initial: Mutex<Option<(ResolvedTarget<ResolvedGroups>, WatchPlan)>>,
     control: Weak<Controller>,
 }
 
@@ -1726,20 +1718,8 @@ impl PluginFactory for ProfileFactory {
             .expect("initial Profile target poisoned")
             .take()
             .ok_or_else(|| MetaError::Activation("Profile bootstrap is single-use".to_owned()))?;
-        let input = control
-            .input
-            .lock()
-            .expect("Profile input poisoned")
-            .1
-            .clone()
-            .ok_or_else(|| MetaError::Activation("Profile input was closed".into()))?;
-        let candidate = bind_resolved_target(
-            prepared,
-            plan.context(),
-            input.resolver.as_ref(),
-            &BindingSnapshot::default(),
-        )
-        .map_err(|error| MetaError::Activation(error.to_string()))?;
+        let candidate = bind_resolved_target(prepared, plan.context(), &BindingSnapshot::default())
+            .map_err(|error| MetaError::Activation(error.to_string()))?;
 
         let tasks = Arc::new(TaskOwner::new());
         let cleanup_tasks = Arc::clone(&tasks);
@@ -1832,49 +1812,11 @@ impl TaskOwner {
     }
 }
 
-// Enabled leaves are in depth-first order. A group ID is globally unique,
-// so one matching ID implies every ancestor above that position matches too.
-fn common_depth(previous: &[String], current: &[String]) -> usize {
-    let mut depth = previous.len().min(current.len());
-    while depth > 0 && previous[depth - 1] != current[depth - 1] {
-        depth -= 1;
-    }
-    depth
-}
-
-fn resolve_isolations(resolver: &dyn ProfileResolver, leaves: &[CandidateLeaf]) -> Result<()> {
-    let mut previous: &[String] = &[];
-    for leaf in leaves {
-        let shared = common_depth(previous, leaf.groups());
-        for isolation in &leaf.isolations()[shared..] {
-            for key in isolation.local() {
-                resolver.local_contract_type(key)?;
-            }
-            for key in isolation.events() {
-                resolver.local_event_type(key)?;
-            }
-            for named in isolation.named() {
-                match named.lane() {
-                    crate::IsolationLane::Local => {
-                        resolver.local_contract_type(named.key())?;
-                    }
-                    crate::IsolationLane::Event => {
-                        resolver.local_event_type(named.key())?;
-                    }
-                    crate::IsolationLane::Portable => {}
-                }
-            }
-        }
-        previous = leaf.groups();
-    }
-    Ok(())
-}
-
 fn resolve_target(
     resolver: &dyn ProfileResolver,
     candidate: ProfileCandidate,
-) -> Result<ResolvedTarget> {
-    resolve_isolations(resolver, candidate.leaves())?;
+) -> Result<ResolvedTarget<ResolvedGroups>> {
+    let bindings = ResolvedGroups::resolve(resolver, candidate.leaves())?;
     let leaves = candidate
         .leaves
         .into_iter()
@@ -1898,14 +1840,13 @@ fn resolve_target(
             digest: candidate.source_digest,
         }),
         leaves,
-        bindings: BindingSnapshot::default(),
+        bindings,
     })
 }
 
 fn bind_resolved_target(
-    mut target: ResolvedTarget,
+    target: ResolvedTarget<ResolvedGroups>,
     base: &Context,
-    resolver: &dyn ProfileResolver,
     previous: &BindingSnapshot,
 ) -> Result<BoundTarget> {
     let namespace = Namespace::select(base, previous)?;
@@ -1915,18 +1856,22 @@ fn bind_resolved_target(
         .iter()
         .map(|leaf| previous.position(leaf.candidate.id()).cloned())
         .collect();
-    let contexts = bind_leaves(
+    let contexts = target.bindings.bind(
         base,
-        resolver,
-        &namespace,
-        target.leaves.iter().map(|leaf| &leaf.candidate),
+        &mut namespace.allocations(),
         positions,
-        |id, position, effective| snapshot.push(id, position, effective),
+        |i, position, effective| {
+            snapshot.push(target.leaves[i].candidate.id(), position, effective.clone());
+        },
     )?;
-    target.bindings = snapshot;
     Ok(BoundTarget {
         parent: base.clone(),
-        target: Arc::new(target),
+        target: Arc::new(ResolvedTarget {
+            source: target.source,
+            leaves: target.leaves,
+            status: target.status,
+            bindings: snapshot,
+        }),
         contexts,
     })
 }
@@ -1934,59 +1879,14 @@ fn bind_resolved_target(
 fn bind_generation(
     leaves: &[CandidateLeaf],
     base: &Context,
-    resolver: &dyn ProfileResolver,
+    groups: ResolvedGroups,
 ) -> Result<Vec<Context>> {
-    let namespace = Namespace::select(base, &BindingSnapshot::default())?;
-    // Keep named allocations alive across disjoint groups until binding completes.
-    let mut live = Vec::new();
-    bind_leaves(
+    groups.bind(
         base,
-        resolver,
-        &namespace,
-        leaves.iter(),
+        &mut Allocations::default(),
         vec![None; leaves.len()],
-        |_, _, effective| {
-            if !effective.is_empty() {
-                live.push(effective);
-            }
-        },
+        |_, _, _| {},
     )
-}
-
-fn bind_leaves<'a>(
-    base: &Context,
-    resolver: &dyn ProfileResolver,
-    namespace: &Namespace,
-    leaves: impl Iterator<Item = &'a CandidateLeaf>,
-    positions: Vec<Option<rsi_meta::ChildPosition>>,
-    mut remember: impl FnMut(&rsi_meta::InstanceId, rsi_meta::ChildPosition, EffectiveBindings),
-) -> Result<Vec<Context>> {
-    let siblings = base.bind_child_positions(positions)?;
-    let mut contexts = Vec::with_capacity(siblings.len());
-    let mut path: Vec<EffectiveBindings> = Vec::new();
-    let mut previous_groups: &[String] = &[];
-    let empty = EffectiveBindings::default();
-    for (leaf, (position, context)) in leaves.zip(siblings) {
-        let groups = leaf.groups();
-        let shared = common_depth(previous_groups, groups);
-        path.truncate(shared);
-        let mut effective = path.last().unwrap_or(&empty).clone();
-        for (group, isolation) in groups[shared..].iter().zip(&leaf.isolations()[shared..]) {
-            let delta = namespace.delta(base, resolver, group, isolation)?;
-            if !delta.is_empty() {
-                let mut inherited = (*effective).clone();
-                inherited.extend(delta);
-                effective = Arc::new(inherited);
-            }
-            path.push(effective.clone());
-        }
-        previous_groups = groups;
-        let id = leaf.id();
-        let context = bindings::apply(context, &effective)?;
-        remember(id, position, effective);
-        contexts.push(context);
-    }
-    Ok(contexts)
 }
 
 fn publish_order(target: &BoundTarget) -> Result<()> {

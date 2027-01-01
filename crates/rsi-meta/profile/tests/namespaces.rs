@@ -127,13 +127,7 @@ async fn includes_share_named_bindings_but_static_wrappers_never_share_any_lane(
     namespace_scenario(Runtime::default()).await;
 }
 
-/// Public-seam scenario shared with the actual Dedicated Worker fixture.
-///
-/// # Panics
-/// Fails when Profile sharing, namespace separation or cleanup violates the contract.
-pub async fn namespace_scenario(runtime: Runtime) {
-    let captured = Arc::new(Mutex::new(Vec::new()));
-    let resolver = Arc::new(Resolver(Arc::new(Factory(captured.clone()))));
+fn nested_candidate() -> Arc<rsi_meta_profile::ProfileCandidate> {
     let limits = ProfileLimits::default();
     let group = |id: &str, provider: bool| {
         format!(
@@ -153,9 +147,34 @@ config = {{ provider = {provider} }}
 "#
         )
     };
+    let provider = group("provider", true)
+        + r#"
+[[steps.nodes]]
+kind = "group"
+id = "inner"
+[steps.nodes.isolation]
+local = ["counter"]
+events = ["counter"]
+portable = ["counter"]
+[[steps.nodes.nodes]]
+kind = "plugin"
+id = "inner-provider"
+plugin = "factory"
+config = { provider = true }
+[[steps.nodes.nodes]]
+kind = "plugin"
+id = "inner-consumer"
+plugin = "factory"
+config = { provider = false }
+[[steps.nodes]]
+kind = "plugin"
+id = "outer-consumer"
+plugin = "factory"
+config = { provider = false }
+"#;
     let bundle = ProfileBundle::new("root.toml", BTreeMap::from([
         ("root.toml".into(), b"format = 1\n[[steps]]\nkind = 'include'\npath = 'provider.toml'\n[[steps]]\nkind = 'include'\npath = 'consumer.toml'\n".to_vec()),
-        ("provider.toml".into(), group("provider", true).into_bytes()),
+        ("provider.toml".into(), provider.into_bytes()),
         ("consumer.toml".into(), group("consumer", false).into_bytes()),
     ]), &limits).unwrap();
     let candidate = ProfileCompiler::new(
@@ -164,12 +183,35 @@ config = {{ provider = {provider} }}
     )
     .compile(&ProfileProgram::from_bundle(bundle))
     .unwrap();
-    let candidate = Arc::new(candidate);
+    Arc::new(candidate)
+}
+
+async fn exercise(consumer: &Captured, start: usize) {
+    assert_eq!(consumer.1.load(Ordering::SeqCst), start);
+    consumer.0.dispatch_local::<Increment>(()).unwrap();
+    assert_eq!(consumer.1.load(Ordering::SeqCst), start + 1);
+    let reply = consumer
+        .2
+        .invoke(rsi_meta::Message::new(b"increment".as_slice()))
+        .await
+        .unwrap();
+    assert_eq!(reply.as_bytes(), &((start + 2) as u64).to_le_bytes());
+    assert_eq!(consumer.1.load(Ordering::SeqCst), start + 2);
+}
+
+/// Public-seam scenario shared with the actual Dedicated Worker fixture.
+///
+/// # Panics
+/// Fails when Profile sharing, namespace separation or cleanup violates the contract.
+pub async fn namespace_scenario(runtime: Runtime) {
+    let captured = Arc::new(Mutex::new(Vec::new()));
+    let resolver = Resolver(Arc::new(Factory(captured.clone())));
+    let candidate = nested_candidate();
     let mut wrappers = Vec::new();
     let mut consumers = Vec::new();
     for _ in 0..2 {
         wrappers.push(
-            ProfileGenerationPlan::resolve(candidate.clone(), resolver.clone())
+            ProfileGenerationPlan::resolve(candidate.clone(), &resolver)
                 .unwrap()
                 .activate(&runtime.root(), &CancellationToken::new())
                 .await
@@ -177,22 +219,24 @@ config = {{ provider = {provider} }}
         );
         // Remove captured Contexts from the factory immediately: the test owns
         // them independently of the Runtime, and drops them before shutdown.
-        consumers.push(captured.lock().unwrap().pop().unwrap());
+        let [inner, outer, included]: [Captured; 3] =
+            std::mem::take(&mut *captured.lock().unwrap())
+                .try_into()
+                .unwrap();
+        assert!(!Arc::ptr_eq(&inner.1, &outer.1));
+        assert!(Arc::ptr_eq(&outer.1, &included.1));
+        exercise(&inner, 0).await;
+        exercise(&outer, 0).await;
+        assert_eq!(inner.1.load(Ordering::SeqCst), 2);
+        assert_eq!(included.1.load(Ordering::SeqCst), 2);
+        consumers.push(included);
     }
     assert!(!Arc::ptr_eq(&consumers[0].1, &consumers[1].1));
     for (index, consumer) in consumers.iter().enumerate() {
-        assert_eq!(consumer.1.load(Ordering::SeqCst), 0);
-        consumer.0.dispatch_local::<Increment>(()).unwrap();
-        assert_eq!(consumer.1.load(Ordering::SeqCst), 1);
-        let reply = consumer
-            .2
-            .invoke(rsi_meta::Message::new(b"increment".as_slice()))
-            .await
-            .unwrap();
-        assert_eq!(reply.as_bytes(), &2_u64.to_le_bytes());
+        exercise(consumer, 2).await;
         assert_eq!(
             consumers[1 - index].1.load(Ordering::SeqCst),
-            if index == 0 { 0 } else { 2 }
+            if index == 0 { 2 } else { 4 }
         );
     }
     assert!(wrappers.remove(0).dispose().await.is_clean());
@@ -210,7 +254,7 @@ config = {{ provider = {provider} }}
             .await
             .is_ok()
     );
-    assert_eq!(consumers[1].1.load(Ordering::SeqCst), 3);
+    assert_eq!(consumers[1].1.load(Ordering::SeqCst), 5);
     drop(consumers);
     assert!(wrappers.remove(0).dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());

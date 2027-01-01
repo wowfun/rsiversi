@@ -35,11 +35,13 @@ For an in-memory or linked list of entries, compilation checks each literal
 configuration's depth, then uses one bounded encoding for both its byte
 charge and source identity. Fixed encodings require no serialization.
 Enabled siblings share their ordered ancestor IDs and declarations. Resolution
-checks a group's nominal isolation keys on first entering its enabled subtree.
-The binding pass selects existing sibling positions and reserves any new
-positions in one [parent admission](../docs/subsystems/events-and-contributions.md).
-It then applies isolation along the current ancestor path, releasing each
-group as it leaves that subtree. One index maps each instance to its position and
+captures an enabled group's isolation keys and nominal markers once, together
+with the contiguous range of leaves inheriting them. Groups without isolation
+need no entry. The binding pass selects existing sibling positions and reserves
+any new positions in one [parent admission](../docs/subsystems/events-and-contributions.md).
+It selects each group's isolation once and [shares the resulting maps](../docs/subsystems/runtime-lifecycle.md#context-and-ownership)
+across the subtree. Leaving the subtree restores the parent selection.
+One index maps each instance to its position and
 effective bindings in the ordered target. Comparison, restart checks and
 convergence use that same index. Positions still occupied after failed
 compensation remain reusable without adding those members to the accepted
@@ -47,7 +49,8 @@ target. A leaf and its resolved factory are shared with active membership
 and compensation without separate copies of provenance or update policy.
 Compensation reconstructs surviving leaves from their retained effective bindings,
 including leaves from a failed replacement whose markers the accepted resolver
-does not know. Shutdown releases controller locks before destroying retained
+does not know. Consecutive siblings with the same retained binding share a
+single reconstructed selection. Shutdown releases controller locks before destroying retained
 inputs, factories or leaf state; their destructors may inspect the stopped control.
 
 An application may attach an opaque source lease to a `ProfileProgram`.
@@ -270,6 +273,8 @@ contract key and label. The resolver maps nominal Local/event keys through its
 frozen catalog, while Profile owns allocation and inheritance. Current,
 candidate and compensation targets keep their exact allocations alive; weak
 lookup entries are pruned during binding, with no historical allocation owner.
+A static generation uses a temporary allocation table while binding and
+retains no namespace for reload.
 
 Leaf retention compares InstanceId, FactoryIdentity, UpdateMode, evaluated
 configuration and effective bindings. Group moves alone do not require a new
@@ -351,8 +356,8 @@ does not postpone native factory finalization after its owning tree retires.
 `ProfileGenerationPlan` is the opaque, one-shot path for mounting one compiled
 Profile candidate below a caller-owned Context without installing Profile
 control or source watching. The plan shares the immutable compiled candidate
-and resolves every enabled plugin against the caller's `ProfileResolver`
-before Runtime mutation. One preparation job visits the leaves in source
+and borrows the caller's `ProfileResolver` to resolve every enabled plugin
+and nominal marker before Runtime mutation. No resolver is retained for activation. One preparation job visits the leaves in source
 order and prepares their wrapper last. Each proof belongs to the supplied
 Context's Runtime. Only a complete set can create the ordinary wrapper Fiber.
 The plan derives the same group isolation as a controlled Profile and mounts

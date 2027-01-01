@@ -273,8 +273,7 @@ fn unknown_factory_is_rejected_while_resolving_the_opaque_plan() {
         ])))
         .unwrap();
 
-    let error =
-        ProfileGenerationPlan::resolve(Arc::new(candidate), Arc::new(MissingResolver)).unwrap_err();
+    let error = ProfileGenerationPlan::resolve(Arc::new(candidate), &MissingResolver).unwrap_err();
 
     assert!(matches!(
         error,
@@ -283,31 +282,40 @@ fn unknown_factory_is_rejected_while_resolving_the_opaque_plan() {
     ));
 }
 
-#[test]
-fn nominal_resolution_enters_each_enabled_group_once() {
+#[tokio::test]
+async fn nominal_resolution_enters_each_enabled_group_once() {
     use rsi_meta_profile::{IsolationSpec, ProfileGroup, ProfileNode, ProfileStep};
     #[derive(Debug, Default)]
-    struct Resolver(AtomicUsize);
+    struct Resolver(AtomicUsize, Arc<AtomicUsize>);
     impl ProfileResolver for Resolver {
         fn resolve(&self, plugin: &PluginId) -> rsi_meta_profile::Result<Cow<'_, ResolvedFactory>> {
             Ok(Cow::Owned(ResolvedFactory::linked(
                 plugin.clone(),
                 "1",
                 UpdateMode::Replayable,
-                Arc::new(PendingFactory),
+                Arc::new(EffectFactory {
+                    live: self.1.clone(),
+                }),
             )))
         }
         fn local_contract_type(&self, _: &str) -> rsi_meta_profile::Result<std::any::TypeId> {
             self.0.fetch_add(1, Ordering::SeqCst);
             Ok(std::any::TypeId::of::<MissingContract>())
         }
+        fn local_event_type(&self, key: &str) -> rsi_meta_profile::Result<std::any::TypeId> {
+            assert_eq!(key, "notice");
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(std::any::TypeId::of::<()>())
+        }
     }
     let group = |name, nodes| {
-        ProfileGroup::new(name, nodes).isolation(IsolationSpec::new(
-            [MissingContract::KEY.into()],
-            [],
-            [],
-        ))
+        ProfileGroup::new(name, nodes).isolation(
+            IsolationSpec::new([MissingContract::KEY.into()], [], []).with_named(
+                rsi_meta_profile::IsolationLane::Event,
+                "notice",
+                "shared",
+            ),
+        )
     };
     let leaf = |id| ProfileNode::Plugin(ProfileEntry::new(id, "test", Value::Null));
     let root = group(
@@ -329,8 +337,47 @@ fn nominal_resolution_enters_each_enabled_group_once() {
     .compile(&program)
     .unwrap();
     let resolver = Arc::new(Resolver::default());
-    ProfileGenerationPlan::resolve(Arc::new(candidate), resolver.clone()).unwrap();
-    assert_eq!(resolver.0.load(Ordering::SeqCst), 2);
+    let runtime = Runtime::default();
+    let plan = ProfileGenerationPlan::resolve(Arc::new(candidate), resolver.as_ref()).unwrap();
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 4);
+    let wrapper = plan
+        .activate(&runtime.root(), &CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 4);
+    assert_eq!(resolver.1.load(Ordering::SeqCst), 4);
+    assert!(wrapper.dispose().await.is_clean());
+
+    resolver.0.store(0, Ordering::SeqCst);
+    let profile = rsi_meta_profile::ProfileBootstrap::prepare(
+        &runtime,
+        resolver.clone(),
+        program,
+        ProfileEnvironment::without_paths("test", BTreeMap::new()).unwrap(),
+        ProfileLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 4);
+    let owner = runtime
+        .root()
+        .apply(
+            ResolvedFactory::linked(
+                "rsi.meta.profile",
+                "test",
+                UpdateMode::RestartRequired,
+                profile.factory(),
+            ),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 4);
+    assert_eq!(resolver.1.load(Ordering::SeqCst), 4);
+    profile.control().reload().await.unwrap();
+    assert_eq!(resolver.0.load(Ordering::SeqCst), 8);
+    assert!(owner.dispose().await.is_clean());
+    assert_eq!(resolver.1.load(Ordering::SeqCst), 0);
+    assert!(runtime.shutdown().await.is_clean());
 }
 
 #[test]
@@ -351,12 +398,12 @@ fn unknown_fresh_and_named_markers_fail_before_any_factory_prepares() {
             let calls = Arc::new(AtomicUsize::new(0));
             let result = ProfileGenerationPlan::resolve(
                 Arc::new(candidate),
-                Arc::new(SingleResolver {
+                &SingleResolver {
                     plugin: "test.prepare-failure",
                     factory: Arc::new(PrepareFailureFactory {
                         calls: calls.clone(),
                     }),
-                }),
+                },
             );
             assert!(matches!(
                 result,
@@ -437,7 +484,7 @@ async fn static_and_controlled_leaves_share_the_compiled_configuration() {
     let candidate = ProfileCompiler::new(env.clone(), limits.clone())
         .compile(&program)
         .unwrap();
-    let generation = ProfileGenerationPlan::resolve(Arc::new(candidate), resolver.clone())
+    let generation = ProfileGenerationPlan::resolve(Arc::new(candidate), resolver.as_ref())
         .unwrap()
         .activate(&runtime.root(), &CancellationToken::new())
         .await
@@ -478,9 +525,9 @@ async fn activation_is_owned_by_one_disposable_wrapper_fiber() {
     let live = Arc::new(AtomicUsize::new(0));
     let plan = ProfileGenerationPlan::resolve(
         Arc::new(candidate),
-        Arc::new(OneFactoryResolver {
+        &OneFactoryResolver {
             live: Arc::clone(&live),
-        }),
+        },
     )
     .unwrap();
     let execution = Arc::new(MeasuredExecution {
@@ -524,9 +571,9 @@ async fn returned_wrapper_cannot_reconfigure_into_an_empty_generation() {
     let live = Arc::new(AtomicUsize::new(0));
     let plan = ProfileGenerationPlan::resolve(
         Arc::new(candidate),
-        Arc::new(OneFactoryResolver {
+        &OneFactoryResolver {
             live: Arc::clone(&live),
-        }),
+        },
     )
     .unwrap();
     let runtime = Runtime::default();
@@ -562,10 +609,10 @@ async fn preparation_failure_retains_cause_before_wrapper_mutation() {
     });
     let plan = ProfileGenerationPlan::resolve(
         Arc::new(candidate),
-        Arc::new(SingleResolver {
+        &SingleResolver {
             plugin: "test.prepare-failure",
             factory,
-        }),
+        },
     )
     .unwrap();
     let runtime = Runtime::default();
@@ -759,9 +806,9 @@ async fn activation_failure_names_the_exact_leaf_and_rolls_back_earlier_effects(
     let live = Arc::new(AtomicUsize::new(0));
     let plan = ProfileGenerationPlan::resolve(
         Arc::new(candidate),
-        Arc::new(ActivationFailureResolver {
+        &ActivationFailureResolver {
             live: Arc::clone(&live),
-        }),
+        },
     )
     .unwrap();
     let runtime = Runtime::default();
@@ -800,10 +847,10 @@ async fn pending_leaf_is_rejected_and_rolls_back_the_wrapper() {
     let factory: Arc<dyn PluginFactory> = Arc::new(PendingFactory);
     let plan = ProfileGenerationPlan::resolve(
         Arc::new(candidate),
-        Arc::new(SingleResolver {
+        &SingleResolver {
             plugin: "test.pending",
             factory,
-        }),
+        },
     )
     .unwrap();
     let runtime = Runtime::default();
@@ -845,10 +892,10 @@ async fn cancellation_during_activation_joins_child_rollback_before_returning() 
     });
     let plan = ProfileGenerationPlan::resolve(
         Arc::new(candidate),
-        Arc::new(SingleResolver {
+        &SingleResolver {
             plugin: "test.blocking",
             factory,
-        }),
+        },
     )
     .unwrap();
     let runtime = Runtime::default();
@@ -905,10 +952,10 @@ async fn cancellation_waits_for_in_flight_preparation_before_returning() {
     });
     let plan = ProfileGenerationPlan::resolve(
         Arc::new(candidate),
-        Arc::new(SingleResolver {
+        &SingleResolver {
             plugin: "test.blocking-prepare",
             factory,
-        }),
+        },
     )
     .unwrap();
     let runtime = Runtime::default();

@@ -296,7 +296,10 @@ JSON-compatible TOML, pure frozen Rhai environment, global identities, patch
 operation whitelist, early rejection of oversized groups and appends,
 source depth/count/byte bounds, one rebuild-wide Rhai
 operation budget, and redacted diagnostics. A frozen resolver counts nominal
-lookups across sibling plugins, nested subgroups and a return to the parent.
+lookups across sibling plugins, nested subgroups and a return to the parent,
+through activation and controlled reload. Sibling tests check distinct positions,
+inherited capacity, copy-on-write isolation and rejection across parents and
+Runtimes.
 Control tests cross real Runtime Fibers for preflight before mutation and
 [ordered per-leaf preparation](../profile/README.md),
 Pending acceptance, healthy equality, restart-required publication,
