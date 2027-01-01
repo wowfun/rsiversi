@@ -667,6 +667,42 @@ fn reviewed_removal_compares_the_selected_generation_and_preserves_live_holders(
 }
 
 #[test]
+fn installing_a_consumer_reuses_the_exact_current_dependency_and_rejects_duplicates() {
+    let root = temporary_root();
+    let store = PackageStore::open(&root.path().join("packages")).unwrap();
+    let original = store
+        .install(
+            &[source(root.path(), "worker", b"input")],
+            &[],
+            &[],
+            "portable",
+        )
+        .unwrap();
+    let mut consumer = source(root.path(), "app", b"body");
+    let mut manifest = Manifest::parse(&consumer.manifest).unwrap();
+    manifest.dependencies.push(Dependency {
+        name: "worker".into(),
+        digest: original.packages["worker"].digest.clone(),
+    });
+    consumer.manifest = serde_json::to_vec(&manifest).unwrap();
+    let next = store.install(&[consumer], &[], &[], "portable").unwrap();
+    assert_eq!(next.packages.len(), 2);
+    assert_eq!(next.packages["worker"], original.packages["worker"]);
+    let duplicates = [
+        source(root.path(), "app", b"new"),
+        source(root.path(), "app", b"other"),
+    ];
+    assert!(store.install(&duplicates, &[], &[], "portable").is_err());
+    assert!(
+        store
+            .stage_for_process("local", &duplicates, &[], "portable", || Ok(()))
+            .is_err()
+    );
+    assert_eq!(next.packages, store.resolution().unwrap().packages);
+    assert!(store.collect().unwrap().is_empty());
+}
+
+#[test]
 fn exact_dependencies_publish_together_and_cannot_be_partially_updated() {
     let root = temporary_root();
     let store = PackageStore::open(&root.path().join("packages")).unwrap();

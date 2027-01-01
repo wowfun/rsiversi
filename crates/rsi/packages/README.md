@@ -103,8 +103,10 @@ portable relative components. The publisher and Store reject device stems
 even with spaces before an extension, matching Windows file admission. A
 file cannot also be a directory under any ASCII case spelling. Web roots
 match exact directory components. Links, case aliases and undeclared
-exports are refused. Publication stages all bytes, verifies the
-entire dependency closure and atomically replaces one resolution lock. Failed
+exports are refused. Under the writer lock, admission checks every
+selected edge against the exact dependency digest and rejects cycles before
+staging. It accounts for unchanged objects from those same verified manifests.
+Publication stages the incoming bytes and atomically replaces one resolution lock. Failed
 admission leaves the previous package selection authoritative.
 
 Required interfaces contain protocol name and explicit semantic version. Source
@@ -148,7 +150,9 @@ leases under the same Store writer lock and producer fence. It changes neither
 the CLI selection nor persistent profile roots. The returned owner holds every
 produced root and its transitive dependencies until discarded or retained by a
 profile. Dependencies must be in the transaction or already admitted to the global
-selection, invoking profile closure or a live process lease. Process leases reuse
+selection, invoking profile closure or a live process lease. Only dependencies
+outside the transaction and global selection need the invoking profile or
+live process inventory. Process leases reuse
 exact live generations without repeating installation's content verification.
 Owners may namespace persistent root sets as `owner/profile`.
 

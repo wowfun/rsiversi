@@ -1,5 +1,6 @@
 use super::{
-    Candidates, MAX_LOCK_DOCUMENT_BYTES, MAX_OBJECTS, MAX_PACKAGES, PackageLease, PackageStore,
+    Dependencies, MAX_LOCK_DOCUMENT_BYTES, MAX_OBJECTS, MAX_PACKAGES, PackageLease, PackageStore,
+    validate_acyclic,
 };
 use crate::{Error, Result, invalid};
 use crate::{InstallSource, Interface};
@@ -163,10 +164,61 @@ impl PackageStore {
             return Err(invalid("installation source count"));
         }
         let _writer = self.root.lock("writer.lock", false)?;
-        let document = self.read_profiles()?;
-        let previous_roots = document.profiles.get(profile).cloned().unwrap_or_default();
         let global = self.resolution_unlocked()?;
         let candidates = Self::admit_sources(sources, &[], interfaces, target, &global)?;
+        let mut previous = None;
+        let mut dependencies = Dependencies::new();
+        let mut packages = BTreeMap::new();
+        let mut referenced = BTreeSet::new();
+        for (name, (digest, manifest, _)) in &candidates {
+            packages.insert(name.clone(), digest.clone());
+            for edge in &manifest.dependencies {
+                if candidates
+                    .get(&edge.name)
+                    .is_some_and(|(digest, _, _)| digest == &edge.digest)
+                {
+                    referenced.insert(edge.digest.as_str());
+                    dependencies.entry(name).or_default().push(&edge.name);
+                    continue;
+                }
+                if global
+                    .packages
+                    .get(&edge.name)
+                    .is_some_and(|selected| selected.digest == edge.digest)
+                {
+                    continue;
+                }
+                let admitted = match &previous {
+                    Some(objects) => objects,
+                    None => previous.insert(self.previous_objects(profile)?),
+                };
+                if !admitted.contains(&edge.digest)
+                    || self.read_object(&edge.digest)?.1.name != edge.name
+                {
+                    return Err(invalid("profile dependency is not admitted"));
+                }
+            }
+        }
+        validate_acyclic(dependencies)?;
+        self.publish_objects(&candidates, None, check, || {
+            let leases = packages
+                .iter()
+                .filter(|(_, digest)| !referenced.contains(digest.as_str()))
+                .map(|(name, digest)| {
+                    self.acquire_process_unlocked(name, digest)
+                        .map(|lease| (digest.clone(), lease))
+                })
+                .collect::<Result<_>>()?;
+            Ok(StagedPackages { packages, leases })
+        })
+    }
+
+    fn previous_objects(&self, profile: &str) -> Result<BTreeSet<String>> {
+        let previous_roots = self
+            .read_profiles()?
+            .profiles
+            .remove(profile)
+            .unwrap_or_default();
         let mut previous = self.walk_profile_roots(previous_roots.into_iter().collect())?;
         for lease in self
             .processes
@@ -182,47 +234,7 @@ impl PackageStore {
                     .filter_map(|dir| dir.path.file_name()?.to_str().map(str::to_owned)),
             );
         }
-        let mut packages = BTreeMap::new();
-        let mut referenced = BTreeSet::new();
-        for (name, (digest, manifest, _)) in &candidates {
-            packages.insert(name.clone(), digest.clone());
-            for edge in &manifest.dependencies {
-                if candidates
-                    .get(&edge.name)
-                    .is_some_and(|(digest, _, _)| digest == &edge.digest)
-                {
-                    referenced.insert(edge.digest.clone());
-                    continue;
-                }
-                if global
-                    .packages
-                    .get(&edge.name)
-                    .is_some_and(|selected| selected.digest == edge.digest)
-                {
-                    continue;
-                }
-                if !previous.contains(&edge.digest)
-                    || self.read_object(&edge.digest)?.1.name != edge.name
-                {
-                    return Err(invalid("profile dependency is not admitted"));
-                }
-            }
-        }
-        let mut done = BTreeSet::new();
-        for name in candidates.keys() {
-            visit_candidate(name, &candidates, &mut BTreeSet::new(), &mut done)?;
-        }
-        self.publish_objects(&candidates, check, || {
-            let leases = packages
-                .iter()
-                .filter(|(_, digest)| !referenced.contains(*digest))
-                .map(|(name, digest)| {
-                    self.acquire_process_unlocked(name, digest)
-                        .map(|lease| (digest.clone(), lease))
-                })
-                .collect::<Result<_>>()?;
-            Ok(StagedPackages { packages, leases })
-        })
+        Ok(previous)
     }
 
     pub(super) fn profile_objects(&self) -> Result<BTreeSet<String>> {
@@ -260,29 +272,4 @@ impl PackageStore {
         }
         Ok(seen.into_keys().collect())
     }
-}
-
-fn visit_candidate<'a>(
-    name: &'a str,
-    candidates: &'a Candidates<'_>,
-    active: &mut BTreeSet<&'a str>,
-    done: &mut BTreeSet<&'a str>,
-) -> Result<()> {
-    if done.contains(name) {
-        return Ok(());
-    }
-    if !active.insert(name) {
-        return Err(invalid("cyclic package dependency"));
-    }
-    for edge in &candidates[name].1.dependencies {
-        if candidates
-            .get(&edge.name)
-            .is_some_and(|(digest, _, _)| digest == &edge.digest)
-        {
-            visit_candidate(&edge.name, candidates, active, done)?;
-        }
-    }
-    active.remove(name);
-    done.insert(name);
-    Ok(())
 }

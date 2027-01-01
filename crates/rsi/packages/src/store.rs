@@ -34,7 +34,7 @@ impl Timing {
     }
 }
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, btree_map::Entry},
     fs::File,
     io::{Read as _, Write as _},
     path::{Path, PathBuf},
@@ -42,6 +42,7 @@ use std::{
 };
 
 type Candidates<'a> = BTreeMap<String, (String, Manifest, &'a InstallSource)>;
+type Dependencies<'a> = BTreeMap<&'a str, Vec<&'a str>>;
 const MAX_PACKAGES: usize = 4096;
 pub(crate) const MAX_LOCK_DOCUMENT_BYTES: usize = 8 * 1024 * 1024;
 mod profile;
@@ -455,25 +456,13 @@ impl PackageStore {
         if resolution.packages.len() > MAX_PACKAGES {
             return Err(invalid("selected package capacity"));
         }
-        let mut manifests = BTreeMap::new();
-        for (name, selected) in &resolution.packages {
-            let manifest = if let Some((_, manifest, _)) = candidates.get(name) {
-                manifest.clone()
-            } else {
-                self.read_object(&selected.digest)?.1
-            };
-            if manifest.name != *name {
-                return Err(invalid("selected package name differs"));
-            }
-            manifests.insert(name.clone(), manifest);
-        }
-        validate_closure(&resolution, &manifests)?;
-        self.publish_objects(&candidates, check, || {
+        self.publish_objects(&candidates, Some(&resolution), check, || {
             if changed {
                 self.write_resolution(&resolution)?;
             }
-            Ok(resolution)
-        })
+            Ok(())
+        })?;
+        Ok(resolution)
     }
     fn admit_sources<'a>(
         sources: &'a [InstallSource],
@@ -482,7 +471,6 @@ impl PackageStore {
         target: &str,
         resolution: &Resolution,
     ) -> Result<Candidates<'a>> {
-        let mut names = BTreeSet::new();
         let mut candidates = BTreeMap::new();
         for source in sources {
             let manifest = Manifest::parse(&source.manifest)?;
@@ -490,24 +478,25 @@ impl PackageStore {
                 return Err(invalid("unsupported package target"));
             }
             manifest.admit_interfaces(interfaces)?;
-            if !names.insert(manifest.name.clone()) {
+            let Entry::Vacant(slot) = candidates.entry(manifest.name.clone()) else {
                 return Err(invalid("duplicate transaction name"));
-            }
+            };
             validate_provenance(&source.provenance, &resolution.trust)?;
             let digest = crate::digest(&source.manifest);
             authorize_manifest(&source.provenance, &manifest, &digest, repositories, target)?;
 
-            candidates.insert(manifest.name.clone(), (digest, manifest, source));
+            slot.insert((digest, manifest, source));
         }
         Ok(candidates)
     }
     fn publish_objects<T>(
         &self,
         candidates: &Candidates<'_>,
+        selection: Option<&Resolution>,
         check: impl FnOnce() -> Result<()>,
         publish: impl FnOnce() -> Result<T>,
     ) -> Result<T> {
-        self.reserve_installation(candidates)?;
+        self.reserve_installation(candidates, selection)?;
         let mut staged = BTreeSet::new();
         let mut reclaimed_disk = false;
         let publication = (|| {
@@ -620,12 +609,23 @@ impl PackageStore {
         timing.mark(digest, "expanded");
         Ok((directory, manifest))
     }
-    fn reserve_installation(&self, candidates: &Candidates<'_>) -> Result<()> {
+    fn reserve_installation(
+        &self,
+        candidates: &Candidates<'_>,
+        selection: Option<&Resolution>,
+    ) -> Result<()> {
         let mut bytes = 0;
-        let mut incoming = BTreeSet::new();
+        let mut reserved = BTreeSet::new();
         for (digest, manifest, _) in candidates.values() {
-            incoming.insert(digest.as_str());
+            reserved.insert(digest.as_str());
             bytes += crate::payload::reserved_bytes(manifest);
+        }
+        if let Some(selection) = selection {
+            // Under this writer, the same object read admits dependencies and accounts for space.
+            self.validate_resolution(selection, candidates, |digest, manifest| {
+                reserved.insert(digest);
+                bytes += crate::payload::reserved_bytes(manifest);
+            })?;
         }
         if bytes > crate::MAX_STORE_BYTES {
             return Err(invalid("installed object capacity"));
@@ -639,7 +639,7 @@ impl PackageStore {
             if is_stage(&name) {
                 self.remove_object_tree(&name)?;
                 recovered = true;
-            } else if !incoming.contains(name.as_str()) {
+            } else if !reserved.contains(name.as_str()) {
                 let manifest = match self.read_object(&name) {
                     Ok((_, manifest)) => manifest,
                     Err(error) => {
@@ -657,7 +657,7 @@ impl PackageStore {
         if recovered {
             self.objects.directory.sync_all()?;
         }
-        let mut count = incoming.len() + existing.len();
+        let mut count = reserved.len() + existing.len();
         if count <= self.max_objects && bytes <= crate::MAX_STORE_BYTES {
             return Ok(());
         }
@@ -1061,7 +1061,7 @@ impl PackageStore {
                 return Err(invalid(format!("package {name} is not installed")));
             }
         }
-        self.validate_resolution(&resolution)?;
+        self.validate_resolution(&resolution, &Candidates::new(), |_, _| {})?;
         let _generation = expected
             .map(|digest| {
                 self.leases
@@ -1140,7 +1140,7 @@ impl PackageStore {
     }
     fn selected_objects(&self) -> Result<BTreeSet<String>> {
         let resolution = self.resolution_unlocked()?;
-        self.validate_resolution(&resolution)?;
+        self.validate_resolution(&resolution, &Candidates::new(), |_, _| {})?;
         let mut selected: BTreeSet<_> = resolution
             .packages
             .values()
@@ -1197,19 +1197,40 @@ impl PackageStore {
             true,
         )
     }
-    fn validate_resolution(&self, resolution: &Resolution) -> Result<()> {
-        let manifests = resolution
-            .packages
-            .iter()
-            .map(|(name, selection)| {
-                let manifest = self.read_object(&selection.digest)?.1;
-                if manifest.name != *name {
+    fn validate_resolution<'a>(
+        &self,
+        resolution: &'a Resolution,
+        candidates: &Candidates<'_>,
+        mut installed: impl FnMut(&'a str, &Manifest),
+    ) -> Result<()> {
+        let mut dependencies = Dependencies::new();
+        for (name, selection) in &resolution.packages {
+            let resident;
+            let manifest = if let Some((_, manifest, _)) = candidates.get(name) {
+                manifest
+            } else {
+                resident = self.read_object(&selection.digest)?.1;
+                if resident.name != *name {
                     return Err(invalid("selected package name differs"));
                 }
-                Ok((name.clone(), manifest))
-            })
-            .collect::<Result<BTreeMap<_, _>>>()?;
-        validate_closure(resolution, &manifests)
+                installed(&selection.digest, &resident);
+                &resident
+            };
+            for edge in &manifest.dependencies {
+                let Some((target, _)) = resolution
+                    .packages
+                    .get_key_value(&edge.name)
+                    .filter(|(_, value)| value.digest == edge.digest)
+                else {
+                    return Err(Error::Required {
+                        consumer: name.clone(),
+                        dependency: edge.name.clone(),
+                    });
+                };
+                dependencies.entry(name).or_default().push(target);
+            }
+        }
+        validate_acyclic(dependencies)
     }
 }
 
@@ -1438,45 +1459,42 @@ fn validate_provenance(
     }
     Ok(())
 }
-fn validate_closure(resolution: &Resolution, manifests: &BTreeMap<String, Manifest>) -> Result<()> {
-    fn visit<'a>(
-        name: &'a str,
-        resolution: &Resolution,
-        manifests: &'a BTreeMap<String, Manifest>,
-        active: &mut BTreeSet<&'a str>,
-        done: &mut BTreeSet<&'a str>,
-    ) -> Result<()> {
-        if done.contains(name) {
-            return Ok(());
-        }
-        if !active.insert(name) {
-            return Err(invalid("cyclic package dependency"));
-        }
-        for dependency in &manifests
-            .get(name)
-            .ok_or_else(|| invalid("missing dependency manifest"))?
-            .dependencies
-        {
-            if resolution
-                .packages
-                .get(&dependency.name)
-                .is_none_or(|value| value.digest != dependency.digest)
-            {
-                return Err(Error::Required {
-                    consumer: name.to_owned(),
-                    dependency: dependency.name.clone(),
-                });
-            }
-            visit(&dependency.name, resolution, manifests, active, done)?;
-        }
-        active.remove(name);
-        done.insert(name);
-        Ok(())
-    }
+// Only packages with outgoing edges need a visit. Remove them on entry, so a
+// shared dependency is walked once even at the maximum supported chain depth.
+fn validate_acyclic(mut dependencies: Dependencies<'_>) -> Result<()> {
+    let mut path = Vec::new();
     let mut active = BTreeSet::new();
-    let mut done = BTreeSet::new();
-    for name in manifests.keys() {
-        visit(name, resolution, manifests, &mut active, &mut done)?;
+    while let Some(root) = dependencies.pop_first() {
+        active.insert(root.0);
+        path.push(root);
+        while let Some((name, edges)) = path.last_mut() {
+            if let Some(target) = edges.pop() {
+                if let Some(next) = dependencies.remove(target) {
+                    active.insert(target);
+                    path.push((target, next));
+                } else if active.contains(target) {
+                    return Err(invalid("cyclic package dependency"));
+                }
+            } else {
+                active.remove(*name);
+                path.pop();
+            }
+        }
     }
     Ok(())
+}
+
+#[test]
+fn bounded_dependency_walk_accepts_shared_subtrees_and_rejects_back_edges() {
+    let names: Vec<_> = (0..MAX_PACKAGES)
+        .map(|index| format!("p{index:04}"))
+        .collect();
+    let mut chain = Dependencies::new();
+    for edge in names.windows(2) {
+        chain.insert(&edge[0], vec![&edge[1]]);
+    }
+    chain.get_mut("p0000").unwrap().push(&names[2]);
+    validate_acyclic(chain.clone()).unwrap();
+    chain.insert(names.last().unwrap(), vec![&names[1]]);
+    assert!(validate_acyclic(chain).is_err());
 }
