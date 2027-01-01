@@ -426,9 +426,9 @@ impl PreparedProcess {
             .downcast_ref::<rsi_process::NativeLaunch>()
             .map(|launch| launch.environment.as_slice())
     }
-    /// Clones the exact tuple for deferred work; it never resolves a newer generation.
-    pub fn lease(&self) -> ExecutionLease {
-        self.lease.clone()
+    /// Borrows the original lease and workspace grant.
+    pub fn lease(&self) -> &ExecutionLease {
+        &self.lease
     }
 }
 
@@ -443,6 +443,16 @@ impl ExecutionLease {
     #[must_use]
     pub fn with_workspace_roots(&self, roots: Vec<PathBuf>) -> Self {
         Self(self.0.clone(), (!roots.is_empty()).then(|| roots.into()))
+    }
+
+    /// Checks the original lease and the immutable workspace view selected for a Turn.
+    pub fn same_workspace_grant(&self, other: &Self) -> bool {
+        self == other
+            && match (&self.1, &other.1) {
+                (None, None) => true,
+                (Some(roots), Some(selected)) => Arc::ptr_eq(roots, selected),
+                _ => false,
+            }
     }
 
     /// Additional directories admitted for this Turn. The cwd remains the primary root.
@@ -653,12 +663,7 @@ impl ExecutionLease {
         })
     }
     fn consume(&self, plan: PreparedProcess) -> Result<BackendPlan> {
-        let same_view = match (&self.1, &plan.lease.1) {
-            (None, None) => true,
-            (Some(roots), Some(selected)) => Arc::ptr_eq(roots, selected),
-            _ => false,
-        };
-        if !same_view || !Arc::ptr_eq(&self.0, &plan.lease.0) {
+        if !self.same_workspace_grant(plan.lease()) {
             return Err(ProcessError::InvalidInput(
                 "execution plan belongs to a different lease".into(),
             ));

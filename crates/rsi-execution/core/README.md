@@ -178,6 +178,9 @@ or enumeration permit. Consumers still check permissions on each read.
 
 A prepared process belongs to one immutable view of the workspace grant.
 Clones retain that grant. Applying a different set of directories creates a
-distinct view for process admission on the same provider lease. The backend
+distinct view for process admission on the same provider lease.
+`same_workspace_grant` compares the provider lease and the original
+view together, including when checking a prepared process. Lease equality
+alone identifies the provider tuple and admission owner. The backend
 returns additional roots in the admitted order and spelling. Separators in
 a remote path retain their meaning on the target.

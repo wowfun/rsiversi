@@ -288,10 +288,13 @@ program and complete environment, fixes one opaque process plan, and returns
 non-authorizing execution review metadata separately from the request digest.
 Only a Local lease or a standalone native call polls the contribution's
 native program and environment resolution future. A remote lease resolves its selector on the target.
-The prepared call retains that plan. Start rejects a changed policy, lease or
-native Sandbox. All clones of a started execution share one consumption of
-its reviewed plan and record one enforcement stamp together. Calls without
-a plan have no process slot. A standalone Runtime caller that omits explicit
+The prepared call retains that plan. Before reserving a result, bind the
+start to the reviewed mode, exact path spellings and original execution
+[workspace grant](../../rsi-execution/core/README.md), or the identical native
+Sandbox when no lease is present. A bound start still needs a live operation
+admission at execution. All clones of a started execution share one consumption of
+its reviewed plan and record one enforcement stamp under the same lock.
+Only process-producing calls allocate a process slot. A standalone Runtime caller that omits explicit
 preparation gets the same preparation before body execution.
 Sandbox-owned temporary-directory selection is applied before the complete
 environment is frozen, including standalone native preparation. The Tool

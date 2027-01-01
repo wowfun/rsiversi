@@ -89,13 +89,11 @@ impl PreparedToolCall for PreparedReport {
         self: Box<Self>,
         start: ToolStart,
     ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
-        let (execution, _) = self
+        let (_execution, _) = self
             .execution
             .ok_or_else(|| ToolError::Execution("report execution was not prepared".into()))?
-            .start(self.identity.call_id().to_owned(), start)?;
-        if execution.cancellation.is_cancelled() {
-            return Err(ToolError::Cancelled);
-        }
+            .bind(start)?
+            .admit(self.identity.call_id().to_owned())?;
         let mut retained = self
             .report
             .retained

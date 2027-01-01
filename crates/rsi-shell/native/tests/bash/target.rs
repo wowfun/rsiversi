@@ -2,7 +2,7 @@ use super::*;
 use rsi_execution::{
     ExecutionLocation, ExecutionProvider, ExecutionTargetId, HostEpoch, ResolvedProgram,
 };
-use rsi_tools_protocol::ToolError;
+use rsi_tools_protocol::{RetainedToolResult, ToolError};
 use std::sync::atomic::Ordering;
 #[path = "../../../../../fixtures/rsi/execution/process.rs"]
 mod target_fixture;
@@ -118,7 +118,7 @@ async fn reviewed_target_plan_is_consumed_once_by_foreground_and_jobs() {
             .unwrap();
         assert_eq!(backend.resolved.load(Ordering::SeqCst), 3);
     }
-    for changed in ["lease", "policy", "revoked"] {
+    for changed in ["lease", "policy", "roots", "spelling", "revoked"] {
         let mut prepared = fixture
             .tools
             .prepare(
@@ -144,9 +144,24 @@ async fn reviewed_target_plan_is_consumed_once_by_foreground_and_jobs() {
                     .unwrap();
             }
             "policy" => input.policy.mode = SandboxMode::ReadOnly,
+            "spelling" => input.policy.cwd.push("."),
+            "roots" => {
+                input.extensions = ToolExecutionExtensions::default()
+                    .with(Arc::new(
+                        lease.with_workspace_roots(vec!["/additional".into()]),
+                    ))
+                    .unwrap();
+            }
             _ => gate.0.store(true, Ordering::SeqCst),
         }
+        let identity = prepared.identity().clone();
         let error = prepared.start(input).await.unwrap_err();
+        let retained = fixture.tools.query(&identity).unwrap();
+        if changed == "revoked" {
+            assert!(matches!(retained, RetainedToolResult::Failed(_)));
+        } else {
+            assert!(matches!(retained, RetainedToolResult::Absent), "{changed}");
+        }
         assert!(matches!(
             error,
             ToolError::Execution(_) | ToolError::ShuttingDown

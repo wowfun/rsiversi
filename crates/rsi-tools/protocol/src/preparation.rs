@@ -3,7 +3,7 @@ use super::{
     EnforcementStamp, ProcessRequest, Result, Sandbox, ToolEnforcement, ToolError, ToolExecution,
     ToolExecutionPolicy, ToolStart, execution_error,
 };
-use rsi_counters::{Mutex, observe};
+use rsi_counters::observe;
 use rsi_execution::{ExecutionLease, ExecutionReview, PreparedProcess};
 use rsi_process::{ManagedProcess, Process, ProcessSpec};
 use std::ffi::OsString;
@@ -86,6 +86,7 @@ impl ToolProcess {
             }
             Plan::Target(plan) => {
                 plan.lease()
+                    .clone()
                     .spawn_duplex(rsi_process::DuplexProcessSpec {
                         process: plan,
                         stdout_buffer_bytes: spec.stdout_buffer_bytes,
@@ -116,6 +117,7 @@ impl ToolProcess {
             }
             Plan::Target(plan) => {
                 plan.lease()
+                    .clone()
                     .spawn(ProcessSpec {
                         capture: spec.capture,
                         process: plan,
@@ -149,7 +151,7 @@ pub enum ToolPreparedEffect {
 #[derive(Debug, Default)]
 pub struct ToolPlan {
     effect: ToolPreparedEffect,
-    process: Option<ToolProcess>,
+    process: Option<Box<ToolProcess>>,
     retained: Option<Arc<dyn std::any::Any + Send + Sync>>,
 }
 
@@ -179,7 +181,7 @@ impl ToolPlan {
     /// Attach the single process selected by this call.
     #[must_use]
     pub fn with_process(mut self, process: ToolProcess) -> Self {
-        self.process = Some(process);
+        self.process = Some(Box::new(process));
         self
     }
 }
@@ -220,7 +222,7 @@ impl ToolPreparation {
             &lease,
         ) {
             (None, _) | (Some(Plan::Native(_)), None) => true,
-            (Some(Plan::Target(plan)), Some(lease)) => plan.lease() == **lease,
+            (Some(Plan::Target(plan)), Some(lease)) => plan.lease().same_workspace_grant(lease),
             _ => false,
         };
         if !matches {
@@ -253,27 +255,47 @@ impl ToolPreparation {
             .map_err(|error| ToolError::InvalidInput(error.to_string()))
     }
     /// Rejects changed execution authority before any Tool body or process can start.
-    pub fn validate_start(&self, start: &ToolStart) -> Result<()> {
+    pub fn bind(self, start: ToolStart) -> Result<BoundToolStart> {
         observe!(Verification);
-        let lease = start.extensions.get::<ExecutionLease>();
-        if self.policy != start.policy
-            || self.lease != lease
-            || (lease.is_none() && !Arc::ptr_eq(&self.sandbox, &start.sandbox))
+        let same_executor = match (
+            self.lease.as_deref(),
+            start.extensions.borrow::<ExecutionLease>(),
+        ) {
+            (None, None) => Arc::ptr_eq(&self.sandbox, &start.sandbox),
+            (Some(expected), Some(actual)) => expected.same_workspace_grant(actual),
+            _ => false,
+        };
+        if !same_executor
+            || self.policy.mode != start.policy.mode
+            || self.policy.cwd.as_os_str() != start.policy.cwd.as_os_str()
+            || self.policy.workspace.as_os_str() != start.policy.workspace.as_os_str()
         {
             return Err(ToolError::Execution(
                 "Tool execution changed after preparation".into(),
             ));
         }
-        Ok(())
+        Ok(BoundToolStart {
+            start,
+            plan: self.plan,
+        })
     }
-    /// Admits the reviewed authority again and transfers the original plan into one execution.
-    pub fn start(
-        self,
-        call_id: String,
-        start: ToolStart,
-    ) -> Result<(ToolExecution, ToolEnforcement)> {
-        self.validate_start(&start)?;
-        let (mut execution, enforcement) = ToolExecution::from_start(call_id, start)?;
+}
+
+/// A reviewed plan bound to the matching start before result reservation.
+#[derive(Debug)]
+pub struct BoundToolStart {
+    start: ToolStart,
+    plan: ToolPlan,
+}
+
+impl BoundToolStart {
+    /// Checks live execution admission and consumes the original plan once.
+    pub fn admit(self, call_id: String) -> Result<(ToolExecution, ToolEnforcement)> {
+        if self.start.cancellation.is_cancelled() {
+            return Err(ToolError::Cancelled);
+        }
+        let (mut execution, enforcement) =
+            ToolExecution::admit(call_id, self.start, self.plan.process)?;
         if let Some(handle) = self.plan.retained {
             let id = handle.as_ref().type_id();
             if Arc::make_mut(&mut execution.extensions.values)
@@ -285,10 +307,6 @@ impl ToolPreparation {
                 ));
             }
         }
-        execution.prepared_process = self
-            .plan
-            .process
-            .map(|process| Arc::new(Mutex::new(Some(process))));
         Ok((execution, enforcement))
     }
 }
@@ -384,18 +402,17 @@ impl ToolExecution {
     }
     /// Moves the one reviewed process into its producer and records its real enforcement once.
     pub fn take_prepared_process(&self) -> Result<ToolProcess> {
-        let plan = self
-            .prepared_process
-            .as_ref()
-            .and_then(|slot| {
-                slot.lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .take()
-            })
-            .ok_or_else(|| {
+        let plan;
+        {
+            let mut state = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            plan = state.process.take().ok_or_else(|| {
                 ToolError::Execution("Tool has no unconsumed prepared process".into())
             })?;
-        self.record_enforcement(plan.enforcement().clone())?;
-        Ok(plan)
+            state.record(plan.enforcement())?;
+        }
+        Ok(*plan)
     }
 }

@@ -44,6 +44,7 @@ impl Launch {
             Self::Execution(spec) => spec
                 .process
                 .lease()
+                .clone()
                 .spawn_terminal(spec)
                 .await
                 .map(TermProcess::Execution),

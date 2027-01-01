@@ -114,7 +114,10 @@ Tool outcome. The bridge joins the transport before returning uncertainty.
 Explicit execution preparation holds one provider-wide invocation permit while
 awaiting Approval. Its callback runs outside registry locks, has a 30-second
 ceiling (or the smaller registration timeout), and settles cooperatively after
-cancellation. Start transfers that same permit into retained-result ownership.
+cancellation. Start binds the reviewed authority once before transferring
+that same permit into retained-result ownership. A changed authority leaves
+no slot. A matching authority that loses admission at execution settles a
+retained failure.
 Standalone starts prepare inside the admitted settlement task, preserving a
 queryable failure even for pre-cancelled invocations. Preparation metadata and
 plans are process-local and cannot replay a retained invocation.

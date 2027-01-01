@@ -613,7 +613,14 @@ async fn foreign_location_revision_epoch_generation_and_lease_reject_before_admi
             .iter()
             .map(|provider| provider.lease(gate.clone()).unwrap()),
     );
+    let selected = &others[1];
+    assert_eq!(selected, &lease);
+    assert!(selected.same_workspace_grant(&selected.clone()));
+    assert!(
+        !selected.same_workspace_grant(&lease.with_workspace_roots(vec!["/additional".into()]))
+    );
     for other in others {
+        assert!(!lease.same_workspace_grant(&other));
         for kind in 0..3 {
             let plan = prepare(&lease).await;
             let admitted = gate.admits.load(Ordering::SeqCst);

@@ -586,9 +586,10 @@ impl PreparedToolCall for Prepared {
             call,
             identity,
         } = *self;
-        if let Some(preparation) = &preparation {
-            preparation.validate_start(&start)?;
-        }
+        let start = match preparation {
+            Some(prepared) => CallStart::Reviewed(prepared.bind(start)?),
+            None => CallStart::Standalone(start),
+        };
         {
             let mut inner = lock_provider(&provider);
             if !inner.accepting {
@@ -625,16 +626,9 @@ impl PreparedToolCall for Prepared {
         let (sender, receiver) = oneshot::channel();
         tokio::spawn(async move {
             let mut active = active;
-            let result = settle(
-                entry,
-                call,
-                start,
-                &active.provider.shutdown,
-                preparation,
-                middleware,
-            )
-            .await
-            .map(Arc::new);
+            let result = settle(entry, call, start, &active.provider.shutdown, middleware)
+                .await
+                .map(Arc::new);
             active.result = Some(match &result {
                 Ok(result) => RetainedToolResult::Returned(result.clone()),
                 Err(error) => RetainedToolResult::Failed(Arc::new(retained_failure(error))),
@@ -701,27 +695,30 @@ enum ToolCompletion {
     Timeout,
 }
 
+enum CallStart {
+    Reviewed(rsi_tools_protocol::BoundToolStart),
+    Standalone(ToolStart),
+}
+
 async fn settle(
     entry: Arc<Entry>,
     call: ToolCall,
-    mut start: ToolStart,
+    start: CallStart,
     shutdown: &CancellationToken,
-    preparation: Option<rsi_tools_protocol::ToolPreparation>,
     middleware: Option<Box<dyn rsi_tools_protocol::AroundTool>>,
 ) -> Result<ToolResult> {
-    if start.cancellation.is_cancelled()
-        || entry.retirement.is_cancelled()
-        || shutdown.is_cancelled()
-    {
+    let start = match start {
+        CallStart::Reviewed(ready) => ready,
+        CallStart::Standalone(start) => prepare_execution(&entry, &call, start.clone(), shutdown)
+            .await?
+            .bind(start)?,
+    };
+    if entry.retirement.is_cancelled() || shutdown.is_cancelled() {
         return Err(ToolError::Cancelled);
     }
-    let preparation = match preparation {
-        Some(preparation) => preparation,
-        None => prepare_execution(&entry, &call, start.clone(), shutdown).await?,
-    };
-    let cancellation = std::mem::take(&mut start.cancellation);
-    let owned_cancellation = start.cancellation.clone();
-    let (execution, enforcement) = preparation.start(call.id, start)?;
+    let (mut execution, enforcement) = start.admit(call.id)?;
+    let cancellation = std::mem::take(&mut execution.cancellation);
+    let owned_cancellation = execution.cancellation.clone();
     let future = AssertUnwindSafe(async {
         let body = rsi_tools_protocol::ToolBody::new(
             entry.definition.executor.as_ref(),

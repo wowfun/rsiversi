@@ -112,7 +112,11 @@ async fn reviewed_process_is_consumed_once_across_execution_clones() {
         rsi_tools_protocol::ToolPlan::default().with_process(process),
     )
     .unwrap();
-    let (execution, stamps) = preparation.start("call".into(), start).unwrap();
+    let (execution, stamps) = preparation
+        .bind(start)
+        .unwrap()
+        .admit("call".into())
+        .unwrap();
     let plan = execution.clone().take_prepared_process().unwrap();
     assert_eq!(execution.take_prepared_process().unwrap_err(), exhausted);
     drop(execution);

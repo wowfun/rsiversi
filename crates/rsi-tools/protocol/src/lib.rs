@@ -466,6 +466,10 @@ impl ToolExecutionExtensions {
         Ok(self)
     }
 
+    fn borrow<T: Any + Send + Sync>(&self) -> Option<&T> {
+        self.values.get(&TypeId::of::<T>())?.downcast_ref()
+    }
+
     /// Resolves one exact typed capability without exposing the registry.
     pub fn get<T>(&self) -> Option<Arc<T>>
     where
@@ -533,13 +537,14 @@ impl ParkedToolLane {
 }
 
 mod preparation;
-pub use preparation::{ProcessLimits, ToolPlan, ToolPreparation, ToolPreparedEffect, ToolProcess};
+pub use preparation::{
+    BoundToolStart, ProcessLimits, ToolPlan, ToolPreparation, ToolPreparedEffect, ToolProcess,
+};
 
 /// Execution supplied to one trusted tool body.
 #[derive(Clone, Debug)]
 pub struct ToolExecution {
     _admission: Option<Arc<rsi_execution::ExecutionOperation>>,
-    prepared_process: Option<Arc<Mutex<Option<ToolProcess>>>>,
     /// Exact call identity.
     pub call_id: String,
     /// Cooperative cancellation token.
@@ -548,7 +553,7 @@ pub struct ToolExecution {
     sandbox: Arc<dyn Sandbox>,
     job_scope: Option<rsi_jobs::JobScopeAuthority>,
     extensions: ToolExecutionExtensions,
-    enforcement: Arc<Mutex<Vec<EnforcementStamp>>>,
+    state: Arc<Mutex<ExecutionState>>,
 }
 
 impl ToolExecution {
@@ -631,68 +636,89 @@ impl ToolExecution {
             })
             .await
             .map_err(ToolError::Sandbox)?;
-        self.record_enforcement(confined.stamp.clone())?;
-        Ok(confined)
-    }
-
-    fn record_enforcement(&self, stamp: EnforcementStamp) -> Result<()> {
-        let mut enforcement = self
-            .enforcement
+        self.state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        observe!(Budgets);
-        if enforcement.len() >= MAXIMUM_TOOL_ENFORCEMENT_STAMPS {
-            return Err(ToolError::Execution(
-                "Tool enforcement record capacity is exhausted".into(),
-            ));
-        }
-        enforcement.push(stamp);
-        Ok(())
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .record(&confined.stamp)?;
+        Ok(confined)
     }
 
     /// Creates one execution and its caller-owned enforcement collector.
     pub fn from_start(call_id: String, start: ToolStart) -> Result<(Self, ToolEnforcement)> {
         start.policy.validate()?;
+        Self::admit(call_id, start, None)
+    }
+
+    fn admit(
+        call_id: String,
+        start: ToolStart,
+        process: Option<Box<ToolProcess>>,
+    ) -> Result<(Self, ToolEnforcement)> {
         let admission = start
             .extensions
-            .get::<rsi_execution::ExecutionLease>()
+            .borrow::<rsi_execution::ExecutionLease>()
             .map(|lease| lease.admit().map(Arc::new))
             .transpose()
             .map_err(execution_error)?;
-        let enforcement = Arc::new(Mutex::new(Vec::new()));
+        let state = Arc::new(Mutex::new(ExecutionState {
+            process,
+            stamps: Vec::new(),
+        }));
         Ok((
             Self {
                 _admission: admission,
-                prepared_process: None,
                 call_id,
                 cancellation: start.cancellation,
                 policy: start.policy,
                 sandbox: start.sandbox,
                 job_scope: start.job_scope,
                 extensions: start.extensions,
-                enforcement: Arc::clone(&enforcement),
+                state: Arc::clone(&state),
             },
-            ToolEnforcement { enforcement },
+            ToolEnforcement { state },
         ))
+    }
+}
+
+#[derive(Debug)]
+struct ExecutionState {
+    process: Option<Box<ToolProcess>>,
+    stamps: Vec<EnforcementStamp>,
+}
+
+impl ExecutionState {
+    fn record(&mut self, stamp: &EnforcementStamp) -> Result<()> {
+        observe!(Budgets);
+        if self.stamps.len() >= MAXIMUM_TOOL_ENFORCEMENT_STAMPS {
+            return Err(ToolError::Execution(
+                "Tool enforcement record capacity is exhausted".into(),
+            ));
+        }
+        self.stamps.push(stamp.clone());
+        Ok(())
     }
 }
 
 /// Opaque caller-owned collector for truthful confinement stamps.
 #[derive(Debug)]
 pub struct ToolEnforcement {
-    enforcement: Arc<Mutex<Vec<EnforcementStamp>>>,
+    state: Arc<Mutex<ExecutionState>>,
 }
 
 impl ToolEnforcement {
     /// Attaches all host-collected stamps as of settlement.
     pub fn attach(self, mut result: ToolResult) -> Result<ToolResult> {
-        result.0.enforcement = match Arc::try_unwrap(self.enforcement) {
-            Ok(stamps) => stamps
-                .into_inner()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        result.0.enforcement = match Arc::try_unwrap(self.state) {
+            Ok(state) => {
+                state
+                    .into_inner()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .stamps
+            }
             Err(shared) => shared
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .stamps
                 .clone(),
         };
         result.check_enforcement()?;
