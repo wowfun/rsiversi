@@ -32,7 +32,9 @@ environment until launch or cancellation. A prepared client handle does not
 keep another copy or resend values on start.
 It prepares one-use connection-bound plans, registers streams before start and
 retains accepted creation through reply publication. Abandoned creation terminates
-and settles its target process. Captured tails retain absolute offsets and gaps;
+and settles its target process. Captured frames advance the
+[process ring](../../rsi-process/core/README.md) at their absolute offsets.
+A backward or overflowing frame retires the connection. The
 lossless ports keep the unconsumed suffix of one received frame, including its
 final-data flag, until the reader consumes it. Stream errors are terminal, and
 a malformed envelope retires the connection. Native input ACKs, not

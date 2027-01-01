@@ -97,11 +97,14 @@ async fn fragmented_capture_copies_each_retained_byte_once_and_preserves_offsets
     source.changes.notify();
     let mut bytes = Vec::new();
     let mut next = 37;
+    let mut captured = rsi_process::OutputTail::new(source.bytes.len());
     while let Some(chunk) = receive.next().await.unwrap() {
-        let (offset, part) = rsi_ssh_protocol::rpc::decode_tail(&chunk.bytes).unwrap();
-        assert_eq!(offset, next);
-        next += part.len() as u64;
-        bytes.extend_from_slice(part);
+        rsi_ssh_protocol::rpc::append_tail(&chunk.bytes, &mut captured).unwrap();
+        let part = captured.read_from(next).unwrap();
+        assert_eq!(part.oldest_offset, 37);
+        assert!(!part.lossy);
+        next = part.next_offset;
+        bytes.extend_from_slice(&part.bytes);
         if bytes.len() == source.bytes.len() && !chunk.eof {
             entry.outcome.send_replace(Some(Ok(Outcome {
                 exit_code: Some(0),

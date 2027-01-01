@@ -53,6 +53,12 @@ UTF-8 decoding and split-sequence handling belong to consumers. Process
 outcomes contain only exit code or signal. Callers own timeout and cancellation
 classification.
 
+`OutputTail` owns the raw byte ring and offset arithmetic for Local and SSH.
+It grows only as bytes arrive, up to the admitted window. A forward gap
+discards the old prefix. An overlap or offset overflow leaves the current
+window unchanged. Reads copy just the requested suffix in at most two spans.
+The provider owns synchronization, stream errors and optional Spill publication.
+
 One provider generation admits at most 256 active managed groups, at most 4 MiB
 per stream, at most 1 MiB of aggregate environment names and values per
 request, and at most 64 MiB of aggregate capture reservation. Capacity is

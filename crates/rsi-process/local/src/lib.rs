@@ -728,7 +728,7 @@ async fn drain<R>(mut reader: impl AsyncRead + Unpin, tail: Arc<tail::Tail<R>>) 
     #[cfg(unix)]
     let mut buffer = [0_u8; 8 * 1024];
     #[cfg(windows)]
-    let mut buffer = vec![0; tail.maximum.clamp(8 * 1024, 64 * 1024)];
+    let mut buffer = vec![0; tail.maximum().clamp(8 * 1024, 64 * 1024)];
     loop {
         let read = reader
             .read(&mut buffer)

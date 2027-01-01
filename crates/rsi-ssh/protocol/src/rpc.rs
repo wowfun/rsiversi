@@ -306,8 +306,8 @@ pub fn encode_tail(offset: u64, bytes: &[u8]) -> crate::frame::Result<Vec<u8>> {
     packet.extend_from_slice(bytes);
     Ok(packet)
 }
-/// Validates one tail packet before updating a local retained capture.
-pub fn decode_tail(packet: &[u8]) -> crate::frame::Result<(u64, &[u8])> {
+/// Applies a captured frame only after validating its size and whole-stream coordinates.
+pub fn append_tail(packet: &[u8], tail: &mut rsi_process::OutputTail) -> crate::frame::Result<()> {
     if !(8..=crate::frame::MAXIMUM_FRAGMENT_BYTES).contains(&packet.len()) {
         return Err(crate::frame::FrameError::Invalid);
     }
@@ -316,10 +316,8 @@ pub fn decode_tail(packet: &[u8]) -> crate::frame::Result<(u64, &[u8])> {
             .try_into()
             .map_err(|_| crate::frame::FrameError::Invalid)?,
     );
-    if offset.checked_add((packet.len() - 8) as u64).is_none() {
-        return Err(crate::frame::FrameError::Invalid);
-    }
-    Ok((offset, &packet[8..]))
+    tail.push_at(offset, &packet[8..])
+        .map_err(|_| crate::frame::FrameError::Invalid)
 }
 
 impl std::fmt::Debug for Reply {

@@ -1,8 +1,6 @@
-//! Shared bounded byte-tail ring buffer and spill continuation for subprocess output.
+//! Local capture reservations, stream notifications and Spill continuation.
 
-use rsi_process::{
-    OutputChanges, ProcessCapture, ProcessError, ProcessOutput, ProcessRead, Result,
-};
+use rsi_process::{OutputChanges, OutputTail, ProcessCapture, ProcessOutput, ProcessRead, Result};
 use rsi_spill::{MAXIMUM_SPILL_READ_BYTES, SpillCapture, SpillRef};
 use std::fmt::Debug;
 use std::sync::{Arc, Mutex};
@@ -10,16 +8,13 @@ use std::sync::{Arc, Mutex};
 #[derive(Debug)]
 pub(crate) struct Tail<R> {
     changes: OutputChanges,
-    pub(crate) maximum: usize,
-    inner: Mutex<ByteTail>,
+    inner: Mutex<Captured>,
     pub(crate) reservation: Arc<R>,
 }
 
 #[derive(Debug, Default)]
-struct ByteTail {
-    bytes: Vec<u8>,
-    end: usize,
-    total: u64,
+struct Captured {
+    tail: OutputTail,
     capture: Capture,
 }
 
@@ -52,60 +47,23 @@ impl Capture {
     }
 }
 
-impl ByteTail {
-    fn capture(&mut self, chunk: &[u8], maximum: usize) {
+impl Captured {
+    fn capture(&mut self, chunk: &[u8]) {
         if let Capture::Waiting(plan) = &self.capture {
-            if plan.inline.is_some() && self.end + chunk.len() <= maximum {
+            let prefix = self
+                .tail
+                .complete()
+                .expect("capture begins before truncation");
+            if plan.inline.is_some() && prefix.len() + chunk.len() <= self.tail.maximum() {
                 return;
             }
-            self.capture = Capture::start(plan, &self.bytes[..self.end])
-                .map_or(Capture::None, Capture::Writing);
+            self.capture = Capture::start(plan, prefix).map_or(Capture::None, Capture::Writing);
         }
         if let Capture::Writing(spill) = &self.capture
             && !spill.push(chunk)
         {
             self.capture = Capture::None;
         }
-    }
-
-    fn append(&mut self, mut chunk: &[u8], maximum: usize) {
-        self.capture(chunk, maximum);
-        if chunk.len() >= maximum {
-            self.bytes.clear();
-            self.end = 0;
-            chunk = &chunk[chunk.len() - maximum..];
-        }
-        let (first, rest) = chunk.split_at(chunk.len().min(maximum - self.end));
-        let next = self.end + first.len();
-        if self.bytes.len() < maximum {
-            // Before the first wrap the retained range is a single prefix.
-            let capacity = self.bytes.capacity();
-            if next > capacity {
-                self.bytes
-                    .reserve_exact(next.max(capacity * 2).min(maximum) - self.end);
-            }
-            self.bytes.extend_from_slice(first);
-        } else {
-            self.bytes[self.end..next].copy_from_slice(first);
-        }
-        if rest.is_empty() {
-            self.end = next;
-        } else {
-            self.bytes[..rest.len()].copy_from_slice(rest);
-            self.end = rest.len();
-        }
-    }
-
-    fn suffix(&self, count: u64) -> Vec<u8> {
-        let count = usize::try_from(count).expect("suffix fits the retained buffer");
-        if count <= self.end {
-            return self.bytes[self.end - count..self.end].to_vec();
-        }
-        let start = self.bytes.len() - (count - self.end);
-        let mut bytes = Vec::with_capacity(count);
-        bytes.extend_from_slice(&self.bytes[start..]);
-        bytes.extend_from_slice(&self.bytes[..self.end]);
-        bytes
     }
 }
 
@@ -123,10 +81,9 @@ impl<R> Tail<R> {
         assert!(maximum > 0, "capture tail requires a nonzero bound");
         Self {
             changes: OutputChanges::default(),
-            maximum,
-            inner: Mutex::new(ByteTail {
+            inner: Mutex::new(Captured {
+                tail: OutputTail::new(maximum),
                 capture: capture.map_or(Capture::None, Capture::Waiting),
-                ..ByteTail::default()
             }),
             reservation,
         }
@@ -136,7 +93,6 @@ impl<R> Tail<R> {
     pub(crate) fn disabled(reservation: Arc<R>) -> Self {
         Self {
             changes: OutputChanges::default(),
-            maximum: 0,
             inner: Mutex::default(),
             reservation,
         }
@@ -147,22 +103,24 @@ impl<R> Tail<R> {
         &self.reservation
     }
 
+    #[cfg(windows)]
+    pub(crate) fn maximum(&self) -> usize {
+        self.lock().tail.maximum()
+    }
+
     pub(crate) fn push(&self, chunk: &[u8]) -> Result<()> {
         if chunk.is_empty() {
             return Ok(());
         }
         let mut inner = self.lock();
-        inner.total = inner
-            .total
-            .checked_add(chunk.len() as u64)
-            .ok_or_else(|| ProcessError::Io("process output offset overflow".into()))?;
-        inner.append(chunk, self.maximum);
+        inner.capture(chunk);
+        inner.tail.push(chunk)?;
         drop(inner);
         self.changes.notify();
         Ok(())
     }
 
-    fn lock(&self) -> std::sync::MutexGuard<'_, ByteTail> {
+    fn lock(&self) -> std::sync::MutexGuard<'_, Captured> {
         self.inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -176,8 +134,14 @@ impl<R> Tail<R> {
                 spill.abandon();
                 None
             }
-            Capture::Waiting(plan) if drained && inner.end != 0 => {
-                let bytes = &inner.bytes[..inner.end];
+            Capture::Waiting(plan) if drained => {
+                let bytes = inner
+                    .tail
+                    .complete()
+                    .expect("capture begins before truncation");
+                if bytes.is_empty() {
+                    return None;
+                }
                 if plan.inline.is_some_and(|inline| inline(bytes)) {
                     return None;
                 }
@@ -212,43 +176,24 @@ impl<R: Debug + Send + Sync + 'static> ProcessOutput for Tail<R> {
     }
 
     fn peek_tail(&self, maximum: usize) -> Result<ProcessRead> {
-        if !(1..=32 * 1024).contains(&maximum) {
-            return Err(ProcessError::InvalidInput(
-                "invalid process peek bound".into(),
-            ));
-        }
         let inner = self.lock();
-        let length = inner.total.min(maximum.min(self.maximum) as u64);
-        Ok(ProcessRead {
-            bytes: inner.suffix(length),
-            oldest_offset: inner.total - length,
-            next_offset: inner.total,
-            lossy: inner.total > length,
-            full_output: inner.capture.reference(),
-        })
+        let mut read = inner.tail.peek_tail(maximum)?;
+        read.full_output = inner.capture.reference();
+        Ok(read)
     }
 
     fn read_from(&self, offset: u64) -> Result<ProcessRead> {
         let inner = self.lock();
-        if offset > inner.total {
-            return Err(ProcessError::InvalidInput(
-                "process output offset exceeds the stream tail".into(),
-            ));
-        }
-        let oldest_offset = inner.total.saturating_sub(self.maximum as u64);
-        Ok(ProcessRead {
-            bytes: inner.suffix(inner.total - offset.max(oldest_offset)),
-            oldest_offset,
-            next_offset: inner.total,
-            lossy: offset < oldest_offset,
-            full_output: inner.capture.reference(),
-        })
+        let mut read = inner.tail.read_from(offset)?;
+        read.full_output = inner.capture.reference();
+        Ok(read)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsi_process::ProcessError;
 
     #[test]
     #[should_panic(expected = "capture tail requires a nonzero bound")]
@@ -259,7 +204,7 @@ mod tests {
     #[test]
     fn disabled_tail_retains_zero_bytes_while_advancing_offsets() {
         let tail = Tail::disabled(Arc::new(()));
-        assert_eq!(tail.inner.lock().unwrap().bytes.len(), 0);
+        assert_eq!(tail.lock().tail.maximum(), 0);
         tail.push(b"abc").unwrap();
         let read = tail.read_from(0).unwrap();
         assert!(read.bytes.is_empty());
@@ -322,48 +267,6 @@ mod tests {
                 tail.read_from(stream.len() as u64 + 1),
                 Err(ProcessError::InvalidInput(_))
             ));
-        }
-    }
-
-    #[test]
-    fn tail_overflow_keeps_exact_storage_and_raw_offsets() {
-        for maximum in [1, 7, 8192, 1_048_576] {
-            let tail = Tail::new(maximum, Arc::new(()));
-            assert!(tail.inner.lock().unwrap().bytes.is_empty());
-            let mut allocation = None;
-            let mut all = Vec::new();
-            for length in [0, 1, 2, 3, maximum - 1, maximum, maximum + 1, 8192, 3] {
-                let chunk: Vec<_> = (0..length)
-                    .map(|i| u8::try_from(i % 256).unwrap())
-                    .collect();
-                all.extend_from_slice(&chunk);
-                tail.push(&chunk).unwrap();
-                let inner = tail.inner.lock().unwrap();
-                assert_eq!(inner.bytes.len(), all.len().min(maximum));
-                assert!(inner.bytes.capacity() <= maximum);
-                if all.len() == 1 {
-                    assert_eq!(inner.bytes.capacity(), 1);
-                }
-                if all.len() >= maximum {
-                    assert_eq!(
-                        inner.bytes.as_ptr(),
-                        *allocation.get_or_insert(inner.bytes.as_ptr())
-                    );
-                }
-                drop(inner);
-                let read = tail.read_from(0).unwrap();
-                assert_eq!(read.bytes, all[all.len().saturating_sub(maximum)..]);
-                for limit in [1, 11, 32 * 1024] {
-                    let recent = tail.peek_tail(limit).unwrap();
-                    let start = all.len().saturating_sub(limit.min(maximum));
-                    assert_eq!(recent.bytes, all[start..]);
-                    assert_eq!(recent.oldest_offset, start as u64);
-                    assert_eq!(recent.next_offset, all.len() as u64);
-                    assert_eq!(recent.lossy, start != 0);
-                }
-                assert_eq!(read.next_offset, all.len() as u64);
-                assert_eq!(read.oldest_offset, all.len().saturating_sub(maximum) as u64);
-            }
         }
     }
 }

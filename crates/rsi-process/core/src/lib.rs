@@ -6,8 +6,10 @@
 
 mod duplex;
 mod pty;
+mod tail;
 pub use duplex::*;
 pub use pty::*;
+pub use tail::OutputTail;
 
 use async_trait::async_trait;
 use rsi_meta_contract::LocalContract;

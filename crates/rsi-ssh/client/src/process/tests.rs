@@ -408,3 +408,65 @@ async fn lossless_end_distinguishes_clean_eof_stream_error_and_protocol_failure(
         assert_eq!(client.is_closed(), !eof || packet.len() != 1);
     }
 }
+
+#[tokio::test]
+async fn captured_remote_gaps_and_wrapping_reads_have_absolute_offsets() {
+    use rsi_process::ProcessOutput;
+    let (client, helper, _incoming) = pair();
+    let id = StreamId::new(1, 1).unwrap();
+    let mut sender = helper.open_sender(id).unwrap();
+    let tail = output::Tail::spawn(client.transport.open_receiver(id).unwrap(), 7, client);
+    for (offset, bytes, eof) in [
+        (0, &b"ab"[..], false),
+        (7, &b"cdefg"[..], false),
+        (12, &b"hijk"[..], true),
+    ] {
+        sender
+            .send(
+                rsi_ssh_protocol::rpc::encode_tail(offset, bytes).unwrap(),
+                eof,
+            )
+            .await
+            .unwrap();
+    }
+    tail.finished().await.unwrap();
+    let read = tail.read_from(1).unwrap();
+    assert_eq!(read.bytes, b"efghijk");
+    assert_eq!(
+        (read.oldest_offset, read.next_offset, read.lossy),
+        (9, 16, true)
+    );
+    assert_eq!(tail.read_from(12).unwrap().bytes, b"hijk");
+    let peek = tail.peek_tail(5).unwrap();
+    assert_eq!(peek.bytes, b"ghijk");
+    assert_eq!(
+        (peek.oldest_offset, peek.next_offset, peek.lossy),
+        (11, 16, true)
+    );
+    assert!(tail.read_from(17).is_err());
+}
+
+#[tokio::test]
+async fn invalid_capture_offset_retires_the_connection() {
+    use rsi_process::ProcessOutput;
+    for bad_offset in [3, u64::MAX] {
+        let (client, helper, _incoming) = pair();
+        let id = StreamId::new(1, 1).unwrap();
+        let mut sender = helper.open_sender(id).unwrap();
+        let tail = output::Tail::spawn(
+            client.transport.open_receiver(id).unwrap(),
+            7,
+            client.clone(),
+        );
+        sender
+            .send(rsi_ssh_protocol::rpc::encode_tail(2, b"ab").unwrap(), false)
+            .await
+            .unwrap();
+        let mut packet = bad_offset.to_be_bytes().to_vec();
+        packet.push(42);
+        sender.send(packet, true).await.unwrap();
+        assert_eq!(tail.finished().await, Err(ProcessError::OutcomeUnknown));
+        assert_eq!(tail.read_from(0), Err(ProcessError::OutcomeUnknown));
+        assert!(client.is_closed());
+    }
+}

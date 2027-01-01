@@ -1,6 +1,6 @@
 use super::{Arc, ProcessConnection, ProcessError, ReceiveStream, Result, invalid};
-use rsi_process::{DuplexRead, ProcessOutput, ProcessRead};
-use std::{collections::VecDeque, sync::Mutex};
+use rsi_process::{DuplexRead, OutputTail, ProcessOutput, ProcessRead};
+use std::sync::Mutex;
 use tokio::sync::watch;
 fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     value
@@ -9,15 +9,13 @@ fn lock<T>(value: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 #[derive(Debug)]
 struct Capture {
-    bytes: VecDeque<u8>,
-    next: u64,
+    tail: OutputTail,
     error: Option<ProcessError>,
 }
 #[derive(Debug)]
 pub(super) struct Tail {
     changes: rsi_process::OutputChanges,
     capture: Mutex<Capture>,
-    maximum: usize,
     done: watch::Sender<Option<Result<()>>>,
 }
 impl Tail {
@@ -26,11 +24,9 @@ impl Tail {
         let tail = Arc::new(Self {
             changes: rsi_process::OutputChanges::default(),
             capture: Mutex::new(Capture {
-                bytes: VecDeque::new(),
-                next: 0,
+                tail: OutputTail::new(maximum),
                 error: None,
             }),
-            maximum,
             done,
         });
         let retained = tail.clone();
@@ -45,32 +41,11 @@ impl Tail {
                     if chunk.bytes == [1] && chunk.eof {
                         return Err(ProcessError::Io("target captured stream failed".into()));
                     }
-                    let (offset, bytes) = rsi_ssh_protocol::rpc::decode_tail(&chunk.bytes)
-                        .map_err(|_| client.malformed())?;
-                    {
-                        let mut capture = lock(&retained.capture);
-                        if offset < capture.next {
-                            return Err(client.malformed());
-                        }
-                        if offset > capture.next {
-                            capture.bytes.clear();
-                        }
-                        if bytes.len() >= retained.maximum {
-                            capture.bytes.clear();
-                            capture
-                                .bytes
-                                .extend(&bytes[bytes.len() - retained.maximum..]);
-                        } else {
-                            let excess = capture
-                                .bytes
-                                .len()
-                                .saturating_add(bytes.len())
-                                .saturating_sub(retained.maximum);
-                            capture.bytes.drain(..excess);
-                            capture.bytes.extend(bytes);
-                        }
-                        capture.next = offset + bytes.len() as u64;
-                    }
+                    rsi_ssh_protocol::rpc::append_tail(
+                        &chunk.bytes,
+                        &mut lock(&retained.capture).tail,
+                    )
+                    .map_err(|_| client.malformed())?;
                     retained.changes.notify();
                     if chunk.eof {
                         return Ok(());
@@ -106,41 +81,14 @@ impl ProcessOutput for Tail {
         if let Some(error) = &capture.error {
             return Err(error.clone());
         }
-        let oldest = capture.next - capture.bytes.len() as u64;
-        if offset > capture.next {
-            return Err(invalid());
-        }
-        let skip = usize::try_from(offset.saturating_sub(oldest)).map_err(|_| invalid())?;
-        Ok(ProcessRead {
-            bytes: capture.bytes.iter().skip(skip).copied().collect(),
-            oldest_offset: oldest,
-            next_offset: capture.next,
-            lossy: offset < oldest,
-            full_output: None,
-        })
+        capture.tail.read_from(offset)
     }
     fn peek_tail(&self, maximum: usize) -> Result<ProcessRead> {
-        if !(1..=32768).contains(&maximum) {
-            return Err(invalid());
-        }
         let capture = lock(&self.capture);
         if let Some(error) = &capture.error {
             return Err(error.clone());
         }
-        let length = capture.bytes.len().min(maximum);
-        let oldest = capture.next - length as u64;
-        Ok(ProcessRead {
-            bytes: capture
-                .bytes
-                .iter()
-                .skip(capture.bytes.len().saturating_sub(maximum))
-                .copied()
-                .collect(),
-            oldest_offset: oldest,
-            next_offset: capture.next,
-            lossy: oldest != 0,
-            full_output: None,
-        })
+        capture.tail.peek_tail(maximum)
     }
 }
 #[derive(Debug)]
