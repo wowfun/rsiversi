@@ -1,7 +1,7 @@
 //! Shared bounded queue projection and exact-envelope reconciliation.
 use rsi_agent_session_protocol::{
     AgentControlRecord, AgentControlRecordBody as Body, AgentMessageContent,
-    AgentMessageSourceKind, MessageId, MessageOptions, QueueMutationReceipt, QueueMutationRequest,
+    AgentMessageSourceKind, FrozenQueueMutation, MessageId, MessageOptions, QueueMutationReceipt,
     QueueSlot, QueueSlotId, TurnId,
 };
 use rsi_agent_store_protocol::StorePendingMessage;
@@ -238,19 +238,16 @@ impl QueueProjection {
 /// Checks a lookup against the frozen edit. Only an explicit retry can replay it.
 pub async fn reconcile_queue(
     handle: &dyn SessionHandle,
-    request: &QueueMutationRequest,
+    edit: &FrozenQueueMutation,
     retry: bool,
 ) -> Result<Option<QueueMutationReceipt>> {
-    match handle.queue_mutation_status(&request.operation_id).await? {
-        Some(receipt) => {
-            receipt
-                .validate_for(request)
-                .map_err(|_| SessionError::QueueOutcomeUnknown {
-                    operation_id: request.operation_id.clone(),
-                })?;
-            Ok(Some(receipt))
-        }
-        None if retry => handle.mutate_queue(request.clone()).await.map(Some),
+    let operation = &edit.request().operation_id;
+    match handle.queue_mutation_status(operation).await? {
+        Some(receipt) if receipt.matches(edit) => Ok(Some(receipt)),
+        Some(_) => Err(SessionError::QueueOutcomeUnknown {
+            operation_id: operation.clone(),
+        }),
+        None if retry => handle.mutate_queue(edit.clone()).await.map(Some),
         None => Ok(None),
     }
 }

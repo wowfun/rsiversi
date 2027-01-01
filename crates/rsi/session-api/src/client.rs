@@ -1161,16 +1161,14 @@ impl SessionHandle for Handle {
     }
     async fn mutate_queue(
         &self,
-        request: rsi_agent_session_protocol::QueueMutationRequest,
+        edit: rsi_agent_session_protocol::FrozenQueueMutation,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::QueueMutationReceipt> {
-        request
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
+        let request = edit.request();
         let unknown = || SessionError::QueueOutcomeUnknown {
             operation_id: request.operation_id.clone(),
         };
         let result: rsi_session_protocol::Result<rsi_agent_session_protocol::QueueMutationReceipt> =
-            self.call(Operation::MutateQueue, &request).await;
+            self.call(Operation::MutateQueue, request).await;
         let receipt = match result {
             Ok(receipt) => receipt,
             Err(
@@ -1179,7 +1177,7 @@ impl SessionHandle for Handle {
             ) => return Err(unknown()),
             Err(error) => return Err(error),
         };
-        if receipt.validate_for(&request).is_err() {
+        if receipt.validate().is_err() || !receipt.matches(&edit) {
             return Err(unknown());
         }
         Ok(receipt)

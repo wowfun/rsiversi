@@ -1,8 +1,8 @@
 //! Queue editing shares admission with both `NextTurn` and safe-boundary `NextStep` claims.
 use super::*;
 use rsi_agent_session_protocol::{
-    MessageDelivery, QueueMutation, QueueMutationOutcome as Outcome, QueueMutationReceipt,
-    QueueMutationRejection as Rejection, QueueMutationRequest, QueueOperationId,
+    FrozenQueueMutation, MessageDelivery, QueueMutation, QueueMutationOutcome as Outcome,
+    QueueMutationReceipt, QueueMutationRejection as Rejection, QueueOperationId,
     QueueResumeReceipt, QueueResumeRequest,
 };
 use rsi_agent_store_protocol::{StoreQueueReceipt, StoreSessionWatermarks};
@@ -116,12 +116,10 @@ impl AgentKernel {
     pub(super) async fn mutate_queue_owned(
         &self,
         session: &SessionId,
-        request: QueueMutationRequest,
+        edit: FrozenQueueMutation,
         execution: Option<rsi_execution::ExecutionLease>,
     ) -> TurnResult<QueueMutationReceipt> {
-        let fingerprint = request
-            .fingerprint()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
+        let (request, fingerprint) = edit.into_parts();
         let admission = self.inner.submission_admission.acquire(session).await?;
         if let Some(receipt) = self
             .read_queue_receipt(session, &request.operation_id)

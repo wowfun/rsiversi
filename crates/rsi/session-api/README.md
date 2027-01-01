@@ -493,12 +493,14 @@ are unavailable through the wire. See the [Session checks](../session/README.md)
 
 `mutate-queue` is a Data mutation with an 8 MiB request and 8 KiB reply ceiling;
 `queue-mutation-status` is a Control read with 8 KiB bounds. Both use the existing
-Session ID and grants. Replacement content uses the same media
+Session ID and grants. The server freezes the decoded request before dispatch.
+The client retains its own [frozen edit](../../rsi-agent/session-protocol/README.md)
+across the call. Replacement content uses the same media
 and captured-reference verification as submission. The client validates the
 receipt's operation, request fingerprint, slot and predecessor, and treats an
-untrustworthy mutation reply as an unknown outcome. It retains the frozen request
-for status lookup or an explicit identical retry; transport never invents a new
-operation or replays a mutation automatically.
+untrustworthy mutation reply as an unknown outcome. The caller can use the same
+edit for status lookup or an explicit identical retry. Transport never invents a
+new operation or replays a mutation automatically.
 `resume-queue` v1 is a Control mutation with an 8 KiB request and reply.
 Send `{operation_id, expected_control_seq}` to the Session ID under its write
 grant. The reply repeats these fields and supplies the committed

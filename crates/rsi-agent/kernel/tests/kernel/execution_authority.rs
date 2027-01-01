@@ -267,14 +267,16 @@ async fn ssh_queue_successor_uses_editor_lease_and_receipt_retry_cannot_rebind_i
                 text: "edited".into(),
             }],
         },
-    };
+    }
+    .freeze()
+    .unwrap();
     assert!(matches!(
         kernel.mutate_queue(&session, request.clone(), None).await,
         Err(TurnError::ExecutionUnavailable)
     ));
     assert!(
         kernel
-            .queue_mutation_status(&session, &request.operation_id)
+            .queue_mutation_status(&session, &request.request().operation_id)
             .await
             .unwrap()
             .is_none()

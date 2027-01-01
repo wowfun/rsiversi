@@ -1227,7 +1227,7 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
     async fn mutate_queue(
         &self,
         session: &SessionId,
-        request: rsi_agent_session_protocol::QueueMutationRequest,
+        request: rsi_agent_session_protocol::FrozenQueueMutation,
         execution: Option<rsi_execution::ExecutionLease>,
     ) -> Result<rsi_agent_session_protocol::QueueMutationReceipt> {
         let _ = (session, request, execution);

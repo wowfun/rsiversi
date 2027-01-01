@@ -251,7 +251,9 @@ pub async fn assert_session_contract(
         slot_id: rsi_agent_session_protocol::QueueSlotId::new(message_id.as_str()).unwrap(),
         expected_message_id: message_id.clone(),
         mutation: rsi_agent_session_protocol::QueueMutation::Withdraw,
-    };
+    }
+    .freeze()
+    .unwrap();
     let rejected = handle.mutate_queue(queue_request.clone()).await.unwrap();
     assert!(matches!(
         rejected.outcome,
@@ -266,7 +268,7 @@ pub async fn assert_session_contract(
     );
     assert_eq!(
         handle
-            .queue_mutation_status(&queue_request.operation_id)
+            .queue_mutation_status(&queue_request.request().operation_id)
             .await
             .unwrap(),
         Some(rejected)

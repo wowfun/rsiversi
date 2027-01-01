@@ -1392,9 +1392,9 @@ pub trait SessionHandle: fmt::Debug + Send + Sync + 'static {
     /// Success binds the receipt to this exact request, including its fingerprint.
     async fn mutate_queue(
         &self,
-        request: rsi_agent_session_protocol::QueueMutationRequest,
+        request: rsi_agent_session_protocol::FrozenQueueMutation,
     ) -> Result<rsi_agent_session_protocol::QueueMutationReceipt>;
-    /// Looks up the original operation after an unknown reply, including after restart.
+    /// Returns the validated receipt for this operation after an unknown reply, even after restart.
     async fn queue_mutation_status(
         &self,
         operation: &rsi_agent_session_protocol::QueueOperationId,

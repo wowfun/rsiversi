@@ -47,10 +47,10 @@ fn request() -> QueueMutationRequest {
     }
 }
 fn receipt() -> QueueMutationReceipt {
-    let request = request();
+    let (request, request_fingerprint) = request().freeze().unwrap().into_parts();
     QueueMutationReceipt {
-        operation_id: request.operation_id.clone(),
-        request_fingerprint: request.fingerprint().unwrap(),
+        operation_id: request.operation_id,
+        request_fingerprint,
         slot_id: request.slot_id,
         expected_message_id: request.expected_message_id,
         control_seq: 4,
@@ -63,7 +63,7 @@ fn receipt() -> QueueMutationReceipt {
 
 #[tokio::test]
 async fn queue_mutation_rejects_foreign_or_malformed_replies_without_implicit_replay() {
-    for change in 0..9 {
+    for change in 0..11 {
         let (remote, _, handle) = fixture().await;
         let mut reply = envelope(serde_json::to_value(receipt()).unwrap());
         match change {
@@ -76,12 +76,14 @@ async fn queue_mutation_rejects_foreign_or_malformed_replies_without_implicit_re
             6 => reply["body"]["outcome"]["message_id"] = json!("foreign"),
             7 => reply["body"]["outcome"] = json!({"result":"withdrawn"}),
             8 => reply["body"]["extra"] = json!(true),
+            9 => reply["body"]["control_seq"] = json!(0),
+            10 => reply["body"]["outcome"]["accepted_control_seq"] = json!(4),
             _ => unreachable!(),
         }
         remote.reply(&reply);
         let before = remote.calls.load(Ordering::SeqCst);
         assert!(
-            matches!(handle.mutate_queue(request()).await,Err(SessionError::QueueOutcomeUnknown {operation_id}) if operation_id.as_str()=="edit"),
+            matches!(handle.mutate_queue(request().freeze().unwrap()).await,Err(SessionError::QueueOutcomeUnknown {operation_id}) if operation_id.as_str()=="edit"),
             "case {change}"
         );
         assert_eq!(remote.calls.load(Ordering::SeqCst), before + 1);
@@ -137,5 +139,11 @@ async fn queue_status_absence_is_read_only_and_success_binds_the_exact_request()
             .is_none()
     );
     remote.reply(&envelope(json!(receipt())));
-    assert_eq!(handle.mutate_queue(request()).await.unwrap(), receipt());
+    assert_eq!(
+        handle
+            .mutate_queue(request().freeze().unwrap())
+            .await
+            .unwrap(),
+        receipt()
+    );
 }

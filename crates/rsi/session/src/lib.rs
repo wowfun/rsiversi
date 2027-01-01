@@ -2647,14 +2647,12 @@ impl SessionHandle for LocalSessionHandle {
 
     async fn mutate_queue(
         &self,
-        request: rsi_agent_session_protocol::QueueMutationRequest,
+        edit: rsi_agent_session_protocol::FrozenQueueMutation,
     ) -> Result<rsi_agent_session_protocol::QueueMutationReceipt> {
         use rsi_agent_session_protocol::QueueMutation;
         let _admission = self.admit_mutation()?;
         let _activity = self.begin_activity()?;
-        request
-            .validate()
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
+        let request = edit.request();
         self.reconcile_fresh_read().await?;
         let (execution, _publications) = match &request.mutation {
             QueueMutation::Withdraw => (None, Vec::new()),
@@ -2694,7 +2692,7 @@ impl SessionHandle for LocalSessionHandle {
         let result = self
             .services
             .turns
-            .mutate_queue(self.session_id(), request, execution)
+            .mutate_queue(self.session_id(), edit, execution)
             .await
             .map_err(map_turn_error);
         if result.is_ok()

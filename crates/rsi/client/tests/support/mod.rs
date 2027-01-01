@@ -96,7 +96,7 @@ impl SessionHandle for Handle {
     }
     async fn mutate_queue(
         &self,
-        _: rsi_agent_session_protocol::QueueMutationRequest,
+        _: rsi_agent_session_protocol::FrozenQueueMutation,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::QueueMutationReceipt> {
         panic!("queue mutation outside this fixture's behavior")
     }

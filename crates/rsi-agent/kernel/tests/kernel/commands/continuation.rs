@@ -2066,7 +2066,7 @@ async fn queue_replace_does_not_resupersede_and_withdraw_wakes_existing_automati
         };
         fixture
             .kernel
-            .mutate_queue(&fixture.session_id, request, None)
+            .mutate_queue(&fixture.session_id, request.freeze().unwrap(), None)
             .await
             .unwrap();
         assert!(futures_util::poll!(idle.as_mut()).is_pending());
@@ -2088,7 +2088,9 @@ async fn queue_replace_does_not_resupersede_and_withdraw_wakes_existing_automati
                     slot_id: QueueSlotId::new("human-blocker").unwrap(),
                     expected_message_id: MessageId::new("edited-human").unwrap(),
                     mutation: QueueMutation::Withdraw,
-                },
+                }
+                .freeze()
+                .unwrap(),
                 None,
             )
             .await

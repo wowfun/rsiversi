@@ -504,7 +504,7 @@ impl TurnService for AgentKernel {
     async fn mutate_queue(
         &self,
         session: &SessionId,
-        request: rsi_agent_session_protocol::QueueMutationRequest,
+        request: rsi_agent_session_protocol::FrozenQueueMutation,
         execution: Option<rsi_execution::ExecutionLease>,
     ) -> TurnResult<rsi_agent_session_protocol::QueueMutationReceipt> {
         self.mutate_queue_owned(session, request, execution).await

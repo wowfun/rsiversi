@@ -1,7 +1,7 @@
 use super::*;
 use rsi_agent_session_protocol::AgentControlRecord;
 use rsi_agent_session_protocol::{
-    MessageDelivery, QueueMutation, QueueMutationOutcome as Outcome,
+    FrozenQueueMutation, MessageDelivery, QueueMutation, QueueMutationOutcome as Outcome,
     QueueMutationRejection as Rejection, QueueMutationRequest, QueueOperationId, QueueSlotId,
 };
 use rsi_agent_store_protocol::{AtomicAgentCommit, AtomicSessionAppend, MailboxRead};
@@ -11,13 +11,15 @@ fn edit(
     slot: &str,
     expected: &str,
     mutation: QueueMutation,
-) -> QueueMutationRequest {
+) -> FrozenQueueMutation {
     QueueMutationRequest {
         operation_id: QueueOperationId::new(operation).unwrap(),
         slot_id: QueueSlotId::new(slot).unwrap(),
         expected_message_id: MessageId::new(expected).unwrap(),
         mutation,
     }
+    .freeze()
+    .unwrap()
 }
 fn replace(id: &str) -> QueueMutation {
     QueueMutation::Replace {
@@ -501,10 +503,16 @@ async fn queue_concurrent_operation_ids_serialize_through_cancelled_commit_waite
             } else {
                 Some(first)
             };
-            let mut retry = request.clone();
-            if change_request {
-                retry.mutation = replace("different-successor");
-            }
+            let retry = if change_request {
+                QueueMutationRequest {
+                    mutation: replace("different-successor"),
+                    ..request.request().clone()
+                }
+                .freeze()
+                .unwrap()
+            } else {
+                request.clone()
+            };
             let mut second = Box::pin(kernel.mutate_queue(&session, retry, None));
             // Poll the competitor while the original Store commit is definitely unapplied.
             assert!(futures_util::poll!(second.as_mut()).is_pending());
@@ -512,7 +520,7 @@ async fn queue_concurrent_operation_ids_serialize_through_cancelled_commit_waite
             store.release_agent_commit_before_apply();
             let second_result = second.await;
             let receipt = kernel
-                .queue_mutation_status(&session, &request.operation_id)
+                .queue_mutation_status(&session, &request.request().operation_id)
                 .await
                 .unwrap()
                 .unwrap();
@@ -679,7 +687,7 @@ async fn queue_replace_preserves_position_old_identity_and_receipts_across_resta
             .unwrap();
         assert!(matches!(receipt.outcome, Outcome::Replaced { .. }));
         let changed = store
-            .read_queue_slot(&session, &request.slot_id)
+            .read_queue_slot(&session, &request.request().slot_id)
             .await
             .unwrap()
             .unwrap();
@@ -695,8 +703,12 @@ async fn queue_replace_preserves_position_old_identity_and_receipts_across_resta
                 .unwrap(),
             receipt
         );
-        let mut different = request.clone();
-        different.mutation = replace("different");
+        let different = QueueMutationRequest {
+            mutation: replace("different"),
+            ..request.request().clone()
+        }
+        .freeze()
+        .unwrap();
         assert!(matches!(
             kernel.mutate_queue(&session, different, None).await,
             Err(TurnError::QueueOperationConflict)
@@ -760,7 +772,7 @@ async fn queue_replace_preserves_position_old_identity_and_receipts_across_resta
         let worker = restarted.start_workers();
         assert_eq!(
             restarted
-                .queue_mutation_status(&session, &request.operation_id)
+                .queue_mutation_status(&session, &request.request().operation_id)
                 .await
                 .unwrap(),
             Some(receipt.clone())
@@ -1141,7 +1153,7 @@ async fn queue_edits_and_receipt_replay_survive_many_rejections_and_recovery() {
     assert_eq!(withdrawn.outcome, Outcome::Withdrawn);
     assert_eq!(
         restarted
-            .queue_mutation_status(&session, &new.operation_id)
+            .queue_mutation_status(&session, &new.request().operation_id)
             .await
             .unwrap(),
         Some(withdrawn)

@@ -696,7 +696,9 @@ ACP and message-driving clients. pending input is discarded and claimed
 input can cancel its Turn. A superseded MessageId is terminal and never redirects
 cancellation to its successor. GUI/TUI Stop remains exact-Turn cancellation.
 
-Every mutation carries a caller-frozen operation identity. `queue_mutation_status`
+Every mutation carries a caller-frozen operation identity. The Kernel accepts
+the [frozen edit](../session-protocol/README.md) and uses its fingerprint for
+both retry comparison and the committed receipt. `queue_mutation_status`
 returns its compact durable receipt after restart. Same identity and fingerprint
 returns the original receipt; a different fingerprint conflicts. Unknown outcomes
 require query or an identical resend, never a new operation identity. Validation,

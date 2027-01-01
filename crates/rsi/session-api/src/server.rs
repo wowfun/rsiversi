@@ -415,10 +415,10 @@ fn handle_operations(
         add!(
             MutateQueue,
             |owner, request: rsi_agent_session_protocol::QueueMutationRequest| async move {
-                request.validate().map_err(|error| {
+                let edit = request.freeze().map_err(|error| {
                     rsi_session_protocol::SessionError::Invalid(error.to_string())
                 })?;
-                owner.mutate_queue(request).await
+                owner.mutate_queue(edit).await
             }
         ),
         add!(

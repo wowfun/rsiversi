@@ -116,18 +116,20 @@ async fn withdraw_durable(
         slot_id: input.queue_slot.id.clone(),
         expected_message_id: input.message_id.clone(),
         mutation: QueueMutation::Withdraw,
-    };
+    }
+    .freeze()
+    .unwrap();
     let receipt = handle.mutate_queue(request.clone()).await.unwrap();
     assert_eq!(
         receipt.outcome,
         rsi_agent_session_protocol::QueueMutationOutcome::Withdrawn
     );
     assert_eq!(handle.mutate_queue(request.clone()).await.unwrap(), receipt);
-    let mut conflict = request;
+    let (mut conflict, _) = request.into_parts();
     conflict.expected_message_id =
         rsi_agent_session_protocol::MessageId::new("different-predecessor").unwrap();
     assert!(matches!(
-        handle.mutate_queue(conflict).await,
+        handle.mutate_queue(conflict.freeze().unwrap()).await,
         Err(rsi_session_protocol::SessionError::QueueOperationConflict)
     ));
     assert_eq!(

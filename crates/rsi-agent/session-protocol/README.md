@@ -927,9 +927,13 @@ positive call ordinal. It also records the sealed Tool's program role for cold
 validation. A program-origin intent must be Callable. Model-source supersession
 remains specific to Conversation calls and cannot supersede program calls.
 
-Queue mutation fingerprints hash the canonical closed envelope while counting its
-encoded bytes in one pass. Shape and content limits apply before hashing; the
-streaming writer enforces the same request byte limit without retaining JSON.
+`QueueMutationRequest::freeze` validates the caller's edit and returns an
+immutable `FrozenQueueMutation`. Shape and content limits apply before hashing.
+One streaming pass over the canonical closed envelope computes the fingerprint
+and enforces its encoded byte limit without retaining JSON. Only the request
+crosses the wire. Each receiving boundary freezes the decoded edit independently.
+The same frozen value binds a receipt or transfers its request and fingerprint
+together to the Kernel.
 ## Step Tool selection
 
 `StepPrepared` records the bounded, sorted names admitted by the complete

@@ -1,8 +1,8 @@
 //! Pending-only queue actions and a modal editor that leaves the composer untouched.
 use super::*;
 use rsi_agent_session_protocol::{
-    AgentMessage, AgentMessageContent, QueueMutation, QueueMutationOutcome, QueueMutationReceipt,
-    QueueMutationRequest, QueueOperationId,
+    AgentMessage, AgentMessageContent, FrozenQueueMutation, QueueMutation, QueueMutationOutcome,
+    QueueMutationReceipt, QueueMutationRequest, QueueOperationId,
 };
 use rsi_agent_store_protocol::StorePendingMessage;
 use termina::event::{KeyCode, Modifiers};
@@ -18,7 +18,7 @@ pub(super) struct Edit {
 pub(super) struct Pending {
     owner: Arc<dyn SessionHandle>,
     header: Arc<SessionHeader>,
-    request: Arc<QueueMutationRequest>,
+    edit: Arc<FrozenQueueMutation>,
     rejected: bool,
 }
 
@@ -216,11 +216,10 @@ impl Client {
                 expected_message_id: selected.message_id,
                 mutation,
             };
-            request.validate().map_err(error)?;
             Ok::<_, Box<dyn std::error::Error + Send + Sync>>(Pending {
                 owner: self.handle.clone(),
                 header: self.state.header.clone(),
-                request: Arc::new(request),
+                edit: Arc::new(request.freeze().map_err(error)?),
                 rejected: false,
             })
         })();
@@ -257,7 +256,7 @@ impl Client {
         self.state.menu = Some(Menu {
             title: format!(
                 "Queue operation {} · {}",
-                pending.request.operation_id,
+                pending.edit.request().operation_id,
                 pending.header.session_id()
             ),
             selected: 0,
@@ -300,21 +299,16 @@ impl Client {
                     ));
                 }
                 let receipt = if reconcile {
-                    rsi_client::reconcile_queue(pending.owner.as_ref(), &pending.request, retry)
+                    rsi_client::reconcile_queue(pending.owner.as_ref(), &pending.edit, retry)
                         .await?
                 } else {
-                    Some(
-                        pending
-                            .owner
-                            .mutate_queue((*pending.request).clone())
-                            .await?,
-                    )
+                    Some(pending.owner.mutate_queue((*pending.edit).clone()).await?)
                 };
                 Ok(receipt)
             }
             .await;
             Ok(Update::QueueSettled(
-                pending.request.operation_id.clone(),
+                pending.edit.request().operation_id.clone(),
                 result,
                 !reconcile,
             ))
@@ -329,7 +323,7 @@ impl Client {
         if self
             .queue_pending
             .as_ref()
-            .is_none_or(|pending| &pending.request.operation_id != operation)
+            .is_none_or(|pending| &pending.edit.request().operation_id != operation)
         {
             return;
         }

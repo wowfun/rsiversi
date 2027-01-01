@@ -832,10 +832,12 @@ do not gain this deployment-wide operation. Each call reads a fresh snapshot
 under the caller's current protection and execution-location authority.
 
 Every Session transport implements queue mutation and receipt lookup explicitly.
-A successful `SessionHandle::mutate_queue` result is bound to the full request.
+`SessionHandle::mutate_queue` takes the [frozen edit](../../rsi-agent/session-protocol/README.md)
+through local admission and binds success to the full request.
 The Kernel creates this receipt and the remote adapter verifies the wire
-reply. Lookup has only the operation identity. Its caller compares the
-receipt against the frozen edit before accepting it.
+reply. The transport validates a lookup result against the operation ID
+and the receipt's shape. Its caller compares that receipt against the
+frozen edit before accepting it.
 
 `SessionSourceContract` is a server-only capability bound to one actual Session
 UI target and authenticated origin. Each acquisition returns its current Header,

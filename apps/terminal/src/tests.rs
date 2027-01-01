@@ -490,11 +490,12 @@ impl SessionHandle for UnknownThenAcceptedHandle {
     }
     async fn mutate_queue(
         &self,
-        request: rsi_agent_session_protocol::QueueMutationRequest,
+        edit: rsi_agent_session_protocol::FrozenQueueMutation,
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::QueueMutationReceipt> {
         use rsi_agent_session_protocol::{
             QueueMutation, QueueMutationOutcome as Outcome, QueueMutationReceipt,
         };
+        let (request, request_fingerprint) = edit.into_parts();
         let mut calls = self.queue_requests.lock().unwrap();
         calls.push(request.clone());
         let outcome = match &request.mutation {
@@ -514,7 +515,7 @@ impl SessionHandle for UnknownThenAcceptedHandle {
         };
         let receipt = QueueMutationReceipt {
             operation_id: request.operation_id.clone(),
-            request_fingerprint: request.fingerprint().unwrap(),
+            request_fingerprint,
             slot_id: request.slot_id,
             expected_message_id: request.expected_message_id,
             control_seq: 4,

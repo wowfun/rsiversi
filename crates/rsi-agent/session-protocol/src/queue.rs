@@ -114,7 +114,7 @@ impl QueueMutation {
     }
 }
 
-/// Frozen idempotent envelope; Session authority is supplied separately.
+/// Queue edit wire envelope. Session authority is supplied separately.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -128,16 +128,27 @@ pub struct QueueMutationRequest {
     /// Complete immutable mutation intent.
     pub mutation: QueueMutation,
 }
-impl QueueMutationRequest {
-    /// Validates external/durable input shape before admission.
-    pub fn validate(&self) -> Result<()> {
-        self.validate_shape()?;
-        if matches!(self.mutation, QueueMutation::Replace { .. }) {
-            crate::bounded_compact_json_len(self, crate::MAXIMUM_SESSION_FACT_BYTES)?;
-        }
-        Ok(())
+
+/// Validated queue edit and its locally computed receipt binding.
+#[derive(Clone, Debug)]
+pub struct FrozenQueueMutation {
+    request: QueueMutationRequest,
+    fingerprint: String,
+}
+impl FrozenQueueMutation {
+    /// Borrows the exact edit for dispatch or content authorization.
+    pub fn request(&self) -> &QueueMutationRequest {
+        &self.request
     }
-    fn validate_shape(&self) -> Result<()> {
+
+    /// Transfers the edit and matching fingerprint to the Kernel.
+    pub fn into_parts(self) -> (QueueMutationRequest, String) {
+        (self.request, self.fingerprint)
+    }
+}
+impl QueueMutationRequest {
+    /// Validates shape and hashes the bounded canonical envelope in one pass.
+    pub fn freeze(self) -> Result<FrozenQueueMutation> {
         if self.mutation.new_message_id() == Some(&self.expected_message_id) {
             return Err(SessionError::Invalid(
                 "queue successor must have a new MessageId".into(),
@@ -146,18 +157,16 @@ impl QueueMutationRequest {
         if let QueueMutation::Replace { content, .. } = &self.mutation {
             crate::validate_message_content(content, crate::MAXIMUM_TURN_TEXT_BYTES)?;
         }
-        Ok(())
-    }
-    /// Canonical closed-envelope digest without a second retained payload buffer.
-    pub fn fingerprint(&self) -> Result<String> {
         rsi_counters::observe!(Fingerprinting);
-        self.validate_shape()?;
         rsi_counters::observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(b"rsi.queue-mutation.v1\0");
-        crate::write_bounded_compact_json(&mut hash, self, crate::MAXIMUM_SESSION_FACT_BYTES)
+        crate::write_bounded_compact_json(&mut hash, &self, crate::MAXIMUM_SESSION_FACT_BYTES)
             .map_err(|error| SessionError::Invalid(error.to_string()))?;
-        Ok(hex::encode(hash.finalize()))
+        Ok(FrozenQueueMutation {
+            request: self,
+            fingerprint: hex::encode(hash.finalize()),
+        })
     }
 }
 
@@ -234,9 +243,9 @@ pub struct QueueMutationReceipt {
     pub outcome: QueueMutationOutcome,
 }
 impl QueueMutationReceipt {
-    /// Checks a reply against the complete frozen caller intent, including its outcome shape.
-    pub fn validate_for(&self, request: &QueueMutationRequest) -> Result<()> {
-        self.validate()?;
+    /// Compares a validated receipt to the original edit, including the intended successor.
+    pub fn matches(&self, edit: &FrozenQueueMutation) -> bool {
+        let request = edit.request();
         let outcome_matches = match (&request.mutation, &self.outcome) {
             (_, QueueMutationOutcome::Rejected { .. })
             | (QueueMutation::Withdraw, QueueMutationOutcome::Withdrawn) => true,
@@ -257,17 +266,11 @@ impl QueueMutationReceipt {
             ) => new_message_id == message_id && expected_turn_id == bound_turn_id,
             _ => false,
         };
-        if !outcome_matches
-            || self.operation_id != request.operation_id
-            || self.request_fingerprint != request.fingerprint()?
-            || self.slot_id != request.slot_id
-            || self.expected_message_id != request.expected_message_id
-        {
-            return Err(SessionError::Invalid(
-                "queue receipt differs from the frozen request".into(),
-            ));
-        }
-        Ok(())
+        outcome_matches
+            && self.operation_id == request.operation_id
+            && self.request_fingerprint == edit.fingerprint
+            && self.slot_id == request.slot_id
+            && self.expected_message_id == request.expected_message_id
     }
     /// Revalidates a decoded receipt independently of Store graph checks.
     pub fn validate(&self) -> Result<()> {
@@ -321,14 +324,13 @@ mod tests {
                 expected_message_id: MessageId::new(id.as_str()).unwrap(),
                 mutation,
             };
-            request.validate().unwrap();
+            request.clone().freeze().unwrap();
             assert!(
                 serde_json::to_vec(&request).unwrap().len() <= crate::MAXIMUM_SESSION_FACT_BYTES
             );
             if let Some(successor) = request.mutation.new_message_id() {
                 request.expected_message_id = successor.clone();
-                assert!(request.validate().is_err());
-                assert!(request.fingerprint().is_err());
+                assert!(request.freeze().is_err());
             }
         }
     }
@@ -346,19 +348,22 @@ mod tests {
                 }],
             },
         };
-        let first = request.fingerprint().unwrap();
-        let decoded: QueueMutationRequest =
-            serde_json::from_str(&serde_json::to_string(&request).unwrap()).unwrap();
-        assert_eq!(first, decoded.fingerprint().unwrap());
+        let wire = serde_json::to_string(&request).unwrap();
+        let decoded: QueueMutationRequest = serde_json::from_str(&wire).unwrap();
+        let first = decoded.freeze().unwrap();
+        assert_eq!(serde_json::to_string(first.request()).unwrap(), wire);
+        let (original, fingerprint) = first.into_parts();
+        assert_eq!(original, request);
+        assert_eq!(fingerprint, request.clone().freeze().unwrap().fingerprint);
         request.expected_message_id = MessageId::new("different").unwrap();
-        assert_ne!(first, request.fingerprint().unwrap());
+        assert_ne!(fingerprint, request.clone().freeze().unwrap().fingerprint);
         request.expected_message_id = MessageId::new("next").unwrap();
-        assert!(request.validate().is_err());
+        assert!(request.clone().freeze().is_err());
         request.expected_message_id = MessageId::new("initial").unwrap();
         if let QueueMutation::Replace { content, .. } = &mut request.mutation {
             content.clear();
         }
-        assert!(request.validate().is_err());
+        assert!(request.freeze().is_err());
     }
     #[test]
     fn largest_queue_receipt_fits_the_storage_limit() {
@@ -422,13 +427,15 @@ mod tests {
         let mut hash = Sha256::new();
         hash.update(b"rsi.queue-mutation.v1\0");
         hash.update(serde_json::to_vec(&request).unwrap());
-        assert_eq!(request.fingerprint().unwrap(), hex::encode(hash.finalize()));
+        assert_eq!(
+            request.clone().freeze().unwrap().fingerprint,
+            hex::encode(hash.finalize())
+        );
         if let QueueMutation::Replace { content, .. } = &mut request.mutation {
             *content = vec![AgentMessageContent::Text {
                 text: "x".repeat(crate::MAXIMUM_TURN_TEXT_BYTES + 1),
             }];
         }
-        assert!(request.fingerprint().is_err());
-        assert!(request.validate().is_err());
+        assert!(request.freeze().is_err());
     }
 }
