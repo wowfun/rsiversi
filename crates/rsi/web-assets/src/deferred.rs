@@ -283,6 +283,45 @@ impl Read for TreeReader<'_> {
     }
 }
 
+#[test]
+fn changed_bytes_resume_after_the_first_mismatch_with_one_exact_reservation() {
+    let size = 144 * 1024 + 11;
+    let pool = SharedAssetPool::with_budget(rsi_api_protocol::ByteBudget::new(2 * size).unwrap());
+    let mut data = vec![b'a'; size];
+    let first = read_asset_bytes(data.as_slice(), size, &pool, None).unwrap();
+    data[19 * 1024] = b'b';
+    data[size - 1] = b'c';
+    let changed = read_asset_bytes(data.as_slice(), size, &pool, None).unwrap();
+    assert_eq!(pool.used(), 2 * size);
+    assert_eq!(first.bytes.as_bytes()[19 * 1024], b'a');
+    assert_eq!(changed.bytes.as_bytes(), data);
+    drop(changed);
+    assert!(read_asset_bytes(&data[..size - 1], size, &pool, None).is_err());
+    data.push(b'd');
+    assert!(read_asset_bytes(data.as_slice(), size, &pool, None).is_err());
+    assert_eq!(pool.used(), size);
+}
+
+#[test]
+fn stopping_between_resident_chunks_releases_the_candidate() {
+    const CHUNK: usize = 128 * 1024;
+    struct Reader(CancellationToken);
+    impl Read for Reader {
+        fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
+            assert!(!self.0.is_cancelled());
+            assert!(bytes.len() <= CHUNK);
+            bytes.fill(1);
+            self.0.cancel();
+            Ok(bytes.len())
+        }
+    }
+    let pool = SharedAssetPool::new();
+    let stop = CancellationToken::new();
+    let result = read_asset_bytes(Reader(stop.clone()), CHUNK + 1, &pool, Some(&stop));
+    assert!(matches!(result, Err(AssetError::Closed)));
+    assert_eq!(pool.used(), 0);
+}
+
 #[cfg(all(test, unix))]
 #[test]
 fn overlapping_readers_index_only_aliases_and_keep_sharing_after_a_failed_read() {

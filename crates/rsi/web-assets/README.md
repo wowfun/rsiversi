@@ -77,9 +77,12 @@ file entries cannot be symlinks. The portable fallback rejects observed links
 but does not claim Unix descriptor-relative race guarantees.
 
 One tracked preparation worker reads serially, checking retirement between files
-and read chunks. Its byte reservations precede allocation. Withdrawal cancels
-that worker and waits for it; a blocked OS read can exceed cleanup's deadline and
-must not be reported as successful cleanup. Publication occurs only after the
+and read chunks. Reserve the declared size before allocating a new resident
+asset. Keep any prefix already compared with a live asset and the first
+different block, then read the remaining bytes into the same allocation in
+chunks of at most 128 KiB. Withdrawal cancels that worker and waits for it.
+A blocked OS read can exceed cleanup's deadline and must not be reported as
+successful cleanup. Publication occurs only after the
 complete bundle validates. Withdrawal fences escaped lookups; outstanding asset
 bytes retain their leases until delivery ends. The plugin remains RestartRequired.
 

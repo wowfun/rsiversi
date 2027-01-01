@@ -634,11 +634,10 @@ fn read_new_asset(
         .budget
         .reserve(size)
         .map_err(|_| AssetError::Capacity)?;
-    let mut bytes = Vec::with_capacity(size);
-    bytes.extend_from_slice(prefix);
-    bytes.extend_from_slice(mismatch);
-    let read = bytes.len();
-    bytes.resize(size, 0);
+    let mut bytes = vec![0; size];
+    let read = prefix.len() + mismatch.len();
+    bytes[..prefix.len()].copy_from_slice(prefix);
+    bytes[prefix.len()..read].copy_from_slice(mismatch);
     for chunk in bytes[read..].chunks_mut(128 * 1024) {
         if stop.is_some_and(CancellationToken::is_cancelled) {
             return Err(AssetError::Closed);
