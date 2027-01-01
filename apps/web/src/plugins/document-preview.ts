@@ -151,7 +151,8 @@ interface PackedDocument {
 
 export function packDocument(doc:Document, kind:"markdown"|"html", base:string|null, bytes:Uint8Array,
   read:AssetRead, signal:AbortSignal):PackedDocument {
-  if (!base) return {};
+  // Both src and href need a literal '=' in the UTF-8 input.
+  if (!base || (kind === "html" && !bytes.includes(0x3d))) return {};
   const source = new TextDecoder().decode(bytes);
   const remaining = 32 * 1024 * 1024 - bytes.length;
   if (kind === "markdown") {

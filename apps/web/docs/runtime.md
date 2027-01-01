@@ -1005,8 +1005,9 @@ only within that document. Direct HTML dependencies are limited to local stylesh
 classic JavaScript sources. Check the relation, script type and matching
 file extension before deduplicating references. An ineligible element
 cannot suppress a later valid one. A base URL disables collection.
-Static Safe needs no dependency tree or linked file reads. The pane
-keeps the revision's text and gives the opaque renderer one activation
+Static Safe needs no dependency tree or linked file reads. Without an
+attribute assignment delimiter, only the isolated viewer decodes the HTML.
+The pane keeps the revision's text and gives the opaque renderer one activation
 port only if the source from the first possible `script` or `link` tag
 could contain a `script[src]` or `link[href]`.
 Selecting Preview or Source activates discovery and reads once. The pane

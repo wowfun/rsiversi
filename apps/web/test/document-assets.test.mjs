@@ -27,6 +27,13 @@ test("source needs no image reads and only the active rendered revision can reso
   assert.equal(prepare("Ready! No images!",read),undefined);
 });
 
+test("HTML without attribute assignments needs only the viewer to decode it", t => {
+  const bytes = utf8.encode("<html><body><p>说明</p><script>run()</script></body></html>");
+  const decoder = t.mock.method(TextDecoder.prototype, "decode");
+  assert.deepEqual(packDocument(null,"html","report.html",bytes,assert.fail,t.signal),{});
+  assert.equal(decoder.mock.callCount(),0);
+});
+
 test("HTML without link candidates needs neither a dependency parser nor a port", ({signal}) => {
   for (const source of [
     "<p>Report</p>",
