@@ -22,10 +22,9 @@ mod presentation;
 pub use presentation::{PresentationLease, PresentationStatus, SnapshotPin};
 
 #[derive(Debug)]
-pub(crate) struct Owner {
-    pub(crate) stop: CancellationToken,
-    pub(crate) tasks: TaskTracker,
-    admission: Mutex<()>,
+struct Owner {
+    stop: CancellationToken,
+    tasks: TaskTracker,
     changed: watch::Sender<()>,
 }
 impl Default for Owner {
@@ -33,31 +32,32 @@ impl Default for Owner {
         Self {
             stop: CancellationToken::new(),
             tasks: TaskTracker::new(),
-            admission: Mutex::new(()),
             changed: watch::channel(()).0,
         }
     }
 }
+fn admit_task(tasks: &TaskTracker) -> Result<TaskTrackerToken> {
+    // Track before checking closure. These trackers never reopen: either
+    // close observes this token or we reject before starting any work.
+    let token = tasks.token();
+    if tasks.is_closed() {
+        return Err(UiError::Retired);
+    }
+    Ok(token)
+}
+
 impl Owner {
     fn invalidate(&self) -> Result<()> {
-        let _admission = self.admission.lock().expect("UI owner admission poisoned");
-        if self.stop.is_cancelled() {
+        if self.tasks.is_closed() {
             return Err(UiError::Retired);
         }
-        self.changed.send_replace(());
+        let _ = self.changed.send(());
         Ok(())
     }
-    fn admit(&self) -> Result<TaskTrackerToken> {
-        let _admission = self.admission.lock().expect("UI owner admission poisoned");
-        if self.stop.is_cancelled() {
-            return Err(UiError::Retired);
+    fn retire(&self) {
+        if self.tasks.close() {
+            self.stop.cancel();
         }
-        Ok(self.tasks.token())
-    }
-    pub(crate) fn retire(&self) {
-        let _admission = self.admission.lock().expect("UI owner admission poisoned");
-        self.stop.cancel();
-        self.tasks.close();
     }
     async fn drain(&self) {
         self.retire();
@@ -109,7 +109,7 @@ pub struct Ui {
     runtime: RuntimeIdentity,
     execution: Execution,
     state: Mutex<State>,
-    owner: Arc<Owner>,
+    tasks: TaskTracker,
     slots: Arc<Semaphore>,
     changed: watch::Sender<()>,
     presentations: Arc<Semaphore>,
@@ -175,7 +175,7 @@ impl Ui {
             runtime: context.runtime_identity(),
             execution: context.runtime().execution().clone(),
             state: Mutex::new(State::default()),
-            owner: Arc::new(Owner::default()),
+            tasks: TaskTracker::new(),
             slots: Arc::new(Semaphore::new(MAXIMUM_ACTIONS)),
             changed,
             presentations: Arc::new(Semaphore::new(crate::MAXIMUM_PRESENTATIONS)),
@@ -200,7 +200,7 @@ impl Ui {
         if plan.context().runtime_identity() != self.runtime {
             return Err(UiError::Invalid("foreign Runtime UI owner".into()));
         }
-        if self.owner.stop.is_cancelled() {
+        if self.tasks.is_closed() {
             return Err(UiError::Retired);
         }
         Ok(())
@@ -256,7 +256,7 @@ impl Ui {
             },
             |position| {
                 let mut state = self.state.lock().expect("UI state poisoned");
-                if self.owner.stop.is_cancelled() {
+                if self.tasks.is_closed() {
                     return Err(meta(UiError::Retired));
                 }
                 if state.entries.len() >= MAXIMUM_BUNDLES {
@@ -324,7 +324,7 @@ impl Ui {
             },
             |position| {
                 let mut state = self.state.lock().expect("UI state poisoned");
-                if self.owner.stop.is_cancelled() {
+                if self.tasks.is_closed() {
                     return Err(meta(UiError::Retired));
                 }
                 if state.targets.len() >= MAXIMUM_TARGETS {
@@ -362,7 +362,7 @@ impl Ui {
         self.target_id(state, &handle.id)
     }
     fn target_id<'a>(&self, state: &'a State, id: &str) -> Result<&'a Arc<Target>> {
-        if self.owner.stop.is_cancelled() {
+        if self.tasks.is_closed() {
             return Err(UiError::Retired);
         }
         state
@@ -413,7 +413,7 @@ impl Ui {
         maximum: usize,
     ) -> Result<CatalogPage> {
         let state = self.state.lock().expect("UI state poisoned");
-        if self.owner.stop.is_cancelled() {
+        if self.tasks.is_closed() {
             return Err(UiError::Retired);
         }
         let mut declarations = Vec::new();
@@ -562,9 +562,9 @@ impl Ui {
     }
     fn admit(&self, entry: &Arc<Entry>, target: &Arc<Target>) -> Result<Capture> {
         let tokens = (
-            entry.owner.admit()?,
-            target.owner.admit()?,
-            self.owner.admit()?,
+            admit_task(&entry.owner.tasks)?,
+            admit_task(&target.owner.tasks)?,
+            admit_task(&self.tasks)?,
         );
         Ok(Capture {
             entry: entry.clone(),
@@ -735,32 +735,25 @@ impl Ui {
         })
     }
     pub(crate) fn retire(&self) {
-        let state = self.state.lock().expect("UI state poisoned");
-        if self.owner.stop.is_cancelled() {
-            return;
-        }
-        self.owner.retire();
+        let withdrawn = {
+            let mut state = self.state.lock().expect("UI state poisoned");
+            if !self.tasks.close() {
+                return;
+            }
+            std::mem::take(&mut *state)
+        };
         self.slots.close();
-        for entry in state.entries.values() {
+        for entry in withdrawn.entries.values() {
             entry.owner.retire();
         }
-        for target in state.targets.values() {
+        for target in withdrawn.targets.values() {
             target.owner.retire();
         }
-        drop(state);
         self.membership_changed();
     }
     pub(crate) async fn close(&self) {
         self.retire();
-        self.owner.tasks.wait().await;
-        let (entries, targets) = {
-            let mut state = self.state.lock().expect("UI state poisoned");
-            (
-                std::mem::take(&mut state.entries),
-                std::mem::take(&mut state.targets),
-            )
-        };
-        drop((entries, targets));
+        self.tasks.wait().await;
     }
 }
 struct Capture {
@@ -805,4 +798,41 @@ fn validate_names<T>(entries: &[T], name: impl Fn(&T) -> &str) -> Result<()> {
 }
 pub(crate) fn meta(error: impl std::fmt::Display) -> rsi_meta::MetaError {
     rsi_meta::MetaError::Activation(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::{Context as TaskContext, Wake, Waker};
+
+    struct OnCancellation(Arc<Owner>);
+
+    impl Wake for OnCancellation {
+        fn wake(self: Arc<Self>) {
+            assert!(
+                self.0.tasks.is_closed(),
+                "admission was open during cancellation"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_observes_closed_admission_and_drain_waits_for_prior_work() {
+        let owner = Arc::new(Owner::default());
+        let accepted = admit_task(&owner.tasks).unwrap();
+        let waker = Waker::from(Arc::new(OnCancellation(owner.clone())));
+        let mut cancelled = std::pin::pin!(owner.stop.cancelled());
+        assert!(
+            cancelled
+                .as_mut()
+                .poll(&mut TaskContext::from_waker(&waker))
+                .is_pending()
+        );
+        owner.retire();
+        assert!(matches!(admit_task(&owner.tasks), Err(UiError::Retired)));
+        let mut drain = std::pin::pin!(owner.drain());
+        assert!(futures_util::poll!(drain.as_mut()).is_pending());
+        drop(accepted);
+        drain.await;
+    }
 }

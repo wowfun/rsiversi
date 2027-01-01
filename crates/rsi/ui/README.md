@@ -49,8 +49,13 @@ These staleness identities are not authentication credentials.
 
 Admission is nonqueued and occurs before returning a waiter. Dropping a waiter
 never drops admitted work. Both the contribution and target own tracking for
-that work. Withdrawal closes new admission and signals cooperative cancellation;
-cleanup drains admitted actions before releasing their owner. A separately supplied
+that work. Each tracker is one-way. Register a token before reading its
+closed flag so that retirement either waits for the work or prevents it
+from starting. Application shutdown removes registry entries under its
+membership lock and signals the owners after releasing it. Admitted
+operations keep their own target and contribution alive. Withdrawal
+closes admission before signaling cooperative cancellation. Cleanup
+drains admitted actions before releasing their owner. A separately supplied
 presentation cancellation token lets read actions cancel on detail close; it never
 automatically drops an admitted mutation. Handlers retain
 responsibility for mutations already dispatched and must cooperate with owner
