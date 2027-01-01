@@ -1708,7 +1708,10 @@ the answer's Markdown source. Feedback, usage, elapsed time and Branch stay
 at this tail when intermediate work expands. Omit actions with no source.
 Use the [Host branch rule](../../../crates/rsi-agent/session-protocol/README.md#branch-cuts)
 for Branch and the sidebar fork. A crash interruption alone leaves a visible
-but unavailable Branch button. An open Turn has no settled footer.
+but unavailable Branch button. Hover, keyboard focus and tapping that
+button explain the interruption without initiating a branch. Escape
+dismisses the explanation without moving focus. An open Turn has no
+settled footer.
 Message, code and terminal copy buttons confirm the clipboard write in
 place for one second or indicate that it failed. A terminal card uses the
 same clipboard route as the rest of its window, including in side

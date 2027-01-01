@@ -4202,6 +4202,7 @@ Object.assign(window.__E2E__, {
       await checkComposerControls(touch, serverOrigin, locale);
       await checkLightboxZoom(touch, serverOrigin);
       await checkUsageControls(touch, serverOrigin, locale);
+      await checkTerminalFooter(touch, serverOrigin, locale, true);
       await checkReadingArea(touch, serverOrigin, locale);
       await checkHeaderSelection(touch, serverOrigin, locale);
       await checkDecisionControls(touch, serverOrigin, locale);
@@ -26842,10 +26843,10 @@ async function checkRoutedInput(context,origin,locale) {
   } finally { await page.close(); }
 }
 
-async function checkTerminalFooter(context,origin,locale) {
+async function checkTerminalFooter(context,origin,locale,touch=false) {
   const page = await context.newPage();
   try {
-    await page.setViewportSize({width:980,height:870});
+    if (!touch) await page.setViewportSize({width:980,height:870});
     await openWorkbench(page,origin);
     await page.evaluate(async en => {
       const {controller} = window.__E2E__;
@@ -26878,6 +26879,33 @@ async function checkTerminalFooter(context,origin,locale) {
     const disabled = chat.locator(branch+'[aria-disabled="true"]');
     assert.equal(await disabled.count(),1);
     assert.equal(await disabled.evaluate(el=>el.closest("[data-turn-tail]").dataset.turnTail),"interrupted");
+    const hint = chat.getByRole("tooltip");
+    const reason = locale === "en" ? "This turn was interrupted and can’t be branched." : "本轮已中断，无法创建分支。";
+    assert.equal(await disabled.getAttribute("aria-description"), reason);
+    await disabled.scrollIntoViewIfNeeded();
+    if (touch) {
+      const {x,y,width,height} = await disabled.boundingBox();
+      assert(width >= 44 && height >= 44);
+      await page.touchscreen.tap(x+width/2,y+height/2);
+    } else {
+      await disabled.hover();
+      await hint.waitFor({timeout:2500});
+      await page.mouse.move(0,0);
+      await hint.waitFor({state:"hidden"});
+      await disabled.focus();
+    }
+    await hint.waitFor({timeout:2500});
+    assert.equal(await hint.innerText(), reason);
+    assert(await hint.evaluate(el=>{
+      const {left,top,right,bottom}=el.getBoundingClientRect();
+      return left>=0 && top>=0 && right<=innerWidth && bottom<=innerHeight;
+    }));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"interrupted-"+locale+(touch?"-touch":"")+".png")});
+    await page.keyboard.press("Escape");
+    await hint.waitFor({state:"hidden"});
+    if (!touch) assert(await disabled.evaluate(el=>el.matches(":focus")));
+    assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().activeSessionId),"sess_a");
+    if (touch) return;
     const failure = chat.locator(".rsi-turn-failure");
     assert.equal(await failure.count(),2);
     assert.equal(await failure.locator("code").count(),0);

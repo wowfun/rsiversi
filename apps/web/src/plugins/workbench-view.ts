@@ -5,6 +5,7 @@ import type { ScheduleLink } from "../models/schedule.ts";
 import { appendEntry, flatEntries, type EntryList } from "../models/conversation-entries.ts";
 import type { LedgerEntry } from "../features/conversation/trajectory-request.ts";
 import type { createTrajectoryView } from "../features/conversation/trajectory-view.ts";
+import { buttonTip } from "../primitives/button-tip.ts";
 import { copyButton } from "../primitives/copy-button.ts";
 import { createUsageControls } from "../features/conversation/usage-controls.ts";
 import { workspacePathHex } from "../features/files/file-path.ts";
@@ -2987,7 +2988,7 @@ export function mountWorkbenchApp(
     return button;
   }
 
-  const messageAction = (glyph: WorkbenchIcon, label: string, invoke: () => void) => {
+  const messageAction = (glyph: WorkbenchIcon, label: string, invoke?: () => void) => {
     const button = iconButton(glyph, label, invoke);
     button.className = "rsi-message-action";
     button.dataset.messageAction = glyph;
@@ -3369,16 +3370,19 @@ export function mountWorkbenchApp(
       const end = result?.end;
       if (end) {
         const available = branchable(end);
-        const branch = messageAction("fork", t("view.branch"), () => {
-          if (available) void controller.forkThroughTurn(turnId);
-        });
+        const branch = messageAction("fork", t("view.branch"),
+          available ? () => void controller.forkThroughTurn(turnId) : undefined);
         branch.dataset.action = "fork-turn";
-        if (!available) {
-          branch.setAttribute("aria-disabled","true");
-          branch.title = t("view.interruptedBranch");
-          branch.setAttribute("aria-description", branch.title);
-        }
         actions.append(branch);
+        if (!available) {
+          const reason = t("view.interruptedBranch");
+          branch.removeAttribute("title");
+          branch.setAttribute("aria-disabled","true");
+          branch.setAttribute("aria-description", reason);
+          const tip = buttonTip(branch, "rsi-message-tip", 200);
+          tip.textContent = reason;
+          actions.append(tip);
+        }
       }
       if (answer) {
         const editor = controller.primaryView?.feedbackFor(answer);

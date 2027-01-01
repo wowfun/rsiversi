@@ -3545,7 +3545,7 @@ button.rsi-fixed-preset {
 }
 .rsi-fixed-preset .rsi-icon { flex: none; width: 14px; height: 14px; }
 .rsi-fixed-preset span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.rsi-mode-tip, .rsi-review-tip {
+.rsi-mode-tip, .rsi-message-tip {
   position: fixed; max-width: min(300px, 100vw - 16px);
   line-height: 1.5; white-space: pre-line;
   padding: 6px 10px; border: 0; border-radius: var(--rsi-radius-md); overflow-wrap: anywhere;
@@ -3558,7 +3558,7 @@ button.rsi-fixed-preset {
     position-try-fallbacks: flip-block;
   }
 }
-.rsi-review-tip {
+.rsi-message-tip {
   font-size: var(--rsi-content-font-size-secondary);
   position-area: top span-all;
 }

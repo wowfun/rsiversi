@@ -67,7 +67,7 @@ function reviewBadge(doc: Document) {
   const button = doc.createElement("button");
   button.type = "button";
   button.className = "rsi-review-badge";
-  const tip = buttonTip(button, "rsi-review-tip", 200);
+  const tip = buttonTip(button, "rsi-message-tip", 200);
   const mark = button.appendChild(doc.createElement("span"));
   return {button, tip, update(review: Review) {
     const [title, symbol, label] = marks[review];
