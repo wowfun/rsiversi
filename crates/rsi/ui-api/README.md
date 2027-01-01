@@ -5,8 +5,10 @@ injected `UiTargetBinder`. Only trusted `ApiContext.origin` enters that binder;
 request JSON cannot supply a Context, Local contract key or caller authority.
 The binder receives the logical bundle and surface names to select observation
 sources. These names grant no access. Each binding owns a real Meta target
-and its domain dependencies. Its owner
-retires synchronously and joins admitted actions before closing those dependencies.
+and its domain dependencies. One owner is transferred with the binding.
+After admitted actions have drained, closing the binding retires the target
+once and awaits its cleanup. Dropping an unclosed binding also retires the
+target synchronously. Its owner must finish cleanup if that waiter disappears.
 The generic adapter imports no Session or application implementation.
 
 The binder authorizes catalog reads for the requested origin and scope. A

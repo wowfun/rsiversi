@@ -9,10 +9,10 @@ use tokio_util::sync::CancellationToken;
 /// Ordinary Meta target ownership supplied by the product's semantic binder.
 #[async_trait]
 pub trait UiBindingOwner: fmt::Debug + Send + Sync + 'static {
-    /// Fences further target work immediately; must be idempotent.
+    /// Fences target work synchronously on close or drop of the binding.
     fn retire(&self);
-    /// Joins target cleanup, after the adapter has drained presentation actions.
-    async fn close(&self) -> Result<()>;
+    /// Joins cleanup after retirement. A dropped waiter leaves cleanup with this owner.
+    async fn close(self: Box<Self>) -> Result<()>;
 }
 /// A real UI target and the owner that keeps its domain dependencies alive.
 #[derive(Debug)]
@@ -21,22 +21,36 @@ pub struct UiBinding {
     pub ui: Arc<Ui>,
     /// Exact target created by the trusted binding owner.
     pub target: Arc<UiTarget>,
-    owner: Arc<dyn UiBindingOwner>,
+    owner: Option<Box<dyn UiBindingOwner>>,
 }
 impl UiBinding {
     /// Associates a real target with its ordinary asynchronous lifecycle owner.
-    pub fn new(ui: Arc<Ui>, target: Arc<UiTarget>, owner: Arc<dyn UiBindingOwner>) -> Self {
-        Self { ui, target, owner }
+    pub fn new(ui: Arc<Ui>, target: Arc<UiTarget>, owner: impl UiBindingOwner) -> Self {
+        Self {
+            ui,
+            target,
+            owner: Some(Box::new(owner)),
+        }
     }
     /// Fences and joins the owned target. Drop also fences, but cannot await cleanup.
-    pub async fn close(self) -> Result<()> {
-        self.owner.retire();
-        self.owner.close().await
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "close consumes the sole binding with its owner intact"
+    )]
+    pub async fn close(mut self) -> Result<()> {
+        let owner = self
+            .owner
+            .take()
+            .expect("binding owns its target until close");
+        owner.retire();
+        owner.close().await
     }
 }
 impl Drop for UiBinding {
     fn drop(&mut self) {
-        self.owner.retire();
+        if let Some(owner) = &self.owner {
+            owner.retire();
+        }
     }
 }
 /// Explicit semantic authorization and target construction; no request-supplied Context.

@@ -162,11 +162,9 @@ impl PluginFactory for SinkFactory {
 }
 #[derive(Debug)]
 struct Owner {
-    profile: Arc<ScopedProfile>,
+    active: Option<(ScopedProfile, OwnedSemaphorePermit)>,
     lease: Arc<ContributionLease>,
-    slot: Option<OwnedSemaphorePermit>,
     failed: Arc<AtomicBool>,
-    closed: AtomicBool,
     execution: rsi_meta::Execution,
     tasks: TaskTracker,
 }
@@ -175,9 +173,11 @@ impl UiBindingOwner for Owner {
     fn retire(&self) {
         self.lease.retire();
     }
-    async fn close(&self) -> Result<()> {
-        let clean = self.profile.shutdown().await.is_clean();
-        self.closed.store(true, Ordering::Release);
+    async fn close(mut self: Box<Self>) -> Result<()> {
+        // Keep ownership here across the await so Drop can finish an interrupted close.
+        let (profile, _) = self.active.as_ref().expect("live Session UI binding");
+        let clean = profile.shutdown().await.is_clean();
+        self.active.take();
         if clean {
             Ok(())
         } else {
@@ -188,13 +188,10 @@ impl UiBindingOwner for Owner {
 }
 impl Drop for Owner {
     fn drop(&mut self) {
-        if self.closed.load(Ordering::Acquire) {
+        let Some((profile, slot)) = self.active.take() else {
             return;
-        }
-        self.lease.retire();
-        let profile = self.profile.clone();
+        };
         let failed = self.failed.clone();
-        let slot = self.slot.take();
         self.execution
             .spawn_detached(self.tasks.track_future(async move {
                 let _slot = slot;
@@ -251,15 +248,13 @@ impl Binder {
             Ok(UiBinding::new(
                 ui,
                 target,
-                Arc::new(Owner {
-                    profile: Arc::new(profile),
+                Owner {
+                    active: Some((profile, slot)),
                     lease,
-                    slot: Some(slot),
                     failed: self.failed.clone(),
-                    closed: AtomicBool::new(false),
                     execution: self.parent.runtime().execution().clone(),
                     tasks: self.tasks.clone(),
-                }),
+                },
             ))
         } else {
             if !profile.shutdown().await.is_clean() {

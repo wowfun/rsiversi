@@ -109,9 +109,10 @@ a separate Session observer or Fact-page lease.
 The UI API closes presentations and drains admitted actions before the binder
 closes this Profile. A cancelled startup waiter leaves owned startup and cleanup
 with the binder task tracker, including results which the waiter no longer receives.
-Dropping a delivered binding also schedules owned Profile shutdown. Its binding
-slot stays held until that shutdown finishes; a discarded response cannot leave
-an orphan controller or release admission ahead of actual cleanup.
+A binding owns its Profile and slot together. If the binding or its close
+waiter drops, the binder takes both into its shutdown task. This keeps
+admission held until cleanup and releases the controller on a discarded
+response.
 
 Each server target also publishes `UiBusinessApiContract` in its isolated mapping.
 Its `SessionTargetClient` retains this binding's trusted origin and permits only

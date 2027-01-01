@@ -625,7 +625,7 @@ async fn dropped_ui_binding_releases_profile(
             .await,
         Err(rsi_api_protocol::ApiError::Unavailable)
     ));
-    for index in 0..24 {
+    for index in 0..27 {
         let binding = binder
             .bind(
                 rsi_api_protocol::CallOrigin::Local,
@@ -642,8 +642,15 @@ async fn dropped_ui_binding_releases_profile(
                 .total_fibers
                 > baseline
         );
-        // Also covers a delivered oneshot value dropped before its waiter accepts it.
-        drop(binding);
+        if index < 24 {
+            // Also covers a delivered oneshot value dropped before its waiter accepts it.
+            drop(binding);
+        } else {
+            // Poll close once for each feed, abandoning the waiter if shutdown is pending.
+            if let Some(result) = futures_util::FutureExt::now_or_never(binding.close()) {
+                result.unwrap();
+            }
+        }
         tokio::time::timeout(std::time::Duration::from_secs(5), async {
             while host
                 .inspect(rsi_meta::InspectionRequest::default())

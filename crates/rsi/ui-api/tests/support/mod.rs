@@ -173,19 +173,18 @@ struct BindingOwner {
     scope: ScopeHandle,
     lease: Arc<ContributionLease>,
     closed: Arc<AtomicUsize>,
-    once: AtomicBool,
+    retired: Arc<AtomicUsize>,
     failed: Arc<AtomicBool>,
 }
 #[async_trait]
 impl UiBindingOwner for BindingOwner {
     fn retire(&self) {
+        self.retired.fetch_add(1, Ordering::SeqCst);
         self.lease.retire();
     }
-    async fn close(&self) -> Result<()> {
+    async fn close(self: Box<Self>) -> Result<()> {
         assert!(self.scope.dispose().await.is_clean());
-        if !self.once.swap(true, Ordering::SeqCst) {
-            self.closed.fetch_add(1, Ordering::SeqCst);
-        }
+        self.closed.fetch_add(1, Ordering::SeqCst);
         if self.failed.load(Ordering::SeqCst) {
             Err(ApiError::Backend("fixture cleanup failure".into()))
         } else {
@@ -198,6 +197,7 @@ pub struct Binder {
     root: Context,
     scopes: ScopeRoot,
     pub closed: Arc<AtomicUsize>,
+    pub retired: Arc<AtomicUsize>,
     pub bound: AtomicUsize,
     pub fail_close: Arc<AtomicBool>,
     pub origins: Mutex<Vec<CallOrigin>>,
@@ -250,13 +250,13 @@ impl UiTargetBinder for Binder {
         Ok(UiBinding::new(
             ui,
             target,
-            Arc::new(BindingOwner {
+            BindingOwner {
                 scope,
                 lease,
                 closed: self.closed.clone(),
-                once: AtomicBool::new(false),
+                retired: self.retired.clone(),
                 failed: self.fail_close.clone(),
-            }),
+            },
         ))
     }
 }
@@ -300,6 +300,7 @@ impl Fixture {
             root: runtime.root(),
             scopes: ScopeRoot::new(4).unwrap(),
             closed: Arc::new(AtomicUsize::new(0)),
+            retired: Arc::new(AtomicUsize::new(0)),
             bound: AtomicUsize::new(0),
             fail_close: Arc::new(AtomicBool::new(false)),
             origins: Mutex::new(Vec::new()),
@@ -319,6 +320,11 @@ impl Fixture {
     }
     pub async fn close(self) {
         self.api.close().await.unwrap();
+        assert_eq!(
+            self.binder.retired.load(Ordering::SeqCst),
+            self.binder.bound.load(Ordering::SeqCst),
+            "retire each bound target exactly once"
+        );
         self.registry.close().await;
         assert!(self.runtime.shutdown().await.is_clean());
     }
