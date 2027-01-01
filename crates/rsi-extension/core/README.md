@@ -25,8 +25,8 @@ Process still check the actual execution plan at their own boundaries.
 An extension connection owns one ManagedDuplexProcess. Its independent reader
 and writer allow replies and callbacks while other requests await user input.
 The protocol is newline-delimited UTF-8 JSON, at most 1 MiB before the newline.
-Complete lines decode directly from the read buffer. Only split lines need
-reassembly, bounded before copying. Each frame contains the exact generation
+Complete [lines](../../rsi-process/core/README.md) decode directly from
+the read buffer. Only split lines need reassembly, bounded before copying. Each frame contains the exact generation
 and a request, reply or cancellation. The connection validates its generation
 at construction and borrows it for writes. Incoming frames always undergo
 shape, generation and correlation checks.

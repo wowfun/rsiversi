@@ -1438,22 +1438,17 @@ async fn read_packets(
     send: mpsc::Sender<(bool, Value)>,
     stop: CancellationToken,
 ) -> Result<(), String> {
-    let mut buffer = vec![];
+    let mut lines = rsi_process::DuplexLines::new(FRAME);
     let stdout = process.stdout();
     loop {
         let part = tokio::select! {()=stop.cancelled()=>return Ok(()),part=stdout.read(65536)=>part.map_err(|e|e.to_string())?};
-        for byte in part.bytes {
-            if byte == b'\n' {
-                let packet =
-                    serde_json::from_slice(&buffer).map_err(|_| "invalid helper packet")?;
-                buffer.clear();
-                relay(&send, (browser, packet), &stop).await?;
-            } else {
-                if buffer.len() >= FRAME {
-                    return Err("helper frame exceeds bound".into());
-                }
-                buffer.push(byte);
-            }
+        let mut bytes = part.bytes.as_slice();
+        while let Some(line) = lines
+            .next(&mut bytes)
+            .map_err(|_| "helper frame exceeds bound")?
+        {
+            let packet = serde_json::from_slice(line).map_err(|_| "invalid helper packet")?;
+            relay(&send, (browser, packet), &stop).await?;
         }
         if part.eof {
             return Err("helper closed its output".into());

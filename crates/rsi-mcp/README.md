@@ -64,7 +64,9 @@ Fixed replies to server ping/unsupported requests are accepted connection
 maintenance, with one active and one queued reply. They carry no caller inputs or
 credentials and use a separate bounded reply operation. This keeps idle protocol
 maintenance independent of a creator's revoked grant without granting business RPC.
-Stdio drains stdout independently of serialized stdin writes. Server requests
+Stdio drains stdout independently of serialized stdin writes. It consumes
+[bounded raw lines](../rsi-process/core/README.md) in order and removes an
+optional CR only after applying the frame limit. Server requests
 use one active and one queued bounded reply; overflow closes the connection.
 This prevents a server reply from blocking the only stdout reader behind an
 in-flight client frame. Both pumps stop with the connection epoch.

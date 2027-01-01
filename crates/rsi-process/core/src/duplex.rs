@@ -153,3 +153,148 @@ impl LocalContract for DuplexProcessContract {
     const KEY: &'static str = "rsi.process.duplex";
     type Service = dyn DuplexProcess;
 }
+
+/// Per-stream LF splitting with a caller-supplied byte limit excluding LF.
+pub struct DuplexLines {
+    maximum: usize,
+    partial: Vec<u8>,
+    delivered: bool,
+}
+
+impl fmt::Debug for DuplexLines {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DuplexLines")
+            .field("maximum", &self.maximum)
+            .finish_non_exhaustive()
+    }
+}
+
+impl DuplexLines {
+    /// Starts between records without allocating.
+    #[must_use]
+    pub fn new(maximum: usize) -> Self {
+        Self {
+            maximum,
+            partial: Vec::new(),
+            delivered: false,
+        }
+    }
+
+    /// Advances the input through one LF, or stores an incomplete suffix and returns `None`.
+    /// A line borrows the input when possible. CR and all other bytes are payload.
+    pub fn next<'line, 'input: 'line>(
+        &'line mut self,
+        input: &mut &'input [u8],
+    ) -> Result<Option<&'line [u8]>> {
+        let end = memchr::memchr(b'\n', input).unwrap_or(input.len());
+        if self.delivered {
+            // Reuse a large allocation only if this read already needs it for a split line.
+            if self.partial.capacity() > MAXIMUM_DUPLEX_CHUNK_BYTES
+                && (input.is_empty() || end < input.len())
+            {
+                self.partial = Vec::new();
+            } else {
+                self.partial.clear();
+            }
+            self.delivered = false;
+        }
+        if input.is_empty() {
+            return Ok(None);
+        }
+        if end > self.maximum - self.partial.len() {
+            return Err(super::ProcessError::Capacity);
+        }
+        let (part, rest) = input.split_at(end);
+        let Some((_, following)) = rest.split_first() else {
+            self.partial.extend_from_slice(part);
+            *input = &[];
+            return Ok(None);
+        };
+        *input = following;
+        if self.partial.is_empty() {
+            return Ok(Some(part));
+        }
+        self.partial.extend_from_slice(part);
+        self.delivered = true;
+        Ok(Some(&self.partial))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DuplexLines, MAXIMUM_DUPLEX_CHUNK_BYTES};
+    use crate::ProcessError;
+
+    #[test]
+    fn only_split_lines_allocate_and_cr_is_payload() {
+        let mut lines = DuplexLines::new(2);
+        let mut input = b"a\r\n\nb".as_slice();
+        assert_eq!(lines.next(&mut input).unwrap(), Some(&b"a\r"[..]));
+        assert_eq!(lines.next(&mut input).unwrap(), Some(&b""[..]));
+        assert_eq!(lines.partial.capacity(), 0);
+        assert_eq!(lines.next(&mut input).unwrap(), None);
+        assert!(input.is_empty());
+        assert_eq!(lines.partial, b"b");
+        input = b"c\nd\n";
+        assert_eq!(lines.next(&mut input).unwrap(), Some(&b"bc"[..]));
+        assert_eq!(input, b"d\n");
+        assert_eq!(lines.next(&mut input).unwrap(), Some(&b"d"[..]));
+    }
+
+    #[test]
+    fn reuse_one_chunk_and_release_large_completed_lines() {
+        let mut lines = DuplexLines::new(2 * MAXIMUM_DUPLEX_CHUNK_BYTES);
+        let chunk = vec![42; MAXIMUM_DUPLEX_CHUNK_BYTES];
+        assert_eq!(lines.next(&mut &chunk[..]).unwrap(), None);
+        let allocation = lines.partial.as_ptr();
+        for _ in 0..2 {
+            assert_eq!(lines.next(&mut &b"\n"[..]).unwrap(), Some(&chunk[..]));
+            assert_eq!(lines.next(&mut &chunk[..]).unwrap(), None);
+            assert_eq!(lines.partial.as_ptr(), allocation);
+        }
+        assert_eq!(lines.next(&mut &chunk[..]).unwrap(), None);
+        let mut end = &b"\n"[..];
+        assert_eq!(
+            lines.next(&mut end).unwrap().unwrap().len(),
+            chunk.len() * 2
+        );
+        assert_eq!(lines.next(&mut end).unwrap(), None);
+        assert_eq!(lines.partial.capacity(), 0);
+    }
+
+    #[test]
+    fn successive_split_lines_share_scratch_only_while_needed() {
+        let mut lines = DuplexLines::new(2 * MAXIMUM_DUPLEX_CHUNK_BYTES);
+        let chunk = vec![42; MAXIMUM_DUPLEX_CHUNK_BYTES];
+        assert_eq!(lines.next(&mut &chunk[..]).unwrap(), None);
+        let mut input = &b"a\nb"[..];
+        assert_eq!(
+            lines.next(&mut input).unwrap().unwrap().len(),
+            chunk.len() + 1
+        );
+        let allocation = lines.partial.as_ptr();
+        assert_eq!(lines.next(&mut input).unwrap(), None);
+        assert_eq!(lines.partial.as_ptr(), allocation);
+        input = b"c\nok\n";
+        assert_eq!(lines.next(&mut input).unwrap(), Some(&b"bc"[..]));
+        assert_eq!(lines.next(&mut input).unwrap(), Some(&b"ok"[..]));
+        assert_eq!(lines.partial.capacity(), 0);
+    }
+
+    #[test]
+    fn overflow_is_rejected_before_copy_or_consumption_at_every_split() {
+        for split in 0..=4 {
+            let mut lines = DuplexLines::new(4);
+            let mut head = &b"abcd"[..split];
+            assert_eq!(lines.next(&mut head).unwrap(), None);
+            for data in [&b"abcde\n"[split..], &b"abcde"[split..]] {
+                let mut rest = data;
+                assert_eq!(lines.next(&mut rest), Err(ProcessError::Capacity));
+                assert_eq!(rest, data);
+                assert_eq!(lines.partial, &b"abcd"[..split]);
+            }
+            let mut suffix = &b"abcd\n"[split..];
+            assert_eq!(lines.next(&mut suffix).unwrap(), Some(&b"abcd"[..]));
+        }
+    }
+}

@@ -142,34 +142,17 @@ impl Message {
     }
 }
 
-pub(crate) struct Decoder(Vec<u8>);
+pub(crate) struct Decoder(rsi_process::DuplexLines);
 impl Decoder {
     pub fn new() -> Self {
-        Self(Vec::new())
+        Self(rsi_process::DuplexLines::new(MAXIMUM_FRAME_BYTES))
     }
     pub fn push(&mut self, mut bytes: &[u8]) -> Result<Vec<Frame>> {
         let mut frames = Vec::new();
-        while !bytes.is_empty() {
-            let end = memchr::memchr(b'\n', bytes).unwrap_or(bytes.len());
-            if end > MAXIMUM_FRAME_BYTES - self.0.len() {
-                return Err(Error::Capacity);
-            }
-            let part = &bytes[..end];
-            if end == bytes.len() {
-                self.0.extend_from_slice(part);
-                break;
-            }
-            let line = if self.0.is_empty() {
-                part
-            } else {
-                self.0.extend_from_slice(part);
-                &self.0
-            };
+        while let Some(line) = self.0.next(&mut bytes).map_err(|_| Error::Capacity)? {
             let frame: Frame = serde_json::from_slice(line).map_err(|_| Error::Protocol)?;
             frame.validate()?;
             frames.push(frame);
-            self.0.clear();
-            bytes = &bytes[end + 1..];
         }
         Ok(frames)
     }
@@ -197,11 +180,10 @@ mod tests {
         assert_eq!(count, 2);
     }
     #[test]
-    fn complete_lines_need_no_reassembly_and_split_lines_keep_the_exact_limit() {
+    fn batched_and_split_lines_keep_the_exact_extension_limit() {
         let line = b"{\"generation\":\"g\",\"message\":{\"kind\":\"cancel\",\"id\":1}}\n";
         let mut decoder = Decoder::new();
         assert_eq!(decoder.push(&line.repeat(2)).unwrap().len(), 2);
-        assert_eq!(decoder.0.capacity(), 0);
 
         let padding = vec![b' '; MAXIMUM_FRAME_BYTES - line.len() + 1];
         assert!(decoder.push(&padding).unwrap().is_empty());
@@ -209,7 +191,6 @@ mod tests {
         assert!(decoder.push(&padding).unwrap().is_empty());
         assert!(decoder.push(b" ").unwrap().is_empty());
         assert!(matches!(decoder.push(line), Err(Error::Capacity)));
-        assert_eq!(decoder.0.len(), padding.len() + 1);
         assert!(matches!(Decoder::new().push(b"\n"), Err(Error::Protocol)));
     }
     #[test]

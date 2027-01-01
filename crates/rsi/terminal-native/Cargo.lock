@@ -2134,6 +2134,7 @@ version = "0.0.1"
 dependencies = [
  "async-trait",
  "bytes",
+ "memchr",
  "rsi-api-protocol",
  "rsi-meta-contract",
  "rsi-sandbox",

@@ -238,22 +238,12 @@ impl Stdio {
         let shared = state.clone();
         let reader = tokio::spawn(async move {
             let pump = async {
-                let mut line = Vec::new();
+                let mut lines = rsi_process::DuplexLines::new(MAXIMUM_FRAME_BYTES);
                 loop {
                     let chunk = child.read(8192).await.map_err(|_| McpError::Disconnected)?;
-                    for byte in chunk.bytes {
-                        if byte != b'\n' {
-                            if line.len() == MAXIMUM_FRAME_BYTES {
-                                return Err(McpError::Capacity);
-                            }
-                            line.push(byte);
-                            continue;
-                        }
-                        if line.last() == Some(&b'\r') {
-                            line.pop();
-                        }
-                        let value = wire::parse(&line)?;
-                        line.clear();
+                    let mut bytes = chunk.bytes.as_slice();
+                    while let Some(line) = lines.next(&mut bytes).map_err(|_| McpError::Capacity)? {
+                        let value = wire::parse(line.strip_suffix(b"\r").unwrap_or(line))?;
                         if shared.modern() && shared.subscription_message(&value, false)? {
                             continue;
                         }

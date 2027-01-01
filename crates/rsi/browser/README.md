@@ -111,6 +111,8 @@ settlement leaves the generation available. Abrupt Host death has a bounded
 final retirement guarantee only after native proof.
 All bounded response queues interrupt delivery when their owner stops, including
 error delivery, so an unread saturated queue cannot prevent retirement.
+The reader parses complete [raw lines](../../rsi-process/core/README.md)
+directly and reassembles only split packets.
 Each helper packet lane holds at most 16 parsed frames. A wire frame is at most
 8 MiB, giving a 128 MiB queued wire-content ceiling per lane, in addition to
 in-flight frames and JSON allocation overhead. Private MCP packets require an

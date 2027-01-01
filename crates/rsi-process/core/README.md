@@ -97,6 +97,13 @@ explicit. Dropping the final managed duplex handle starts termination; clones
 share one handle lifetime, while retained byte ports remain readable through
 settlement without keeping the child alive. JSON framing and RPC identity belong to the consumer.
 
+For line protocols, `DuplexLines` consumes one LF-delimited byte slice at a
+time. A complete line borrows the current input. Split lines alone require
+storage, bounded before each copy by the caller's limit excluding LF.
+Scratch up to one duplex chunk is reusable. Larger completed allocations
+are released unless the same input already begins another split record. Consumers own CR handling, record validation and
+incomplete EOF policy.
+
 Duplex stdout EOF means that the pipe closed and its buffered bytes have been
 delivered; the child and stderr may still be alive. Stream failure follows any
 already buffered bytes and never becomes successful EOF. Whole-process `wait`
