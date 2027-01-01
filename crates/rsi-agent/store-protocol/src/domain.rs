@@ -99,13 +99,8 @@ pub struct StoreDomainHead {
     pub snapshot_bytes: usize,
 }
 
-fn update_at(record: &AgentControlRecord, update_index: usize) -> Result<&DomainStateUpdate> {
-    let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
-        return Err(StoreError::Corrupt(
-            "domain index points to another control kind".into(),
-        ));
-    };
-    commit.updates().get(update_index).ok_or_else(|| {
+fn update_at(updates: &[DomainStateUpdate], index: usize) -> Result<&DomainStateUpdate> {
+    updates.get(index).ok_or_else(|| {
         StoreError::Corrupt("domain update index exceeds its canonical record".into())
     })
 }
@@ -128,7 +123,12 @@ impl StoreDomainHead {
 
     /// Returns the canonical replacement, including the registration's predecessor revision.
     pub fn update_from<'a>(&self, record: &'a AgentControlRecord) -> Result<&'a DomainStateUpdate> {
-        let update = update_at(record, self.update_index)?;
+        let AgentControlRecordBody::DomainStateCommitted { commit } = record.body() else {
+            return Err(StoreError::Corrupt(
+                "domain index points to another control kind".into(),
+            ));
+        };
+        let update = update_at(commit.updates(), self.update_index)?;
         let snapshot = update.snapshot();
         if record.seq() != self.control_seq
             || update.revision() != self.revision
@@ -152,14 +152,42 @@ pub struct StoreDomainState {
     pub snapshot: DomainSnapshot,
 }
 
-impl StoreDomainState {
-    /// Resolves a canonical update. Compare any indexed fields with the returned head.
-    pub fn from_record(record: &AgentControlRecord, update_index: usize) -> Result<Self> {
-        let update = update_at(record, update_index)?;
+/// Values shared by state reads at one canonical Domain control.
+#[derive(Debug)]
+pub struct StoreDomainValues {
+    seq: u64,
+    selection: Option<rsi_agent_session_protocol::GenerationSelection>,
+    updates: Vec<DomainStateUpdate>,
+}
+
+impl StoreDomainValues {
+    /// Takes the replacements from a decoded Domain control, dropping command data.
+    pub fn from_record(record: AgentControlRecord) -> Result<Self> {
+        let seq = record.seq();
+        let AgentControlRecordBody::DomainStateCommitted { commit } = record.into_body() else {
+            return Err(StoreError::Corrupt(
+                "domain index points to another control kind".into(),
+            ));
+        };
         Ok(Self {
-            head: StoreDomainHead::from_update(record.seq(), update_index, update),
+            seq,
+            selection: commit.source().generation_selection().cloned(),
+            updates: commit.into_updates(),
+        })
+    }
+
+    /// Resolves a canonical update. Compare indexed fields with the returned head.
+    pub fn state(&self, update_index: usize) -> Result<StoreDomainState> {
+        let update = update_at(&self.updates, update_index)?;
+        Ok(StoreDomainState {
+            head: StoreDomainHead::from_update(self.seq, update_index, update),
             snapshot: update.snapshot().clone(),
         })
+    }
+
+    /// Resolves a generation index pointing at this control.
+    pub fn generation(&self) -> Result<StoreGenerationSelection> {
+        StoreGenerationSelection::selected(self.seq, self.selection.as_ref())
     }
 }
 
@@ -183,11 +211,18 @@ impl StoreGenerationSelection {
                 "generation index points to another control kind".into(),
             ));
         };
-        let selection = commit.source().generation_selection().ok_or_else(|| {
+        Self::selected(record.seq(), commit.source().generation_selection())
+    }
+
+    fn selected(
+        control_seq: u64,
+        selection: Option<&rsi_agent_session_protocol::GenerationSelection>,
+    ) -> Result<Self> {
+        let selection = selection.ok_or_else(|| {
             StoreError::Corrupt("generation index points to an ordinary state mutation".into())
         })?;
         Ok(Self {
-            control_seq: record.seq(),
+            control_seq,
             selection: selection.clone(),
         })
     }

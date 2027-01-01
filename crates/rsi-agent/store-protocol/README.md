@@ -123,6 +123,10 @@ A domain-state read can select one domain ID. It returns the same watermarks
 and canonical state as filtering the complete page at that cut. A missing
 domain yields an empty page. Readers can request a removed Domain by name at a
 historical cut where that Domain was active, without loading its executable codec.
+`StoreDomainValues` consumes a canonical Domain control for state reads. It
+keeps the control sequence, ordered updates and optional generation selection.
+The reader resolves each requested slot and checks its head against the index.
+A command receipt still comes from the full canonical control.
 
 The mailbox names claim anchors as claimed Facts, independently of final
 model input. Claim validation still compares the complete original accepted source

@@ -209,8 +209,11 @@ The index omits initial control sequences and revisions of one and
 zero-based update slots of zero. All later values are explicit.
 State pages resolve the indexed update slot in its canonical control.
 They compare the selected name, version, revision, sequence and snapshot
-length to the typed update before returning its identity. Metadata-only
-admission still validates the indexed name and version directly.
+length to the typed update before returning its identity. The 32-entry
+read cache shares only the canonical updates and optional generation selection
+from each control. It releases command arguments and input messages when the
+control is decoded. Cache hits still compare each selected index position.
+Metadata-only admission validates the indexed name and version directly.
 
 A named version page reads the membership once and walks that name's
 positions newest first, starting in the live Session index and continuing

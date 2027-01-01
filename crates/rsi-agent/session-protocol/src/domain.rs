@@ -983,6 +983,12 @@ impl DomainStateCommit {
     pub fn updates(&self) -> &[DomainStateUpdate] {
         &self.0.updates
     }
+    /// Takes the ordered replacements without keeping the command or its inputs alive.
+    pub fn into_updates(self) -> Vec<DomainStateUpdate> {
+        std::sync::Arc::try_unwrap(self.0)
+            .map_or_else(|shared| shared.updates.clone(), |owned| owned.updates)
+    }
+
     /// Returns the content identity independent of control sequence and timestamp.
     pub fn request_sha256(&self) -> &str {
         &self.0.request_sha256

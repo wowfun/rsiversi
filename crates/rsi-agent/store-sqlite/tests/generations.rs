@@ -595,9 +595,19 @@ async fn large_domain_command_round_trips_states_and_receipt() {
         reopened
             .read_domain_request(header().session_id(), &invocation.request_id)
             .await
-            .unwrap(),
-        Some(receipt)
+            .unwrap()
+            .as_ref(),
+        Some(&receipt)
     );
+    let AgentControlRecordBody::DomainStateCommitted { commit } = receipt.body() else {
+        panic!("expected command receipt");
+    };
+    let input = std::sync::Arc::downgrade(&commit.command_inputs()[0].message);
+    let values = rsi_agent_store_protocol::StoreDomainValues::from_record(receipt).unwrap();
+    assert!(input.upgrade().is_none());
+    assert_eq!(values.state(0).unwrap(), page.states[0]);
+    assert!(matches!(values.generation(), Err(StoreError::Corrupt(_))));
+    assert!(matches!(values.state(4), Err(StoreError::Corrupt(_))));
 }
 
 fn exchange(n: u64, asked_at_ms: u64) -> std::sync::Arc<SessionFact> {

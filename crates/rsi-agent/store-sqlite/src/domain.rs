@@ -20,13 +20,13 @@ use rsi_agent_session_protocol::{
     MAXIMUM_DOMAIN_CONTROL_BYTES, MAXIMUM_SESSION_DOMAINS, auto_review,
 };
 use rsi_agent_store_protocol::{
-    StoreDomainHead, StoreDomainState, StoreDomainStatePage, StoreDomainWatermarks,
-    domain_heads_after, select_domain_horizon,
+    StoreDomainHead, StoreDomainState, StoreDomainStatePage, StoreDomainValues,
+    StoreDomainWatermarks, domain_heads_after, select_domain_horizon,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub(super) type DomainControlCache =
-    rsi_counters::Mutex<hashlink::LruCache<(u64, SessionId, u64), AgentControlRecord>>;
+    rsi_counters::Mutex<hashlink::LruCache<(u64, SessionId, u64), Arc<StoreDomainValues>>>;
 
 impl From<&StoreDomainHead> for IndexedDomainVersion {
     fn from(head: &StoreDomainHead) -> Self {
@@ -345,7 +345,8 @@ pub(super) fn read_states_cached(
             let record = if let Some(hit) = cached {
                 hit
             } else {
-                let loaded = reader.read(state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+                let decoded = reader.read(state, seq, MAXIMUM_DOMAIN_CONTROL_BYTES)?;
+                let loaded = Arc::new(StoreDomainValues::from_record(decoded)?);
                 if let Some((epoch, cache)) = control_cache
                     && let Ok(mut guard) = cache.lock()
                 {
@@ -354,14 +355,13 @@ pub(super) fn read_states_cached(
                 loaded
             };
             if generation == Some(seq) {
-                selection =
-                    Some(rsi_agent_store_protocol::StoreGenerationSelection::from_record(&record)?);
+                selection = Some(record.generation()?);
                 generation = None;
             }
             while let Some((slot, version)) =
                 positions.next_if(|(_, candidate)| candidate.control_seq == seq)
             {
-                let state = StoreDomainState::from_record(&record, version.update_index)?;
+                let state = record.state(version.update_index)?;
                 if rsi_counters::observe!(
                     Verification,
                     names[slot] != state.head.identity.id()

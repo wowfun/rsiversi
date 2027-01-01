@@ -183,6 +183,25 @@ fn snapshot_size_matches_wire_for_bounded_state_values() {
 }
 
 #[test]
+fn taking_state_updates_preserves_a_shared_receipt_and_reuses_an_owned_batch() {
+    use rsi_agent_session_protocol::{DomainMutationSource, DomainStateCommit, DomainStateUpdate};
+    let snapshot = DomainSnapshot::new(
+        DomainIdentity::new("example.plan", 1).unwrap(),
+        DomainStateValue::new(serde_json::json!(true)).unwrap(),
+    );
+    let commit = DomainStateCommit::new(
+        None,
+        DomainMutationSource::Baseline,
+        vec![DomainStateUpdate::initial(snapshot)],
+    )
+    .unwrap();
+    let updates = commit.updates().as_ptr();
+    assert_eq!(commit.clone().into_updates(), commit.updates());
+    let owned = commit.into_updates();
+    assert_eq!(owned.as_ptr(), updates);
+}
+
+#[test]
 fn updates_require_advanced_revisions_and_explicit_wire_successors() {
     use rsi_agent_session_protocol::*;
     let snapshot = DomainSnapshot::new(

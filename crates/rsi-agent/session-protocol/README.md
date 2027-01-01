@@ -668,7 +668,9 @@ coordinates at construction. The control record, receipt, retained outcome
 and retry share that immutable request. A command input shares its immutable
 message with draft snapshots and the initial publication. Each owner has
 its own delivery intent and ordered list. Decoding a record establishes
-a new validated request. A commit can publish domain replacements, command-produced
+a new validated request. A state-only reader can take the ordered updates
+out of an exclusively owned request. If a receipt still shares the request,
+the reader copies just the updates. A commit can publish domain replacements, command-produced
 inputs, or both. An input-only commit requires a command or an initial publication.
 A generation selection can have no replacements or inputs. Turn and continuation
 domain mutations require replacements. Readers validate the complete publication

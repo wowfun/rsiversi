@@ -53,8 +53,8 @@ mod suffix;
 mod window;
 pub use domain::{
     StoreDomainAdmissionSnapshot, StoreDomainFactCheck, StoreDomainHead, StoreDomainState,
-    StoreDomainStatePage, StoreDomainWatermarks, StoreGenerationSelection, StoreTurnDomainUsage,
-    domain_heads_after,
+    StoreDomainStatePage, StoreDomainValues, StoreDomainWatermarks, StoreGenerationSelection,
+    StoreTurnDomainUsage, domain_heads_after,
 };
 pub use evidence::{EvidenceDigests, EvidenceOriginal, EvidenceResolveError};
 pub use suffix::{MAXIMUM_STORE_SUFFIX_FACTS, StoreFactSuffix, validate_suffix_limits};
