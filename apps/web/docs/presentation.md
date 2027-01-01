@@ -1395,8 +1395,15 @@ and paths retaining priority. Opening a list leaves the controls in place.
 Pointer hover stays distinct from the option selected by the keyboard.
 When the two groups
 would overlap, the trailing controls wrap together and remain aligned to
-the end of the composer. Its compact icon buttons
-have localized accessible names. An ordinary draft needs nonblank text or
+the end of the composer. The running main and side composers show Stop
+as a square in a round button. Keep its localized accessible name and
+explain the owner restriction when disabled. Hide the disabled Send
+arrow while Stop is present. Keep Stop available alongside a sendable
+draft. In the main composer expose the alternate queue or steering
+action only when the delivery choice applies. Keep the primary arrow at
+the end. At 320 px the standard busy touch controls fit on one row,
+with distinct 44 px targets. Extensions and longer controls may wrap.
+An ordinary draft needs nonblank text or
 attached content before Send becomes available. Replacing text with whitespace,
 including a committed composition, updates Send and the alternate delivery
 action even when the draft length stays the same. A pending upload

@@ -22,7 +22,7 @@ import { syncTurnOutcome, workDisclosures } from "./work-disclosure.ts";
 import { renderNotice } from "./recorded-notice.ts";
 import { createToolDisclosure } from "./tool-output.ts";
 import { copyButton } from "../../primitives/copy-button.ts";
-import { syncStopPermission } from "./running-status.ts";
+import { stopButton, syncStopPermission } from "./running-status.ts";
 import type { createArchiveAction } from "../../plugins/archive-session.ts";
 
 type ArchiveComposer = ReturnType<typeof createArchiveAction>["bindArchiveComposer"];
@@ -83,7 +83,7 @@ function mountComposer(doc: Document, controller: WorkbenchController, view: Ses
   const reset = action(doc, defaultModel);
   reset.onclick = () => choose(null);
   menu.append(reset);
-  const cancel = action(doc, t("composer.cancel"));
+  const cancel = stopButton(doc);
   const submit = action(doc, t("composer.send"), "arrow-up");
   submit.type = "submit";
   submit.className = "rsi-composer-icon rsi-send";

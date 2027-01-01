@@ -115,7 +115,7 @@ try {
     const geometry = await page.evaluate(() => {
       const rect = selector => document.querySelector(selector).getBoundingClientRect();
       const composer = rect('.rsi-composer'), queue = rect('.rsi-input-queue');
-      const controls = ['[data-queue-slot]', ...['composer-actions','permission-options','model-options','stop-turn','send-prompt','alternate-send'].map(id => '[data-action='+id+']')];
+      const controls = ['[data-queue-slot]', ...['composer-actions','permission-options','model-options','stop-turn','alternate-send','send-prompt'].map(id => '[data-action='+id+']')];
       return {width:innerWidth,offset:queue.x-composer.x,overlap:queue.bottom-composer.top,
         left:composer.left,right:composer.right,
         targets:controls.map(selector => {
@@ -145,6 +145,8 @@ try {
     views.push({...geometry, modelIcon:icon});
     await page.screenshot({path:join(report,'queue-'+width+'.png')});
     assert.ok(Math.abs(geometry.offset) <= 1 && geometry.overlap <= 1,JSON.stringify(geometry));
+    const centers = geometry.targets.slice(1).map(t => t.y+t.height/2);
+    assert.ok(Math.max(...centers) - Math.min(...centers) <= 1, JSON.stringify(geometry));
     for (const [i,t] of geometry.targets.entries()) {
       assert.ok(t.hit && !t.clipped && t.x >= geometry.left && t.x + t.width <= geometry.right + 1 &&
         t.width >= 44 && t.height >= 44, JSON.stringify(t));

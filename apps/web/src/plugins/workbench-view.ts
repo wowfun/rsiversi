@@ -27,7 +27,7 @@ import { createReadingWidthController } from "../features/conversation/reading-w
 import { createMessageSlots, focusCopy, releaseGallery, releaseMessage, releaseUser, type MessageRow } from "../features/conversation/message-slots.ts";
 import { entryMenu, registerConversationMenu } from "../features/entry-menu.ts";
 import { createConversationViews } from "../features/conversation/views.ts";
-import { runningStatus, syncStopPermission } from "../features/conversation/running-status.ts";
+import { runningStatus, stopButton, syncStopPermission } from "../features/conversation/running-status.ts";
 import { renderNotice } from "../features/conversation/recorded-notice.ts";
 import { agentBreadcrumb } from "../features/conversation/session-activity.ts";
 import type { createSideChat } from "../features/conversation/side-chat.ts";
@@ -579,9 +579,7 @@ export function mountWorkbenchApp(
   const rightComposerActions = doc.createElement("div");
   rightComposerActions.className = "rsi-composer-group";
 
-  const stopBtn = doc.createElement("button");
-  stopBtn.type = "button";
-  stopBtn.className = "rsi-btn rsi-btn-danger";
+  const stopBtn = stopButton(doc);
   stopBtn.dataset.action = "stop-turn";
   stopBtn.hidden = true;
   stopBtn.addEventListener("click", () => {
@@ -596,7 +594,7 @@ export function mountWorkbenchApp(
 
   const alternateSend = doc.createElement("button");
   alternateSend.type = "button";
-  alternateSend.className = "rsi-btn";
+  alternateSend.className = "rsi-btn-ghost rsi-alternate-send";
   alternateSend.dataset.action = "alternate-send";
   alternateSend.hidden = true;
 
@@ -811,7 +809,7 @@ export function mountWorkbenchApp(
   standardActions.append(composerSpace, controls("conversation.input.right", promptInput), modelHost);
   const activityHost = doc.createElement("div");
   activityHost.className = "rsi-contributed-controls";
-  rightComposerActions.append(standardActions, activityHost, stopBtn, sendBtn, alternateSend);
+  rightComposerActions.append(standardActions, activityHost, stopBtn, alternateSend, sendBtn);
   composerControls.append(leftComposerActions, rightComposerActions);
   composerCard.addEventListener("click", event => {
     if (event.target === composerCard || event.target === composerControls) {
@@ -993,20 +991,33 @@ export function mountWorkbenchApp(
     syncHint(state, Boolean(state.draft.media.getSnapshot().files.length || suggestions.getCommandClaim()), promptInput.value);
   }
   let attachmentsReady = controller.store.getSnapshot().draft.media.getSnapshot().files.every(isPublished);
-  function updateComposer(state = controller.store.getSnapshot()) {
+  function updateComposer(state = controller.store.getSnapshot(), refreshLabels = false) {
     const {files} = state.draft.media.getSnapshot();
     const refs = state.draft.references.getSnapshot();
     const hasQuotes = state.draft.quotes.length > 0;
     const claim = suggestions.getCommandClaim();
     syncHint(state, Boolean(files.length || claim));
+    const text = state.draft.text.trim();
+    const feedback = text === "/feedback";
     const disabled = state.draft.selectingPermission || !attachmentsReady
-      || (!!state.activeSummary?.archived && !claim && state.draft.text.trim() !== "/feedback")
+      || (!!state.activeSummary?.archived && !claim && !feedback)
       || submittingCommand !== undefined && submittingCommand === claim
       || !referencesReady(refs)
-      || (!files.length && !refs.length && !hasQuotes && !claim && !/\S/.test(state.draft.text));
+      || (!files.length && !refs.length && !hasQuotes && !claim && !text);
     if (sendBtn.disabled !== disabled) sendBtn.disabled = disabled;
-    const hidden = !state.activeSessionRunning || disabled;
-    if (alternateSend.hidden !== hidden) alternateSend.hidden = hidden;
+    const hidden = !state.activeSessionRunning || disabled || !!claim || feedback;
+    if (alternateSend.hidden === hidden && !refreshLabels) return;
+    alternateSend.hidden = hidden;
+    if (hidden) {
+      sendBtn.title = t("composer.send");
+    } else {
+      const steer = submitDelivery(controller.preferences.store.getSnapshot().web, true, false) === "steer";
+      sendBtn.title = t(steer ? "settings.steer" : "settings.queue");
+      alternateSend.textContent = t(steer ? "composer.queue" : "composer.steer");
+      alternateSend.title = t(steer ? "settings.queue" : "settings.steer");
+      alternateSend.setAttribute("aria-label", alternateSend.title);
+    }
+    sendBtn.setAttribute("aria-label", sendBtn.title);
   }
 
   const planStrip = doc.createElement("div");
@@ -2781,17 +2792,10 @@ export function mountWorkbenchApp(
   }
 
   const renderSubmission = () => {
-    const busy = controller.store.getSnapshot().activeSessionRunning;
-    const web = controller.preferences.store.getSnapshot().web;
-    const primary = submitDelivery(web, busy, false);
-    sendBtn.title = busy ? t(primary === "steer" ? "settings.steer" : "settings.queue") : t("composer.send");
-    sendBtn.setAttribute("aria-label", sendBtn.title);
-    alternateSend.textContent = t(primary === "steer" ? "composer.queue" : "composer.steer");
-    alternateSend.title = t(primary === "steer" ? "settings.queue" : "settings.steer");
-    alternateSend.setAttribute("aria-label", alternateSend.title);
-    promptInput.enterKeyHint = web.submit_key === "enter" ? "send" : "enter";
-    stopBtn.hidden = !busy;
-    updateComposer();
+    const state = controller.store.getSnapshot();
+    promptInput.enterKeyHint = controller.preferences.store.getSnapshot().web.submit_key === "enter" ? "send" : "enter";
+    stopBtn.hidden = !state.activeSessionRunning;
+    updateComposer(state, true);
   };
   const syncDesktop = () => {
     if (!bridge.isDesktop) return;
@@ -2831,7 +2835,6 @@ export function mountWorkbenchApp(
     promptInput.ariaLabel = t("composer.input");
     addButton.title = t("composer.actions");
     addButton.setAttribute("aria-label", addButton.title);
-    stopBtn.textContent = t("composer.cancel");
     syncStopPermission(stopBtn, controller.hostOwner.getSnapshot());
     renderSubmission();
   };

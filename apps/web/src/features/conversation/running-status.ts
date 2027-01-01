@@ -5,14 +5,19 @@ import { icon } from "../../primitives/icon.ts";
 
 type Retry = NonNullable<ModelRequest["retry"]>;
 
+export function stopButton(doc: Document) {
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "rsi-composer-icon rsi-stop";
+  button.append(icon(doc, "stop"));
+  return button;
+}
+
 export function syncStopPermission(button: HTMLButtonElement, owner: boolean | null) {
-  if (owner === false) {
-    button.ariaDisabled = "true";
-    button.title = t("composer.stopOwner");
-  } else {
-    button.ariaDisabled = null;
-    button.removeAttribute("title");
-  }
+  const label = t("composer.cancel");
+  button.setAttribute("aria-label", label);
+  button.ariaDisabled = owner === false ? "true" : null;
+  button.title = owner === false ? t("composer.stopOwner") : label;
 }
 
 export function liveRetry(requests:readonly ModelRequest[]) {

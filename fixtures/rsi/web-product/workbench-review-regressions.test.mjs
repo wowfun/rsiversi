@@ -20964,8 +20964,15 @@ async function checkComposerSubmission(context, origin, locale) {
       obs.handlers.onItem({source:"history",target:obs.req.target,body:{kind:'fact',durable_fact_seq:1,
         fact:{seq:1,body:{type:'message_turn_accepted',turn_id:'turn'}}}});
     });
+    const stop = page.locator('[data-action=stop-turn]');
+    await stop.waitFor();
+    assert(await primary.isHidden(), "Stop replaces the disabled Send arrow");
+    assert.equal(await stop.getAttribute("aria-label"),locale === "en" ? "Stop" : "停止");
+    await input.fill('/feedback');
+    assert(await primary.isVisible() && await alternate.isHidden(), "a feedback command cannot be steered or queued");
+    assert.equal(await primary.getAttribute("aria-label"),locale === "en" ? "Send" : "发送");
     await input.fill('busy');
-    assert(await alternate.isVisible());
+    assert(await stop.isVisible() && await primary.isVisible() && await alternate.isVisible());
     await input.evaluate(el => {
       const data = "\u3000".repeat(5);
       el.dispatchEvent(new CompositionEvent("compositionstart", {bubbles:true}));
@@ -21066,7 +21073,6 @@ async function checkComposerSubmission(context, origin, locale) {
     const files = await page.evaluate(() => window.__E2E__.rpcLog.findLast(c => c.path.includes('/session/submit/'))
       .req.input.content.filter(c => c.kind === 'file').map(c => c.file.name));
     assert.deepEqual(files, ['first.txt','second.txt']);
-    const stop = page.locator('[data-action=stop-turn]');
     await stop.click();
     assert(await stop.isVisible(), 'the request receipt has not ended the turn');
     await page.evaluate(() => {

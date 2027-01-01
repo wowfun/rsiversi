@@ -3281,10 +3281,6 @@ small.rsi-turn-trigger-head { cursor: default; }
 .rsi-child-model-trigger > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rsi-child-model-trigger .rsi-icon { flex: none; width: 12px; height: 12px; color: var(--rsi-text-tertiary); }
 .rsi-child-model-trigger [data-icon="models"] { display: none; width: 16px; height: 16px; }
-.rsi-child-composer .rsi-send {
-  width: 32px;
-  height: 32px;
-}
 .rsi-child-composer-right {
   display: inline-flex;
   flex: none;
@@ -3354,7 +3350,7 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-child-composer-bar { padding-block-start: 0; padding-inline: 2px; }
   .rsi-child-composer { font-size: max(16px, var(--rsi-font-size)); }
   .rsi-child-composer textarea { min-height: 44px; }
-  .rsi-child-composer :is(.rsi-send, .rsi-child-plus) {
+  .rsi-child-composer :is(.rsi-composer-icon, .rsi-child-plus) {
     border: 6px solid transparent;
     border-radius: 50%; corner-shape: round;
     background-clip: padding-box;
@@ -3362,7 +3358,6 @@ small.rsi-turn-trigger-head { cursor: default; }
 }
 @container side-chat (width < 330px) {
   .rsi-child-composer-right { gap: 4px; }
-  .rsi-child-composer-right .rsi-btn-ghost { padding-inline: 0; }
   .rsi-child-history .rsi-turn-trigger-head { padding-inline: 10px; gap: 6px; }
 }
 @container side-chat (width < 280px) {
@@ -5891,8 +5886,19 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   color: var(--rsi-text);
   cursor: pointer;
 }
-.rsi-send { background: light-dark(rgb(65, 118, 230), rgb(122, 170, 255)); box-shadow: none; color: #fff; }
-.rsi-send:disabled { opacity: 0.4; cursor: default; }
+.rsi-send, .rsi-stop { background: light-dark(rgb(65, 118, 230), rgb(122, 170, 255)); box-shadow: none; color: #fff; }
+.rsi-stop .rsi-icon { width: 20px; height: 20px; }
+.rsi-stop:not([hidden]) ~ .rsi-send:disabled { display: none; }
+.rsi-send:disabled, .rsi-stop:disabled { opacity: 0.4; cursor: default; }
+.rsi-stop[aria-disabled="true"] { color: var(--rsi-text-muted); background-color: var(--rsi-surface-muted); cursor: default; }
+.rsi-composer-bar .rsi-alternate-send {
+  padding-inline: 6px;
+  font-size: 13px;
+  color: var(--rsi-text-muted);
+}
+@media (hover: hover) {
+  .rsi-composer-bar .rsi-alternate-send:hover { background: var(--rsi-hover-bg); }
+}
 .rsi-permission-trigger { anchor-name: --permission-trigger; }
 .rsi-permission-trigger:not([aria-haspopup]) { cursor: default; }
 .rsi-composer-bar .rsi-composer-group { flex: none; max-width: 100%; }
@@ -6294,7 +6300,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-composer-bar button:has(+ :popover-open) [data-icon="chevron-down"] { transform: rotate(180deg); }
 
 @container (max-width: 460px) {
-  .rsi-composer-bar .rsi-btn { padding-inline: 8px; }
   .rsi-composer-bar .rsi-permission-trigger[aria-haspopup] {
     flex: none;
     & > svg:first-child { display: block; }
@@ -6352,7 +6357,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 @media (pointer: coarse) {
   .rsi-composer-picker > div:not([popover]) button,
-  .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger, .rsi-composer-icon, .rsi-btn) {
+  .rsi-composer-bar :is(.rsi-permission-trigger, .rsi-model-trigger, .rsi-composer-icon, .rsi-alternate-send) {
     min-width: 44px;
     min-height: 44px;
   }
@@ -6368,6 +6373,12 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 @media (pointer: coarse) and (width < 768px) {
   .rsi-composer-bar { margin-inline: -6px; }
+  @container (width < 360px) {
+    .rsi-composer-bar .rsi-composer-group { column-gap: 0; }
+    .rsi-composer-bar .rsi-composer-space { flex-basis: 0; }
+    .rsi-composer-bar > .rsi-composer-group:last-child > button { margin-inline-start: 0; }
+    .rsi-composer-bar .rsi-alternate-send { padding-inline: 1px; }
+  }
   .rsi-composer-bar .rsi-composer-icon { background-clip: padding-box; border: 6px solid transparent; }
   .rsi-stat-dock { margin-block-end: env(safe-area-inset-bottom, 0px); }
   .rsi-child-composer:has(> .rsi-stat-dock:not([hidden])) { gap: 0; }
@@ -6665,8 +6676,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 
 .rsi-btn:disabled { opacity: .45; cursor: default; }
-.rsi-btn-danger[aria-disabled="true"],
-.rsi-child-composer-right .rsi-btn-ghost[aria-disabled="true"] {
+.rsi-btn-danger[aria-disabled="true"] {
   color: var(--rsi-text-muted);
   background: var(--rsi-bg);
   border-color: var(--rsi-border);
