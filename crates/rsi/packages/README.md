@@ -99,8 +99,11 @@ The first and last are compiled capabilities even when disabled in
 can declare additional capabilities.
 An absent or empty default capability list grants no capabilities during the
 [upgrade comparison](../installation/README.md). Paths are
-portable relative components; links, device names, case-fold collisions and
-undeclared exports are refused. Publication stages all bytes, verifies the
+portable relative components. The publisher and Store reject device stems
+even with spaces before an extension, matching Windows file admission. A
+file cannot also be a directory under any ASCII case spelling. Web roots
+match exact directory components. Links, case aliases and undeclared
+exports are refused. Publication stages all bytes, verifies the
 entire dependency closure and atomically replaces one resolution lock. Failed
 admission leaves the previous package selection authoritative.
 

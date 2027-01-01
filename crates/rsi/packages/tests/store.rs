@@ -731,13 +731,16 @@ fn exact_dependencies_publish_together_and_cannot_be_partially_updated() {
 fn manifest_rejects_escaping_case_aliases_devices_and_missing_interfaces() {
     let root = temporary_root();
     let source = source(root.path(), "web", b"test");
-    let base = Manifest::parse(&source.manifest).unwrap();
+    let mut base = Manifest::parse(&source.manifest).unwrap();
+    base.exports.clear();
     for name in [
         "../outside",
         "/absolute",
         "C:/file",
         "a\\b",
         "NUL.txt",
+        "nested/Com1 .txt",
+        "nested/conOUT$ .log",
         "a/../b",
         "a.",
         "a//b",
@@ -746,6 +749,11 @@ fn manifest_rejects_escaping_case_aliases_devices_and_missing_interfaces() {
         manifest.files[0].path = name.into();
         assert!(manifest.validate().is_err(), "{name}");
     }
+    let mut deep = base.clone();
+    deep.files[0].path = "a/".repeat(127) + "file";
+    deep.validate().unwrap();
+    deep.files[0].path.push_str("/deeper");
+    assert!(deep.validate().is_err());
     let mut duplicate = base.clone();
     let mut alias = duplicate.files[0].clone();
     alias.path = alias.path.to_ascii_uppercase();

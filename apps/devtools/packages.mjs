@@ -121,10 +121,14 @@ const architectures = new Map([['x64', 'x86_64'], ['arm64', 'aarch64']]);
 const target = `${platforms.get(process.platform)}-${architectures.get(process.arch)}`;
 const identifier = value => typeof value === 'string' && /^[a-z0-9_-][a-z0-9_.-]{0,127}$/.test(value) && !value.endsWith('.');
 const digest = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
-const portable = path => typeof path === 'string' && path.length > 0 && path.length <= 1024 && path.split('/').length <= 128
-  && /^[\x00-\x7f]*$/.test(path) && path.split('/').every(part => part.length > 0 && part.length <= 200
+function portable(path) {
+  if (typeof path !== 'string' || !path.length || path.length > 1024 || !/^[\x00-\x7f]*$/.test(path)) return false;
+  const parts = path.split('/');
+  return parts.length <= 128 && parts.every(part => part.length > 0 && part.length <= 200
     && !part.startsWith('.') && !part.endsWith('.') && !part.endsWith(' ')
-    && !/[\x00-\x1f\\:*?"<>|]/.test(part) && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part));
+    && !/[\x00-\x1f\\:*?"<>|]/.test(part) && !/^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9]|lpt[1-9]) *(?:\.|$)/i.test(part));
+}
+const inDirectory = (path, directory) => path.startsWith(directory) && path[directory.length] === '/';
 const fields = (value, names) => value && typeof value === 'object' && !Array.isArray(value)
   && Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
 export function parseManifest(bytes) {
@@ -185,14 +189,17 @@ export function validateManifest(manifest) {
   const paths = new Set(); let total = 0;
   for (const file of manifest.files) {
     if (!fields(file,['path','bytes','digest','executable']) || !portable(file.path) || !digest(file.digest)
-        || typeof file.executable !== 'boolean' || !Number.isSafeInteger(file.bytes) || file.bytes < 0 || file.bytes > maximumFileBytes
-        || paths.has(file.path.toLowerCase())) fail();
-    paths.add(file.path.toLowerCase()); total += file.bytes;
+        || typeof file.executable !== 'boolean' || !Number.isSafeInteger(file.bytes) || file.bytes < 0 || file.bytes > maximumFileBytes) fail();
+    const path = file.path.toLowerCase();
+    if (paths.has(path)) fail();
+    paths.add(path);
+    total += file.bytes;
   }
   if (total > maximumStoreBytes) fail();
-  for (const file of manifest.files) {
-    const components = file.path.toLowerCase().split('/');
-    for (let end = 1; end < components.length; end++) if (paths.has(components.slice(0,end).join('/'))) fail();
+  for (const path of paths) {
+    for (let slash = path.indexOf('/'); slash >= 0; slash = path.indexOf('/', slash + 1)) {
+      if (paths.has(path.slice(0, slash))) fail();
+    }
   }
   const trees = new Set();
   for (const [name, item] of Object.entries(manifest.exports)) {
@@ -202,12 +209,15 @@ export function validateManifest(manifest) {
       if (!digest(item.index_digest) || trees.has(item.path)) fail();
       trees.add(item.path);
     } else if (item.index_digest != null) fail();
-    if (!manifest.files.some(file => item.kind === 'web_assets' ? file.path.startsWith(item.path+'/')
+    if (!manifest.files.some(file => item.kind === 'web_assets' ? inDirectory(file.path, item.path)
       : file.path === item.path && (item.kind !== 'executable' || file.executable))) fail();
   }
   for (const item of Object.values(manifest.exports)) {
-    if (item.kind !== 'payload_tree' && [...trees].some(path => path === item.path
-        || item.kind === 'web_assets' && path.startsWith(item.path+'/'))) fail();
+    if (item.kind === 'payload_tree') continue;
+    if (trees.has(item.path)) fail();
+    if (item.kind === 'web_assets') {
+      for (const path of trees) if (inDirectory(path, item.path)) fail();
+    }
   }
   const dependencies = new Set(), interfaces = new Set();
   for (const dependency of manifest.dependencies) {

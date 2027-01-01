@@ -201,10 +201,9 @@ impl Manifest {
         if total > crate::MAX_STORE_BYTES {
             return Err(invalid("package exceeds store capacity"));
         }
-        for file in &self.files {
-            let components: Vec<_> = file.path.split('/').collect();
-            for end in 1..components.len() {
-                if paths.contains(&components[..end].join("/").to_ascii_lowercase()) {
+        for path in &paths {
+            for (end, _) in path.match_indices('/') {
+                if paths.contains(&path[..end]) {
                     return Err(invalid("file is also a directory"));
                 }
             }
@@ -295,7 +294,7 @@ impl Manifest {
             let valid = if export.kind == ExportKind::WebAssets {
                 self.files
                     .iter()
-                    .any(|file| file.path.starts_with(&format!("{}/", export.path)))
+                    .any(|file| in_directory(&file.path, &export.path))
             } else {
                 self.files.iter().any(|file| {
                     file.path == export.path
@@ -313,8 +312,7 @@ impl Manifest {
         {
             if payload_paths.iter().any(|path| {
                 *path == &export.path
-                    || export.kind == ExportKind::WebAssets
-                        && path.starts_with(&format!("{}/", export.path))
+                    || export.kind == ExportKind::WebAssets && in_directory(path, &export.path)
             }) {
                 return Err(invalid(
                     "payload transport cannot also be an installed file export",
@@ -336,20 +334,26 @@ impl Manifest {
         Ok(())
     }
 }
+fn in_directory(path: &str, directory: &str) -> bool {
+    path.strip_prefix(directory)
+        .is_some_and(|tail| tail.starts_with('/'))
+}
+
 pub(crate) fn relative(path: &str) -> Result<()> {
     relative_components(path, false)
 }
 pub(crate) fn relative_payload(path: &str) -> Result<()> {
-    if path.split('/').count() > 32 {
-        return Err(invalid("payload path depth"));
-    }
     relative_components(path, true)
 }
 fn relative_components(path: &str, hidden: bool) -> Result<()> {
-    if path.is_empty() || path.len() > 1024 || !path.is_ascii() || path.split('/').count() > 128 {
+    if path.is_empty() || path.len() > 1024 || !path.is_ascii() {
         return Err(invalid("invalid portable path"));
     }
-    for part in path.split('/') {
+    let max_depth = if hidden { 32 } else { 128 };
+    for (depth, part) in path.split('/').enumerate() {
+        if depth == max_depth {
+            return Err(invalid("portable path depth"));
+        }
         if part.is_empty()
             || part == "."
             || part == ".."
@@ -361,14 +365,17 @@ fn relative_components(path: &str, hidden: bool) -> Result<()> {
         {
             return Err(invalid("escaping or ambiguous path"));
         }
-        let stem = part.split('.').next().unwrap_or("").to_ascii_uppercase();
-        if matches!(
-            stem.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || (stem.len() == 4
-            && (stem.starts_with("COM") || stem.starts_with("LPT"))
-            && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-        {
+        let stem = part
+            .split_once('.')
+            .map_or(part, |(name, _)| name)
+            .trim_end_matches(' ');
+        let reserved = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+            .iter()
+            .any(|name| stem.eq_ignore_ascii_case(name));
+        let serial = stem.len() == 4
+            && matches!(stem.as_bytes()[3], b'1'..=b'9')
+            && (stem[..3].eq_ignore_ascii_case("COM") || stem[..3].eq_ignore_ascii_case("LPT"));
+        if reserved || serial {
             return Err(invalid("reserved device path"));
         }
     }

@@ -197,6 +197,90 @@
     }
   },
   {
+    "name": "device stem with spaces before an extension",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "fixture",
+      "version": "1",
+      "target": "portable",
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "static/LpT1  .txt",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": false
+        }
+      ],
+      "exports": {
+        "main": {
+          "kind": "application_profile",
+          "path": "static/LpT1  .txt"
+        }
+      }
+    }
+  },
+  {
+    "name": "longer stem near a device name",
+    "valid": true,
+    "manifest": {
+      "format": 2,
+      "name": "fixture",
+      "version": "1",
+      "target": "portable",
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "static/LpT10  .txt",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": false
+        }
+      ],
+      "exports": {
+        "main": {
+          "kind": "application_profile",
+          "path": "static/LpT10  .txt"
+        }
+      }
+    }
+  },
+  {
+    "name": "parent also listed as a file under another spelling",
+    "valid": false,
+    "manifest": {
+      "format": 2,
+      "name": "fixture",
+      "version": "1",
+      "target": "portable",
+      "dependencies": [],
+      "requires": [],
+      "files": [
+        {
+          "path": "plugins/Components/client.js",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": false
+        },
+        {
+          "path": "Plugins/cOMponents",
+          "bytes": 4,
+          "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "executable": false
+        }
+      ],
+      "exports": {
+        "main": {
+          "kind": "application_profile",
+          "path": "plugins/Components/client.js"
+        }
+      }
+    }
+  },
+  {
     "name": "reserved path",
     "valid": false,
     "manifest": {

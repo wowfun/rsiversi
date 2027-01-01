@@ -210,6 +210,24 @@ fn payload_commitments_and_single_copy_capacity_are_manifest_contracts() {
 }
 
 #[test]
+fn payload_admits_hidden_components_up_to_its_own_depth_limit() {
+    let mut header = PayloadHeader {
+        format: 1,
+        files: vec![FileRecord {
+            path: "a/".repeat(31) + ".env",
+            bytes: 0,
+            digest: hash(&[]),
+            executable: false,
+        }],
+    };
+    header.validate().unwrap();
+    for path in ["a/".repeat(32) + ".env", "sub/cOn .log".into()] {
+        header.files[0].path = path;
+        assert!(header.validate().is_err());
+    }
+}
+
+#[test]
 fn bad_payload_does_not_publish_or_break_previous_selection() {
     let root = temporary_root();
     let store = PackageStore::open(&root.path().join("store")).unwrap();
