@@ -129,6 +129,11 @@ async fn working_directory_moves_a_resident_root_and_recovers_only_that_session(
     );
     kernel.refresh_working_directory(&mut claim).await.unwrap();
     assert_eq!(claim.working_coordinates(), &next);
+    let active = store
+        .list_open_turns(chat.session_id(), 0, 1)
+        .await
+        .unwrap();
+    assert_eq!(active.working_directory.as_ref().unwrap().coordinates, next);
     let pending = store
         .inspect_session(chat.session_id())
         .await
@@ -170,14 +175,16 @@ async fn working_directory_moves_a_resident_root_and_recovers_only_that_session(
             .await
             .unwrap();
     assert_eq!(kernel.working_directory(&chat, None).await.unwrap(), next);
-    assert_eq!(
-        store
-            .session_summary(chat.session_id())
-            .await
-            .unwrap()
-            .header,
-        chat
-    );
+    let summary = store.session_summary(chat.session_id()).await.unwrap();
+    let idle = store
+        .list_open_turns(chat.session_id(), 0, 1)
+        .await
+        .unwrap();
+    assert!(idle.turns.is_empty());
+    assert_eq!(idle.working_directory, active.working_directory);
+    assert_eq!(idle.working_directory, summary.working_directory);
+    assert_eq!(idle.durable_control_seq, summary.durable_control_seq);
+    assert_eq!(summary.header, chat);
     std::fs::rename(&c, root.join("moved-C")).unwrap();
     assert_eq!(
         kernel.working_directory(&chat, None).await.unwrap(),

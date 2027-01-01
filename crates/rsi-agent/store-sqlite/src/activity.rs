@@ -469,9 +469,9 @@ fn activity_row(
         optional_borrowed_bytes(row, 4, MAXIMUM_SESSION_META_BYTES).map_err(sql_error)?,
     )?;
     let working_directory = super::validation::indexed_working_directory(
-        &coordinates,
+        coordinates.location(),
         meta.cs,
-        sqlite_u64("directory change", meta.ds)?,
+        meta.ds,
         meta.wd.map(|path| path.0.into_owned()),
     )?;
     Ok(StoreActivityRow {

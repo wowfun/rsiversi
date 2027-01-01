@@ -461,8 +461,6 @@ impl HeaderReader {
         let meta = catalog_records::BorrowedSessionMeta::decode_bytes(row.meta_json)?;
         let durable_seq = meta.fs;
         let control_seq = meta.cs;
-        let directory_control_seq = i64::try_from(meta.ds)
-            .map_err(|_| StoreError::Corrupt("directory change exceeds SQLite integer".into()))?;
         let (header, last_activity_ms) = self.identity(session_key, row)?;
         Ok(StoreRecentSession {
             prompt_title: match fields {
@@ -470,9 +468,9 @@ impl HeaderReader {
                 HeaderFields::Summary => meta.t.map(|title| title.0.into_owned()),
             },
             working_directory: indexed_working_directory(
-                header.coordinates(),
+                header.coordinates().location(),
                 control_seq,
-                directory_control_seq,
+                meta.ds,
                 meta.wd.map(|path| path.0.into_owned()),
             )?,
             header,
@@ -484,22 +482,19 @@ impl HeaderReader {
 }
 
 pub(super) fn indexed_working_directory(
-    coordinates: &rsi_agent_session_protocol::ExecutionCoordinates,
+    location: &rsi_agent_session_protocol::ExecutionLocation,
     control_seq: u64,
-    directory_control_seq: i64,
+    seq: u64,
     path: Option<String>,
 ) -> Result<Option<rsi_agent_store_protocol::WorkingDirectoryChange>> {
-    let seq = decode_u64("directory change", directory_control_seq)?;
-    if seq > control_seq || (seq == 0) != path.is_none() {
+    if seq > control_seq || (seq == 0) != path.is_none() || i64::try_from(seq).is_err() {
         return Err(StoreError::Corrupt(
             "invalid working-directory control position".into(),
         ));
     }
-    path.map(|cwd| {
-        rsi_agent_store_protocol::WorkingDirectoryChange::new(coordinates.location(), seq, cwd)
-    })
-    .transpose()
-    .map_err(|error| StoreError::Corrupt(error.to_string()))
+    path.map(|cwd| rsi_agent_store_protocol::WorkingDirectoryChange::new(location, seq, cwd))
+        .transpose()
+        .map_err(|error| StoreError::Corrupt(error.to_string()))
 }
 
 fn validate_turn_rows(

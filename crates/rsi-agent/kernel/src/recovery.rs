@@ -14,6 +14,7 @@ pub(super) async fn repair_unfinished_session(
         control_seq: mut durable_control_seq,
         turns,
         order: turn_order,
+        ..
     } = load_control_state(store, None, &header).await?;
     if turns.is_empty() {
         return Ok(());
@@ -202,6 +203,7 @@ pub(super) fn is_terminal_fact(fact: &SessionFact) -> bool {
 pub(super) struct LoadedTurns {
     pub(super) fact_seq: u64,
     pub(super) control_seq: u64,
+    pub(super) working_directory: Option<rsi_agent_session_protocol::ExecutionCoordinates>,
     pub(super) turns: BTreeMap<TurnId, TurnControl>,
     pub(super) order: Vec<TurnId>,
 }
@@ -294,6 +296,7 @@ pub(super) async fn load_control_state(
             return Ok(LoadedTurns {
                 fact_seq: page.durable_seq,
                 control_seq: page.durable_control_seq,
+                working_directory: page.working_directory.map(|change| change.coordinates),
                 turns,
                 order,
             });

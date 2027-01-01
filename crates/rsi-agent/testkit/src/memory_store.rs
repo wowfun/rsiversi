@@ -1521,6 +1521,7 @@ impl SessionStore for MemoryStore {
         let has_more = turns.len() > limit;
         turns.truncate(limit);
         let page = StoreOpenTurnPage {
+            working_directory: session.working_directory.clone(),
             durable_control_seq: session.controls.last().map_or(0, AgentControlRecord::seq),
             after_accepted_seq,
             turns,

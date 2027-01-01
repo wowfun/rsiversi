@@ -527,6 +527,8 @@ impl SessionStore for FactReadRaceStore {
         &self,
         session_id: &SessionId,
     ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreRecentSession> {
+        // A summary also loads the complete Header.
+        self.header_read_attempts.fetch_add(1, Ordering::AcqRel);
         let result = self.inner.session_summary(session_id).await;
         self.watermark_reads.add_permits(1);
         result

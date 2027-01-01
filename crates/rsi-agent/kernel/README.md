@@ -936,6 +936,8 @@ already selected batches. The ordinary timeout leaves its owned drain alive.
 Cold resume and cold resource/projection reads obtain immutable Header metadata
 and prepare history for the current Domain cut. During ready-message activation
 the scheduler passes the Header checked for execution admission into cold resume.
+Hydration takes the most recent working directory from the same
+[open-Turn page](../store-protocol/README.md) as its durable tails.
 A competing load takes precedence, and hydration still checks the Domain cut.
 The committed selection on that cut selects a matching retained pin first.
 Cold selection, preset changes and generation adoption take their

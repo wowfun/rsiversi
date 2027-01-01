@@ -739,9 +739,11 @@ statements.
 
 An open-Turn page borrows the live Session metadata while it walks the
 ordered index range on the same reader. Both statements share the snapshot.
-It returns the watermarks even when the range is empty. It decodes the
-metadata once and retains only requested Turns, without reserving storage
-for missing rows or sorting in SQLite.
+The same decoded metadata supplies the watermarks and current working
+directory. Canonical validation and append admit directory changes only
+for local Sessions. Reading the page needs no Header decode. It retains
+only requested Turns, without reserving space for missing rows or sorting
+in SQLite.
 Each control row also stores its committing append's final Fact watermark.
 Append writes this anchor in the canonical transaction. Cold validation checks
 anchor order and the Fact tail before exposing a control page. Presentation can

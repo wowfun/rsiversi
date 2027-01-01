@@ -1833,6 +1833,8 @@ pub struct StoreOpenTurnPage {
     pub durable_seq: u64,
     /// Control tail from the same snapshot as the open turns and Fact tail.
     pub durable_control_seq: u64,
+    /// Latest working-directory change from that snapshot, including on an empty page.
+    pub working_directory: Option<WorkingDirectoryChange>,
     /// Whether at least one later open turn existed at read time.
     pub has_more: bool,
 }

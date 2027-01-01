@@ -599,8 +599,10 @@ No separate size probe or durable length column is part of this contract.
 `admit_page_record` owns the shared first-record refusal versus short-page rule
 for implementations that have already validated their page limits and lengths.
 
-Each open-turn page includes the durable Fact and control tails from the same snapshot.
-Recovery can use both as commit preconditions without fetching a control record.
+An open-Turn page carries the durable Fact and control tails and the latest
+working-directory change from the same snapshot, even
+when the requested range is empty. Recovery uses those tails as commit
+preconditions and resumes in the selected workspace.
 Indexed Session activity summaries also carry both durable watermarks. Consumers
 can identify a changed log from a single batch of metadata reads.
 

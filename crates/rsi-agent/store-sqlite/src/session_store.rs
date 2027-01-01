@@ -2047,6 +2047,7 @@ impl SessionStore for SqliteStore {
             }
             return Ok(StoreOpenTurnPage {
                 after_accepted_seq: 0,
+                working_directory: None,
                 turns: Vec::new(),
                 durable_seq: 0,
                 durable_control_seq: 0,
@@ -2063,6 +2064,14 @@ impl SessionStore for SqliteStore {
                 }
                 let mut page = StoreOpenTurnPage {
                     after_accepted_seq,
+                    // Indexed reads hold the canonical proof. Validation and append
+                    // admit directory controls only on local Sessions.
+                    working_directory: validation::indexed_working_directory(
+                        &rsi_agent_session_protocol::ExecutionLocation::Local,
+                        meta.cs,
+                        meta.ds,
+                        meta.wd.map(|path| path.0.into_owned()),
+                    )?,
                     turns: Vec::new(),
                     durable_seq: meta.fs,
                     durable_control_seq: meta.cs,

@@ -1097,7 +1097,7 @@ impl AgentKernel {
             loaded.fact_seq,
             Arc::clone(admission.key(&load_guard.session_id)),
         );
-        session.working_directory = self.stored_working_directory(&session.header).await?;
+        session.working_directory = loaded.working_directory.map(Arc::new);
         session.workspace_environment = self
             .workspace_environment(&load_guard.session_id, None)
             .await?;

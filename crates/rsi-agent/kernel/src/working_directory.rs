@@ -42,19 +42,6 @@ impl AgentKernel {
         Ok(cut)
     }
 
-    pub(super) async fn stored_working_directory(
-        &self,
-        header: &SessionHeader,
-    ) -> TurnResult<Option<Arc<ExecutionCoordinates>>> {
-        match self.inner.store.session_summary(header.session_id()).await {
-            Ok(cut) => Ok(cut
-                .working_directory
-                .map(|change| Arc::new(change.coordinates))),
-            Err(rsi_agent_store_protocol::StoreError::NotFound(_)) => Ok(None),
-            Err(error) => Err(turn_store_error(error)),
-        }
-    }
-
     pub(super) async fn current_working_directory(
         &self,
         header: &SessionHeader,
@@ -66,7 +53,13 @@ impl AgentKernel {
         {
             return Ok(directory);
         }
-        self.stored_working_directory(header).await
+        match self.inner.store.session_summary(header.session_id()).await {
+            Ok(cut) => Ok(cut
+                .working_directory
+                .map(|change| Arc::new(change.coordinates))),
+            Err(rsi_agent_store_protocol::StoreError::NotFound(_)) => Ok(None),
+            Err(error) => Err(turn_store_error(error)),
+        }
     }
 
     pub(super) async fn ensure_coordinates(
