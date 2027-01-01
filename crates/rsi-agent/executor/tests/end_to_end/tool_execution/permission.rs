@@ -1129,6 +1129,77 @@ async fn auto_review_exemption_avoids_language_io_but_preserves_native_approvals
     }
 }
 
+#[tokio::test]
+async fn auto_review_reads_safe_calls_at_each_response_in_one_turn() {
+    let mut stack = BaseStack::activate().await;
+    let (_settings, choices) = enable(&mut stack, None).await;
+    let scope = stack
+        .runtime
+        .root()
+        .lookup_local::<SettingsContract>()
+        .unwrap()
+        .scope("rsi.auto-review")
+        .unwrap();
+    let baseline = automatic(&stack, ApprovalPromptPolicy::Never);
+    let (calls, lease) = counting_tool(&stack, true, ToolScheduling::ParallelSafe);
+    let waiting = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let read = |id| StartOutcome::GatedStream {
+        events: tool_calls_script(&[(id, "echo", "{}")]),
+        waiting_after_first: waiting.clone(),
+        release: release.clone(),
+    };
+    let scripted = language_fixture(
+        &stack,
+        vec![
+            read("first"),
+            verdict(&json!([{"index":1,"risk":"low","outcome":"allow"}])),
+            read("second"),
+            StartOutcome::Stream(answer_script()),
+        ],
+    );
+    let language = stack
+        .activate_language("test.language", scripted.clone())
+        .await;
+    let executor = stack.activate_executor("live-exemptions").await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let turn = turns
+        .submit(automatic_turn(&stack, baseline, false).await)
+        .await
+        .unwrap();
+    let mut revision = scope.get().unwrap().revision;
+    for safe in [false, true] {
+        tokio::time::timeout(std::time::Duration::from_secs(3), waiting.notified())
+            .await
+            .unwrap();
+        revision = scope
+            .replace(revision, json!({"enabled":true,"safe_calls":safe}))
+            .await
+            .unwrap()
+            .revision;
+        release.notify_one();
+    }
+    assert_eq!(
+        wait_for_outcome(&turns, &turn).await,
+        TurnOutcome::Completed
+    );
+    let state = head(&stack, &turn).await;
+    assert_eq!(state.records, 3);
+    assert_eq!(state.outcome.unwrap().badge.decision, Decision::Exempt);
+    assert_eq!(
+        scripted.requests.lock().unwrap()[1].tools()[0].name(),
+        "verdict"
+    );
+    assert_eq!(calls.0.load(Ordering::SeqCst), 2);
+    assert!(choices.prompts.lock().unwrap().is_empty());
+    drop(lease);
+    stack.dispose(language, executor).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn auto_review_withdrawal_closes_an_outstanding_choice_and_blocks_the_authority() {
     withdraw_during_choice(false).await;

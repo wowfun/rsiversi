@@ -23,10 +23,10 @@ impl ReviewSettings {
     }
 }
 
-#[derive(Clone)]
 pub(super) struct Authority {
     prompt: ApprovalPromptPolicy,
     activation: watch::Receiver<bool>,
+    safe_calls: watch::Receiver<bool>,
     withdrawn: CancellationToken,
 }
 
@@ -46,10 +46,15 @@ fn invalid(error: impl fmt::Display) -> TurnError {
 }
 
 impl Authority {
-    pub(super) fn new(prompt: ApprovalPromptPolicy, activation: watch::Receiver<bool>) -> Self {
+    pub(super) fn new(
+        prompt: ApprovalPromptPolicy,
+        activation: watch::Receiver<bool>,
+        safe_calls: watch::Receiver<bool>,
+    ) -> Self {
         Self {
             prompt,
             activation,
+            safe_calls,
             withdrawn: CancellationToken::new(),
         }
     }
@@ -117,38 +122,45 @@ pub(super) fn review_selection(
 }
 
 impl AgentKernel {
-    pub(super) fn safe_calls(&self) -> TurnResult<bool> {
-        let snapshot = self
-            .inner
-            .auto_review
-            .as_ref()
-            .and_then(|s| s.scope.get().ok())
-            .filter(|s| s.value["enabled"] == true)
-            .ok_or_else(unavailable)?;
-        Ok(snapshot.value["safe_calls"] != false)
+    fn review_settings(&self) -> TurnResult<&ReviewSettings> {
+        self.inner.auto_review.as_ref().ok_or_else(unavailable)
+    }
+
+    pub(super) fn ensure_auto_enabled(&self) -> TurnResult<()> {
+        let enabled = &self.review_settings()?.enabled;
+        if *enabled.borrow() && enabled.has_changed().is_ok() {
+            Ok(())
+        } else {
+            Err(unavailable())
+        }
     }
 
     pub(super) fn bind_review(
         &self,
         prompt: Option<ApprovalPromptPolicy>,
-    ) -> TurnResult<Option<Authority>> {
+    ) -> TurnResult<Option<Arc<Authority>>> {
         let Some(prompt) = prompt else {
             return Ok(None);
         };
-        let mut activation = self
-            .inner
-            .auto_review
-            .as_ref()
-            .ok_or_else(unavailable)?
-            .enabled
-            .clone();
-        if !*activation.borrow_and_update() || activation.has_changed().is_err() {
+        let settings = self.review_settings()?;
+        let mut activation = settings.enabled.clone();
+        if !*activation.borrow_and_update() {
             return Err(unavailable());
         }
-        Ok(Some(Authority::new(prompt, activation)))
+        // Subscribing after enablement observes the entire Settings publication,
+        // even if the same edit both enabled Auto and turned off exemptions.
+        let safe_calls = settings
+            .scope
+            .watch_flag("safe_calls")
+            .map_err(|_| unavailable())?;
+        let authority = Authority::new(prompt, activation, safe_calls);
+        if !authority.current() {
+            return Err(unavailable());
+        }
+        Ok(Some(Arc::new(authority)))
     }
 
-    pub(super) fn install_selection(&self, id: &SessionId, review: Option<Authority>) {
+    pub(super) fn install_selection(&self, id: &SessionId, review: Option<Arc<Authority>>) {
         let mut state = lock_state(&self.inner);
         let Some(session) = state.sessions.get_mut(id) else {
             return;
@@ -262,7 +274,7 @@ impl AgentKernel {
         let Some(review) = &state.validate_claim(claim)?.review else {
             return Ok(None);
         };
-        let safe_calls = self.safe_calls()?;
+        let safe_calls = *review.safe_calls.borrow();
         review.check()?;
         Ok(Some(ResponsePolicy {
             prompt: review.prompt,

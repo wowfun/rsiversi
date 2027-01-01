@@ -673,7 +673,7 @@ struct PendingCreation {
 
 struct SessionRuntime {
     submission_key: Arc<SubmissionKey>,
-    review: Option<auto_review::Authority>,
+    review: Option<Arc<auto_review::Authority>>,
     program_scope: std::sync::OnceLock<Arc<rsi_agent_turn_protocol::ProgramScope>>,
     workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
     working_directory: Option<Arc<rsi_agent_session_protocol::ExecutionCoordinates>>,
@@ -740,7 +740,7 @@ struct LiveWatermarks {
 }
 
 struct TurnControl {
-    review: Option<auto_review::Authority>,
+    review: Option<Arc<auto_review::Authority>>,
     pending_inputs: BTreeMap<u64, u32>,
     input_rejected: bool,
     execution: Option<rsi_execution::ExecutionLease>,
@@ -939,7 +939,7 @@ impl SessionRuntime {
     fn fresh(
         prepared: PreparedFreshSession,
         controls: Vec<AgentControlRecord>,
-        review: Option<auto_review::Authority>,
+        review: Option<Arc<auto_review::Authority>>,
         key: Arc<SubmissionKey>,
     ) -> Self {
         let workspace = prepared.workspace_environment().cloned();

@@ -1080,11 +1080,13 @@ admits an outcome before object publication. The Kernel retains the object
 through the domain append. Only an open originating Turn can publish. Only a
 still-live matching claim receives the grant after durable publication.
 
-Each Auto authority belongs to one uninterrupted
-[enabled interval](../../rsi-settings/protocol/README.md). Disabling Auto
-immediately invalidates that authority. A rapid re-enable cannot revive a pending
-review or prompt. The Kernel reads `safe_calls` for each response. Starts check
-the interval and the Session's withdrawal token without another Settings read.
+Each Auto selection shares one authority across its Turns and staged Fact
+updates. It belongs to one uninterrupted [enabled interval](../../rsi-settings/protocol/README.md).
+Disabling Auto immediately invalidates that authority. A rapid re-enable cannot
+revive a pending review or prompt. Subscribe to `safe_calls` after observing
+enablement. Each response samples this live flag before checking the interval
+so a disabled interval cannot supply an exemption. Starts check the interval
+and the selection's withdrawal token without another Settings read.
 The watcher cancels stale reviews and prompts before issuing conditional
 permission changes. This includes idle Sessions
 with live observers even after execution residency ends. For unloaded observed

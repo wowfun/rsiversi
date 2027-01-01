@@ -961,7 +961,7 @@ impl AgentKernel {
         let mut state = lock_state(&self.inner);
         if let Some(session) = state.resume_target(session_id)? {
             if executable {
-                auto_review::check_review(session.review.as_ref())?;
+                auto_review::check_review(session.review.as_deref())?;
             }
             return self
                 .inner
@@ -1013,7 +1013,7 @@ impl AgentKernel {
                 .await
                 .map_err(turn_store_error)?;
             if executable && auto_review::review_selection(&header, &page)?.is_some() {
-                self.safe_calls()?;
+                self.ensure_auto_enabled()?;
             }
             let composition = async {
                 let composition = self.pin_cold_composition(&header, &page).await?;
@@ -1049,7 +1049,7 @@ impl AgentKernel {
                 let mut state = lock_state(&self.inner);
                 if let Some(session) = state.resume_target(session_id)? {
                     if for_submission {
-                        auto_review::check_review(session.review.as_ref())?;
+                        auto_review::check_review(session.review.as_deref())?;
                         session.admission_reservations += 1;
                     }
                     return Ok(None);
@@ -1082,7 +1082,7 @@ impl AgentKernel {
         header: SessionHeader,
         composition: AgentCompositionPin,
         commit: Option<AtomicAgentCommit>,
-        review: Option<auto_review::Authority>,
+        review: Option<Arc<auto_review::Authority>>,
     ) -> TurnResult<SubmissionAdmissionLease> {
         // Turn Facts are unchanged by the control-only generation commit. Read
         // them while cancellation can still abandon all work without publication.
@@ -1233,7 +1233,7 @@ impl AgentKernel {
         }
         let session = if let Some(resident) = fresh.as_mut() {
             state.admit_fresh(&session_id)?;
-            auto_review::check_review(resident.review.as_ref())?;
+            auto_review::check_review(resident.review.as_deref())?;
             resident
         } else {
             state

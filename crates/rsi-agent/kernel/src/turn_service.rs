@@ -1557,7 +1557,7 @@ impl AgentKernel {
         let baseline = match &request.session {
             SubmitSession::Fresh(prepared) => {
                 if auto_review::fresh(prepared)?.is_some() {
-                    self.safe_calls()?;
+                    self.ensure_auto_enabled()?;
                 }
                 lifecycle::initial_controls(prepared)?
             }

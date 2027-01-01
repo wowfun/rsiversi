@@ -920,10 +920,11 @@ async fn a_resident_stop_does_not_reauthorize_withdrawn_auto_execution() {
     let (kernel, header, pin) = session_fixture("resident-stop").await;
     let id = header.session_id().clone();
     let mut resident = fresh_session(&kernel, header, pin);
-    resident.review = Some(auto_review::Authority::new(
+    resident.review = Some(Arc::new(auto_review::Authority::new(
         rsi_agent_session_protocol::ApprovalPromptPolicy::Never,
         watch::channel(true).1,
-    ));
+        watch::channel(false).1,
+    )));
     lock_state(&kernel.inner)
         .sessions
         .insert(id.clone(), resident);
