@@ -599,7 +599,7 @@ fn producing_step_selection_fences_model_and_nested_program_intents() {
     )
     .unwrap();
     // Changing the live Step selection cannot enlarge the coordinator's captured set.
-    turn.selected_tools = Some(vec!["tool_hidden".to_owned()].into());
+    turn.selected_tools = Some(["tool_hidden".into()].into());
     let mut nested = hidden;
     let SessionFactBody::ToolIntent {
         origin,

@@ -605,8 +605,8 @@ fn program_declaration_tracks_the_exact_callable_set() {
         tool("other", Unavailable),
     ]);
     let program = |pin: &AgentCompositionPin, names: &[&str]| {
-        let names: Vec<_> = names.iter().map(ToString::to_string).collect();
-        let (tools, selection) = pin.model_tools(Some(names.into())).unwrap();
+        let names = names.iter().map(|name| (*name).into()).collect();
+        let (tools, selection) = pin.model_tools(Some(names)).unwrap();
         assert!(selection.sdk_only && selection.admits("run_code"));
         tools.into_iter().find(|d| d.name() == "run_code").unwrap()
     };
@@ -639,7 +639,7 @@ fn program_declaration_tracks_the_exact_callable_set() {
     assert_eq!(program(&reserved, &["echo", "other", "run_code"]), filtered);
     let again = program(&pin, &all);
     assert!(std::ptr::eq(complete.input_schema(), again.input_schema()));
-    let (direct, selection) = pin.model_tools(Some(["read".to_owned()].into())).unwrap();
+    let (direct, selection) = pin.model_tools(Some(["read".into()].into())).unwrap();
     assert!(!selection.sdk_only);
     assert!(selection.admits("read") && !selection.admits("echo"));
     assert_eq!(direct.len(), 1);

@@ -1,5 +1,5 @@
 use super::*;
-use rsi_agent_session_protocol::ToolOrigin;
+use rsi_agent_session_protocol::{ToolOrigin, step_tool_index};
 use rsi_tools_protocol::ToolProgramRole;
 
 pub(super) fn apply_recovered_fact(
@@ -573,7 +573,7 @@ pub(super) fn apply_tool_body(turn: &mut TurnControl, body: &SessionFactBody) ->
             };
             if source_tools
                 .as_ref()
-                .is_some_and(|names| names.binary_search(name).is_err())
+                .is_some_and(|names| step_tool_index(names, name).is_none())
             {
                 return Err(TurnError::Invalid(
                     "Tool is outside its producing Step selection".into(),

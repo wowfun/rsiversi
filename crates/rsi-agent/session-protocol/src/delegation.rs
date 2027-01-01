@@ -74,8 +74,9 @@ impl<'de> Deserialize<'de> for DelegationPolicy {
 }
 impl DelegationPolicy {
     /// Narrows an inherited policy to a started Tool's actual request without changing its role.
-    pub(crate) fn restrict_to(&mut self, offered: &[String]) {
-        self.tools.retain(|name| offered.contains(name));
+    pub(crate) fn restrict_to(&mut self, offered: &[super::StepToolName]) {
+        self.tools
+            .retain(|name| offered.iter().any(|item| item == name));
     }
     /// Freezes current names after configured and ancestor restrictions.
     /// Unknown configured names are rejected before any child admission.

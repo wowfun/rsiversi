@@ -84,7 +84,7 @@ pub(crate) fn positions(order: Option<Vec<String>>) -> ContributionResult<BTreeM
 }
 
 pub(crate) fn ordered_tools(
-    admitted: &[String],
+    admitted: &[rsi_agent_session_protocol::StepToolName],
     known: &dyn Fn(&str) -> bool,
     positions: &BTreeMap<String, usize>,
 ) -> ContributionResult<Option<Vec<usize>>> {
@@ -105,7 +105,7 @@ pub(crate) fn ordered_tools(
         )));
     }
     let mut result: Vec<_> = (0..admitted.len()).collect();
-    let rank = |name: &String| positions.get(name).copied().unwrap_or(rest);
+    let rank = |name: &str| positions.get(name).copied().unwrap_or(rest);
     result.sort_unstable_by(|&i, &j| {
         let (a, b) = (&admitted[i], &admitted[j]);
         rank(a).cmp(&rank(b)).then_with(|| names(a, b))

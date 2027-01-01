@@ -19,8 +19,8 @@ use rsi_agent_session_protocol::{
     MAXIMUM_DURABLE_AGENT_TREE_NODES, MAXIMUM_FACTS_PER_READ, MAXIMUM_PENDING_AGENT_MESSAGES,
     MAXIMUM_RUNNING_AGENT_TREE_NODES, MAXIMUM_SESSION_FACT_BYTES, MAXIMUM_SESSION_HEADER_BYTES,
     MAXIMUM_TURN_TEXT_BYTES, MessageDiscardReason, MessageId, MessageOptions, MessageTarget,
-    SessionFact, SessionFactBody, SessionHeader, SessionId, StepOutcome, TurnId, TurnOutcome,
-    WaitResumeCause, validate_identifier,
+    SessionFact, SessionFactBody, SessionHeader, SessionId, StepOutcome, StepToolName, TurnId,
+    TurnOutcome, WaitResumeCause, validate_identifier,
 };
 use rsi_agent_store_protocol::{
     AgentActivationGuard, AppendBatch, AppendCommit, AtomicAgentCommit, AtomicAgentCommitResult,
@@ -752,7 +752,7 @@ struct TurnControl {
     first_model_intent_seq: Option<u64>,
     unconfirmed_summary: Option<(EffectId, u64)>,
     region: Option<Arc<RegionEffect>>,
-    selected_tools: Option<Arc<[String]>>,
+    selected_tools: Option<Arc<[StepToolName]>>,
     application: Option<Arc<[rsi_agent_session_protocol::ApplicationToolBinding]>>,
 
     accepted_at_ms: u64,
@@ -839,7 +839,7 @@ enum ActiveEffect {
     Tool {
         name: String,
         source_selection: Arc<rsi_agent_session_protocol::ModelSelection>,
-        source_tools: Option<Arc<[String]>>,
+        source_tools: Option<Arc<[StepToolName]>>,
         identity: rsi_tools_protocol::ToolResultIdentity,
         started: bool,
         parallel_safe: bool,

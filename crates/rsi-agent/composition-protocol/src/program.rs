@@ -1,5 +1,6 @@
 //! Model declarations and dispatcher handles from the same sealed Tool runtime.
 use crate::AgentCompositionPin;
+use rsi_agent_session_protocol::{StepToolName, step_tool_index};
 use rsi_tools_protocol::{Result, ToolDefinition, ToolError, ToolProgramRole};
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
@@ -14,7 +15,7 @@ pub(super) struct Program {
 /// The exact Step filter and routing applied to both request and response.
 #[derive(Debug)]
 pub struct EffectiveStepCatalog {
-    names: Option<Arc<[String]>>,
+    names: Option<Arc<[StepToolName]>>,
     /// Callable Tools require a program coordinator in this Step.
     pub sdk_only: bool,
 }
@@ -27,27 +28,23 @@ impl EffectiveStepCatalog {
 
     /// Returns the index of a named Tool in the Step filter, if there is one.
     pub fn position(&self, name: &str) -> Option<usize> {
-        position(self.names.as_deref()?, name)
+        step_tool_index(self.names.as_deref()?, name)
     }
 }
 
-fn position(names: &[String], name: &str) -> Option<usize> {
-    names.binary_search_by(|item| item.as_str().cmp(name)).ok()
-}
-
-fn selected(names: Option<&[String]>, name: &str) -> bool {
-    names.is_none_or(|names| position(names, name).is_some())
+fn selected(names: Option<&[StepToolName]>, name: &str) -> bool {
+    names.is_none_or(|names| step_tool_index(names, name).is_some())
 }
 
 impl AgentCompositionPin {
     /// Whether this Step routes Callable Tools through the coordinator.
     /// Only Step filters and delegation may promote a Callable. An
     /// application reservation cannot expose the underlying bindings.
-    pub fn uses_sdk_bindings(&self, names: Option<&[String]>) -> bool {
+    pub fn uses_sdk_bindings(&self, names: Option<&[StepToolName]>) -> bool {
         self.selected_sdk(names).is_some()
     }
 
-    fn selected_sdk(&self, names: Option<&[String]>) -> Option<&Sdk> {
+    fn selected_sdk(&self, names: Option<&[StepToolName]>) -> Option<&Sdk> {
         self.binding.sdk_bindings.as_ref().filter(|_| {
             selected(names, "run_code")
                 || self.binding.tools.program_role("run_code") != Some(ToolProgramRole::Coordinator)
@@ -61,7 +58,7 @@ impl AgentCompositionPin {
     /// Rejects catalogs or combined schemas that exceed their admission limits.
     pub fn model_tools(
         &self,
-        names: Option<Arc<[String]>>,
+        names: Option<Arc<[StepToolName]>>,
     ) -> Result<(Vec<ToolDefinition>, EffectiveStepCatalog)> {
         let sdk = self.selected_sdk(names.as_deref());
         let selection = EffectiveStepCatalog {
@@ -105,7 +102,7 @@ impl AgentCompositionPin {
     }
 
     /// Returns only the Callable definitions selected by this exact Step.
-    pub fn program_bindings(&self, names: Option<&[String]>) -> Arc<[ToolDefinition]> {
+    pub fn program_bindings(&self, names: Option<&[StepToolName]>) -> Arc<[ToolDefinition]> {
         if let Some(Ok(program)) = self.binding.sdk_bindings.as_deref().and_then(OnceLock::get)
             && (names.is_none()
                 || program
@@ -118,7 +115,7 @@ impl AgentCompositionPin {
         self.select_bindings(names)
     }
 
-    fn select_bindings(&self, names: Option<&[String]>) -> Arc<[ToolDefinition]> {
+    fn select_bindings(&self, names: Option<&[StepToolName]>) -> Arc<[ToolDefinition]> {
         let mut bindings = Vec::new();
         self.binding.tools.visit_definitions(&mut |tool| {
             if tool.program_role() == ToolProgramRole::Callable && selected(names, tool.name()) {

@@ -3,7 +3,8 @@
 use crate::ValidatedDomainProposal;
 use async_trait::async_trait;
 use rsi_agent_session_protocol::{
-    ContributionId, DomainStateView, SessionFact, SessionHeader, StepId, TurnId,
+    ContributionId, DomainStateView, SessionFact, SessionHeader, StepId, StepToolName, TurnId,
+    step_tool_index,
 };
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::ToolResultIdentity;
@@ -143,7 +144,7 @@ pub struct BeforeStepContext<'a> {
     /// Framework identity allocated before any process callback begins.
     pub request_id: &'a rsi_agent_session_protocol::DomainRequestId,
     /// Complete sorted catalog names. A producer can only narrow this set.
-    pub tools: &'a [String],
+    pub tools: &'a [StepToolName],
 }
 /// A restriction on the frozen Tool list. Only the executor applies it.
 #[derive(Debug, Clone)]
@@ -160,10 +161,10 @@ impl StepToolFilter {
     ///
     /// # Errors
     /// Unknown or repeated names reject the staged output.
-    pub fn only(offered: &[String], mut names: Vec<String>) -> ContributionResult<Self> {
+    pub fn only(offered: &[StepToolName], mut names: Vec<String>) -> ContributionResult<Self> {
         if names
             .iter()
-            .any(|name| offered.binary_search(name).is_err())
+            .any(|name| step_tool_index(offered, name).is_none())
         {
             return Err(ContributionError::Invalid(
                 "Tool subset contains an unregistered name".into(),
@@ -439,7 +440,7 @@ mod tests {
 
     #[test]
     fn step_tool_filters_only_narrow_the_original_offer() {
-        let offered = ["create", "list", "read"].map(str::to_owned);
+        let offered = ["create", "list", "read"].map(super::StepToolName::from);
         let subset = StepToolFilter::only(&offered, vec!["read".into(), "create".into()]).unwrap();
         assert!(subset.admits("create"));
         assert!(subset.admits("read"));

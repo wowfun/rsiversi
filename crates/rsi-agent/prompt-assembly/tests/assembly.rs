@@ -559,7 +559,7 @@ async fn default_order_leaves_names_with_the_request() {
     let header = header();
     let model = ModelSelection::baseline(header.settings());
     let mut input = input(&header, &model, None);
-    let names = ["z", "a"].map(str::to_owned);
+    let names = ["z", "a"].map(rsi_agent_session_protocol::StepToolName::from);
     input.tools = &names;
     input.known_tool_role = &|_| panic!("default order has no configured names");
     assert!(
@@ -609,7 +609,7 @@ async fn configured_positions_survive_request_changes_and_only_the_rest_sorts() 
     )
     .unwrap();
     let mut input = input(&header, &model, None);
-    let known = ["a", "b", "m", "z", "c"].map(str::to_owned);
+    let known = ["a", "b", "m", "z", "c"].map(rsi_agent_session_protocol::StepToolName::from);
     let known_tool = |name: &str| known.iter().any(|n| n == name).then(Default::default);
     input.known_tool_role = &known_tool;
     input.tools = &known;
@@ -617,7 +617,7 @@ async fn configured_positions_survive_request_changes_and_only_the_rest_sorts() 
         configured_names(&registry, &input).await,
         ["z", "c", "m", "b", "a"]
     );
-    let subset = ["b", "c"].map(str::to_owned);
+    let subset = ["b", "c"].map(rsi_agent_session_protocol::StepToolName::from);
     input.tools = &subset;
     assert_eq!(configured_names(&registry, &input).await, ["c", "b"]);
     input.tools = &[];

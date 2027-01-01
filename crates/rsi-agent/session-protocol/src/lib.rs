@@ -40,6 +40,9 @@ mod feedback;
 mod history;
 mod permission;
 pub use application_tools::{ApplicationToolBinding, ApplicationToolView};
+/// Exact Tool spelling shared between Step preparation and dispatch.
+/// Fact admission checks the name and the selection that contains it.
+pub use compact_str::CompactString as StepToolName;
 pub use feedback::{
     FeedbackCategory, FeedbackDecision, FeedbackNote, FeedbackRating, MessageFeedback,
     MessageFeedbackChange, MessageFeedbackOutcome, SavedMessageFeedback,
@@ -1836,6 +1839,11 @@ fn serialize_creation_cwd<S: serde::Serializer>(
         .serialize(serializer)
 }
 
+/// Exact position in a sorted Step offer or selection.
+pub fn step_tool_index(names: &[StepToolName], name: &str) -> Option<usize> {
+    names.binary_search_by(|item| item.as_str().cmp(name)).ok()
+}
+
 /// Execution choices for a local plugin child. Unspecified coordinates and preset inherit the parent's.
 #[derive(Debug)]
 pub struct PluginChildTarget<'a> {
@@ -1846,7 +1854,7 @@ pub struct PluginChildTarget<'a> {
     /// Model selection captured at creation.
     pub selection: ModelSelection,
     /// Tool names offered in the creating request, when the plugin is executing a Tool.
-    pub offered_tools: Option<&'a [String]>,
+    pub offered_tools: Option<&'a [StepToolName]>,
 }
 
 impl<'de> Deserialize<'de> for SessionHeader {
@@ -2336,7 +2344,7 @@ impl SessionHeader {
             } else {
                 child.delegation_policy = Some(DelegationPolicy::freeze(
                     None,
-                    offered.iter().cloned().collect(),
+                    offered.iter().map(ToString::to_string).collect(),
                     None,
                 )?);
             }
@@ -2810,7 +2818,7 @@ pub enum SessionFactBody {
         step_id: StepId,
         /// Sorted unique subset; empty disables all Tools.
         #[cfg_attr(any(test, feature = "schema"), schemars(with = "Vec<String>"))]
-        names: std::sync::Arc<[String]>,
+        names: std::sync::Arc<[StepToolName]>,
         /// Application names and registration identities for this request series.
         application: Option<ApplicationToolView>,
         /// Resolved ownership and sections; omission retains the current Step's prompt.

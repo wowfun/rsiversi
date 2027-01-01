@@ -10,7 +10,7 @@ use rsi_agent_composition_protocol::{AgentCompositionPin, PreparedFreshSession};
 use rsi_agent_session_protocol::{
     ActivationId, AgentControlRecord, AgentMessage, AgentPath, CancelReason, DomainStateView,
     EffectId, ForkTurnSelection, MessageDiscardReason, MessageId, SessionFact, SessionFactBody,
-    SessionHeader, SessionId, StepId, TurnId, TurnOutcome, validate_identifier,
+    SessionHeader, SessionId, StepId, StepToolName, TurnId, TurnOutcome, validate_identifier,
     validate_safe_diagnostic,
 };
 use rsi_meta_contract::LocalContract;
@@ -1641,7 +1641,7 @@ impl TurnClaimIssuer {
         effect_id: EffectId,
         identity: rsi_tools_protocol::ToolResultIdentity,
         selection: Arc<rsi_agent_session_protocol::ModelSelection>,
-        source_tools: Option<Arc<[String]>>,
+        source_tools: Option<Arc<[StepToolName]>>,
         model_intent_seq: u64,
     ) -> Result<AgentCallerAuthority> {
         let mut caller = self.agent_caller(claim)?;
@@ -1733,7 +1733,7 @@ pub trait ForkHistoryReader: fmt::Debug + Send + Sync {
 pub struct AgentCallerAuthority {
     claim: TurnClaim,
     tool_origin: Option<StartedToolOrigin>,
-    source_tools: Option<Arc<[String]>>,
+    source_tools: Option<Arc<[StepToolName]>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1765,7 +1765,7 @@ impl AgentCallerAuthority {
         self.claim.working_coordinates()
     }
     /// Borrows the producing Step's frozen subset; absent means its full catalog.
-    pub fn source_tools(&self) -> Option<&[String]> {
+    pub fn source_tools(&self) -> Option<&[StepToolName]> {
         self.source_tools.as_deref()
     }
     /// Borrows the original caller's execution owner without resolving a replacement.

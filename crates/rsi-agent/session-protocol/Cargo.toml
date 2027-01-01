@@ -20,6 +20,7 @@ parity-counters = ["rsi-counters/enabled"]
 
 [dependencies]
 bytes.workspace = true
+compact_str.workspace = true
 rsi-counters.workspace = true
 schemars = { workspace = true, optional = true }
 rsi-meta-contract = { path = "../../rsi-meta/contract" }

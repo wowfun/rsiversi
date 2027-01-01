@@ -2,7 +2,9 @@
 
 use crate::ContributionResult;
 use async_trait::async_trait;
-use rsi_agent_session_protocol::{ContributionId, ModelSelection, SessionHeader, StepInstruction};
+use rsi_agent_session_protocol::{
+    ContributionId, ModelSelection, SessionHeader, StepInstruction, StepToolName,
+};
 use rsi_meta::LocalContract;
 use rsi_meta_scope::{ScopeKey, ScopeRoot};
 use std::fmt;
@@ -106,7 +108,7 @@ pub struct PromptInput<'a> {
     /// Ordered external named sections captured from the plugin host for this request series.
     pub external_sections: &'a [NamedPromptSection],
     /// Already admitted names; the Tool owner retains schemas and execution authority.
-    pub tools: &'a [String],
+    pub tools: &'a [StepToolName],
     /// Presentation vocabulary includes names hidden by delegation.
     /// Only names in `tools` are available on this Step.
     pub known_tool_role: &'a (dyn Fn(&str) -> Option<rsi_tools_protocol::ToolProgramRole> + Sync),

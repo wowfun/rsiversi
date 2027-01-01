@@ -939,6 +939,8 @@ together to the Kernel.
 `StepPrepared` records the bounded, sorted names admitted by the complete
 BeforeStep stage within one exact open Step. The encoded field is an array of
 strings. Fact admission checks count, order, uniqueness and name grammar once.
+The offered list stores short names inline. Filtering it in place preserves
+the original spelling, including names up to the Tool identifier limit.
 Consumers share the immutable selection through retries and Tool dispatch.
 [Indexed reads](../store-sqlite/README.md) reuse the Fact admission checks.
 

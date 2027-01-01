@@ -1,7 +1,7 @@
 //! Bounded source proofs; ordinary model prose never enters this state.
 
 use super::*;
-use rsi_agent_session_protocol::{ModelAttemptLog, ModelSelection};
+use rsi_agent_session_protocol::{ModelAttemptLog, ModelSelection, StepToolName};
 use rsi_ai_protocol::{ModelRef, ToolCallKind};
 use sha2::Sha256;
 use std::hash::{Hash as _, Hasher};
@@ -42,7 +42,7 @@ pub(super) struct ToolSource {
     pub(super) model_intent_seq: u64,
     effect_id: EffectId,
     selection: Option<Arc<ModelSelection>>,
-    tools: Option<Arc<[String]>>,
+    tools: Option<Arc<[StepToolName]>>,
     pub(super) fact_anchor: u64,
     pub(super) reviewed_claim: Option<u64>,
     calls: Arc<[Call]>,
@@ -68,7 +68,7 @@ impl ToolSource {
         model_intent_seq: u64,
         effect_id: EffectId,
         snapshot: &rsi_ai_protocol::PreparedCallSnapshot,
-        tools: Option<Arc<[String]>>,
+        tools: Option<Arc<[StepToolName]>>,
     ) -> TurnResult<Self> {
         let selection = snapshot
             .language_settings
@@ -94,7 +94,7 @@ impl ToolSource {
         })
     }
 
-    pub(super) const fn tools(&self) -> Option<&Arc<[String]>> {
+    pub(super) const fn tools(&self) -> Option<&Arc<[StepToolName]>> {
         self.tools.as_ref()
     }
 
@@ -318,7 +318,7 @@ pub(super) mod tests {
 
     pub(crate) fn selected_source(calls: &[(&str, &str)], names: &[&str]) -> ToolSource {
         let mut selected = source(calls);
-        selected.tools = Some(names.iter().map(|name| (*name).to_owned()).collect());
+        selected.tools = Some(names.iter().map(|name| (*name).into()).collect());
         selected
     }
 

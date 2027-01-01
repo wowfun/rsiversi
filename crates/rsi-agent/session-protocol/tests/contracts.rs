@@ -116,7 +116,13 @@ fn application_bindings_retain_only_selected_unambiguous_identities() {
     .unwrap();
     let wire = serde_json::to_value(&fact).unwrap();
     assert_eq!(wire["names"], json!(["read", "write"]));
+    let longest = "z".repeat(rsi_tools_protocol::MAXIMUM_TOOL_IDENTIFIER_BYTES);
+    let mut boundary = wire.clone();
+    boundary["names"] = json!(["read", longest]);
+    let restored = serde_json::from_value::<SessionFact>(boundary.clone()).unwrap();
+    assert_eq!(serde_json::to_value(restored).unwrap(), boundary);
     for names in [
+        json!(["read", format!("{longest}z")]),
         json!(["read", "w rite"]),
         json!(["read", "read"]),
         json!(["write", "read"]),

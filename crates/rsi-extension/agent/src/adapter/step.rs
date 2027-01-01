@@ -293,17 +293,18 @@ pub(super) fn verify_facts(
 mod tests {
     use super::*;
     use rsi_agent_session_protocol::{
-        ContributionId, SessionFact, SessionFactBody, StepId, StepInstruction, TurnId,
+        ContributionId, SessionFact, SessionFactBody, StepId, StepInstruction, StepToolName, TurnId,
     };
 
     #[test]
     fn unchanged_instructions_confirm_without_relaxing_step_or_tool_binding() {
         let producer = ContributionId::new("fixture.instructions").unwrap();
         let step = StepId::new("step").unwrap();
-        let tools = vec!["echo".to_owned()];
+        let tools: Arc<[StepToolName]> = ["echo".into()].into();
         let filter =
-            rsi_agent_composition_protocol::StepToolFilter::only(&tools, tools.clone()).unwrap();
-        let make = |step_id, names: Vec<String>, instructions: Option<Vec<StepInstruction>>| {
+            rsi_agent_composition_protocol::StepToolFilter::only(&tools, vec!["echo".into()])
+                .unwrap();
+        let make = |step_id, names, instructions: Option<Vec<StepInstruction>>| {
             vec![Arc::new(
                 SessionFact::new(
                     3,
@@ -311,7 +312,7 @@ mod tests {
                     SessionFactBody::StepPrepared {
                         turn_id: TurnId::new("turn").unwrap(),
                         step_id,
-                        names: names.into(),
+                        names,
                         application: None,
                         prompt: instructions.map(|sections| {
                             rsi_agent_session_protocol::StepPrompt::AppendToHeader { sections }
@@ -325,7 +326,7 @@ mod tests {
         assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_ok());
         let facts = make(StepId::new("other-step").unwrap(), tools.clone(), None);
         assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
-        let facts = make(step.clone(), vec!["other-tool".into()], None);
+        let facts = make(step.clone(), ["other-tool".into()].into(), None);
         assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
         let facts = make(
             step.clone(),
@@ -344,7 +345,7 @@ mod tests {
                 SessionFactBody::StepPrepared {
                     turn_id: TurnId::new("turn").unwrap(),
                     step_id: step.clone(),
-                    names: tools.clone().into(),
+                    names: tools.clone(),
                     application: None,
                     prompt: Some(rsi_agent_session_protocol::StepPrompt::assembled(vec![
                         StepInstruction {
@@ -360,7 +361,7 @@ mod tests {
             verify_facts(&producer, &step, "changed guidance", &filter, &assembled).is_err(),
             "an extension receipt cannot certify native complete-prompt ownership"
         );
-        let facts = make(step.clone(), tools.clone(), Some(vec![]));
+        let facts = make(step.clone(), tools, Some(vec![]));
         assert!(verify_facts(&producer, &step, "", &filter, &facts).is_ok());
         assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
     }

@@ -5,12 +5,12 @@ use super::{
     ModelContextState, TurnClaim, ai_failure, context_failure, failed, failure_outcome, fatal,
 };
 use rsi_agent_composition_protocol::EffectiveStepCatalog;
-use rsi_agent_session_protocol::{CompactionTrigger, ModelPurpose};
+use rsi_agent_session_protocol::{CompactionTrigger, ModelPurpose, StepToolName};
 use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct StepTools {
-    pub(super) names: Option<Arc<[String]>>,
+    pub(super) names: Option<Arc<[StepToolName]>>,
     pub(super) order: ToolOrder,
 }
 
@@ -24,7 +24,7 @@ pub(super) enum ToolOrder {
 
 impl ToolOrder {
     pub(super) fn from_prompt(
-        admitted: &[String],
+        admitted: &[StepToolName],
         order: Option<Vec<usize>>,
     ) -> rsi_agent_composition_protocol::ContributionResult<Self> {
         let Some(order) = order else {
@@ -421,7 +421,7 @@ mod tests {
                 .map(|name| ToolDefinition::new(*name, "", true.into()).unwrap())
                 .collect(),
         );
-        let admitted: Arc<[String]> = ["A", "a", "z"].map(str::to_owned).into();
+        let admitted: Arc<[StepToolName]> = ["A", "a", "z"].map(StepToolName::from).into();
         let model = rsi_agent_session_protocol::ModelSelection {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
@@ -478,7 +478,7 @@ mod tests {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
         };
-        let selected: Arc<[String]> = ["a".into(), "b".into(), "c".into()].into();
+        let selected: Arc<[StepToolName]> = ["a".into(), "b".into(), "c".into()].into();
         let prepare = |budget: &ContextBudget| {
             admitted_options(
                 budget,

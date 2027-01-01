@@ -8,7 +8,8 @@ use rsi_agent_composition_protocol::{
     ContributionResult, ContributionStage, ToolPolicyDecision, ToolPolicyRequest,
 };
 use rsi_agent_session_protocol::{
-    ContributionId, DomainRequestId, DomainStateView, ModelSelection, StepId, ToolRejection,
+    ContributionId, DomainRequestId, DomainStateView, ModelSelection, StepId, StepToolName,
+    ToolRejection, step_tool_index,
 };
 
 pub(super) const STAGE_DEADLINE: Duration = Duration::from_secs(30);
@@ -442,11 +443,11 @@ impl Driver {
             || merges_external_prompt
             || prepares_tools
             || composition.request_tool_view().is_some();
-        let mut offered = Vec::new();
+        let mut offered = Vec::<StepToolName>::new();
         if record_tools {
             composition
                 .tools()
-                .visit_definitions(&mut |definition| offered.push(definition.name().to_owned()));
+                .visit_definitions(&mut |definition| offered.push(definition.name().into()));
             offered.sort_unstable();
         }
         let mut batch = ContributionBatch::default();
@@ -649,7 +650,7 @@ impl Driver {
             }
         }
         let (mut facts, proposals) = batch.into_parts();
-        let selected = record_tools.then(|| Arc::<[String]>::from(offered));
+        let selected = record_tools.then(|| Arc::<[StepToolName]>::from(offered));
         let decision = {
             let context = rsi_agent_composition_protocol::RequestInputContext {
                 turn_id: claim.turn_id(),
@@ -687,7 +688,7 @@ impl Driver {
                 if let rsi_agent_session_protocol::ApplicationToolView::Ready { tools, .. } =
                     &mut view
                 {
-                    tools.retain(|row| names.binary_search(&row.name).is_ok());
+                    tools.retain(|row| step_tool_index(names, &row.name).is_some());
                 }
                 view
             });

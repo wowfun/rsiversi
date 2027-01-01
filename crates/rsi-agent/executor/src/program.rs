@@ -1,7 +1,7 @@
 //! Bounded foreground dispatch while the coordinator still owns its exact claim.
 use super::*;
 use futures_util::stream::FuturesUnordered;
-use rsi_agent_session_protocol::{MAXIMUM_PROGRAM_OUTSTANDING_CALLS, ToolOrigin};
+use rsi_agent_session_protocol::{MAXIMUM_PROGRAM_OUTSTANDING_CALLS, StepToolName, ToolOrigin};
 use rsi_agent_turn_protocol::{ProgramToolCalls, ProgramToolDispatcher};
 use rsi_tools_protocol::ToolDefinition;
 use tokio::sync::{Mutex as Cursor, mpsc, oneshot};
@@ -39,7 +39,7 @@ struct Dispatch {
 
 pub(super) fn selected_dispatch(
     composition: &AgentCompositionPin,
-    names: Option<&[String]>,
+    names: Option<&[StepToolName]>,
     sender: mpsc::UnboundedSender<Request>,
 ) -> ProgramToolCalls {
     ProgramToolCalls(Arc::new(Dispatch {

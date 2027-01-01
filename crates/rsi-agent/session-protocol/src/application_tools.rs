@@ -37,7 +37,7 @@ pub enum ApplicationToolView {
 
 impl ApplicationToolView {
     /// Validates registration provenance against the producing request's sorted names.
-    pub fn validate(&self, selected: &[String]) -> Result<()> {
+    pub fn validate(&self, selected: &[impl AsRef<str>]) -> Result<()> {
         match self {
             Self::Unavailable { reason } => {
                 validate_safe_text("application tool diagnostic", reason, 512, false)
@@ -58,7 +58,7 @@ impl ApplicationToolView {
                         .map_err(|e| SessionError::Invalid(e.to_string()))?;
                     if previous.is_some_and(|last| last >= name)
                         || selected
-                            .binary_search_by(|candidate| candidate.as_str().cmp(name))
+                            .binary_search_by(|candidate| candidate.as_ref().cmp(name))
                             .is_err()
                         || !owners.insert(&row.owner)
                         || !registrations.insert(&row.registration)

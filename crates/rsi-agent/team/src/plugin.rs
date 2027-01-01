@@ -163,12 +163,10 @@ impl BeforeStepContributor for Team {
         context: &BeforeStepContext<'_>,
         _: CancellationToken,
     ) -> ContributionResult<BeforeStepOutput> {
-        if !tools::NAMES.iter().any(|name| {
-            context
-                .tools
-                .binary_search_by(|n| n.as_str().cmp(name))
-                .is_ok()
-        }) {
+        if !tools::NAMES
+            .iter()
+            .any(|name| rsi_agent_session_protocol::step_tool_index(context.tools, name).is_some())
+        {
             return Ok(BeforeStepOutput::default());
         }
         let captured = context.captured;
