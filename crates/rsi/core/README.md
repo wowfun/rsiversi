@@ -521,8 +521,9 @@ of the same Settings read that established the match. Other selections and
 configured roots survive. A concurrent Settings change can reject deletion
 before the directory is removed.
 
-The default Agent Mode (`ptc`) and optional Chat are offered. Legacy
-(`standard`) uses direct tool calls and appears when `legacy_enabled` is true.
+The shared manifest lists Agent Mode (`ptc`, the default) first, then
+optional Chat and Legacy. Legacy (`standard`) uses direct tool calls and
+appears when `legacy_enabled` is true.
 Minimal and Linux full Preview investigation are hidden from pickers. Chat and
 Minimal retain model selection, permissions, time, explicit context input and
 conversation compaction. Neither installs automatic workspace instructions,

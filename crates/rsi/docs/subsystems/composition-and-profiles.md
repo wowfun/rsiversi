@@ -26,8 +26,8 @@ derived from one compile-time build composition manifest:
   enabled `program-runtime` leaf with [lazy Local discovery](../../../rsi-agent/program/README.md) in both editions.
 - **`full` additional Linux fragments** include `rsi.standard.session-browser`,
   `rsi.standard.deploy-check` and `rsi.standard.ssh-targets`.
-- Both editions expose `standard`, `chat`, `ptc`, `minimal` and `creator`.
-  The `acp-internal` preset remains private. Linux `full` adds `deploy-check`.
+- Both editions use the [shipped Session modes](../../core/README.md).
+  The `acp-internal` preset remains private.
 - **Absent-capability invariant**: any Profile, preset, or persisted Session
   referencing an uncompiled plugin ID, fragment, preset, or `ssh` location
   returns a typed, recoverable diagnostic error naming the missing capability

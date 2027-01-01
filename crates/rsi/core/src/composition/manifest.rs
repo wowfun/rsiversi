@@ -378,10 +378,10 @@ macro_rules! standard_profile {
 pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
     let mut presets = vec![
         ShippedPresetSpec {
-            id: "standard",
-            visibility: PresetVisibility::Legacy,
-            profile: standard_profile!(target_linux),
-            metadata: include_bytes!("../../presets/standard/preset.toml"),
+            id: "ptc",
+            visibility: PresetVisibility::Offered,
+            profile: standard_profile!(target_linux, "../../presets/ptc/agent.profile.toml"),
+            metadata: include_bytes!("../../presets/ptc/preset.toml"),
         },
         ShippedPresetSpec {
             id: "chat",
@@ -390,10 +390,10 @@ pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
             metadata: include_bytes!("../../presets/chat/preset.toml"),
         },
         ShippedPresetSpec {
-            id: "ptc",
-            visibility: PresetVisibility::Offered,
-            profile: standard_profile!(target_linux, "../../presets/ptc/agent.profile.toml"),
-            metadata: include_bytes!("../../presets/ptc/preset.toml"),
+            id: "standard",
+            visibility: PresetVisibility::Legacy,
+            profile: standard_profile!(target_linux),
+            metadata: include_bytes!("../../presets/standard/preset.toml"),
         },
         ShippedPresetSpec {
             id: "minimal",
@@ -422,8 +422,10 @@ pub fn shipped_presets_for(target_linux: bool) -> Vec<ShippedPresetSpec> {
 
 /// Returns all shipped Agent presets compiled into the current target.
 #[allow(dead_code)] // Consumed at runtime, not in build.rs.
-pub fn shipped_presets() -> Vec<ShippedPresetSpec> {
-    shipped_presets_for(cfg!(target_os = "linux"))
+pub fn shipped_presets() -> &'static [ShippedPresetSpec] {
+    static PRESETS: std::sync::LazyLock<Vec<ShippedPresetSpec>> =
+        std::sync::LazyLock::new(|| shipped_presets_for(cfg!(target_os = "linux")));
+    &PRESETS
 }
 
 /// Looks up an official enhancement by its capability ID when it is not compiled.

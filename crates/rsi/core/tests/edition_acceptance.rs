@@ -79,15 +79,16 @@ async fn edition_presets_match_the_public_roster_and_tools() {
         .await
         .unwrap();
     let roster = manager.catalog().roster().await.unwrap();
-    let listed_ids: BTreeSet<_> = roster.presets.iter().map(|row| row.id.as_str()).collect();
-    let expected_public: BTreeSet<_> = shipped_presets()
-        .into_iter()
+    let listed_ids: Vec<_> = roster.presets.iter().map(|row| row.id.as_str()).collect();
+    let expected_public: Vec<_> = shipped_presets()
+        .iter()
         .filter(|spec| spec.visibility != PresetVisibility::Private)
         .map(|spec| spec.id)
         .collect();
     assert_eq!(listed_ids, expected_public);
+    assert!(listed_ids.starts_with(&["ptc", "chat", "standard", "minimal"]));
     assert!(
-        !listed_ids.contains("acp-internal"),
+        !listed_ids.contains(&"acp-internal"),
         "private acp-internal preset must never appear in the public roster"
     );
 
@@ -103,9 +104,8 @@ async fn edition_presets_match_the_public_roster_and_tools() {
     assert!(!standard_plugins.contains("rsi.agent.program.tools"));
     let full_linux = cfg!(all(feature = "full", target_os = "linux"));
     assert_eq!(standard_plugins.contains("rsi.browser.tools"), full_linux);
-    assert_eq!(listed_ids.contains("deploy-check"), full_linux);
-    assert!(listed_ids.contains("ptc"));
-    assert!(!listed_ids.contains("creator"));
+    assert_eq!(listed_ids.contains(&"deploy-check"), full_linux);
+    assert!(!listed_ids.contains(&"creator"));
 
     assert!(manager.shutdown().await.is_clean());
 }

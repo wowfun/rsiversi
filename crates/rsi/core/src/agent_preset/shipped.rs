@@ -8,10 +8,8 @@ use rsi_host::HostPaths;
 use rsi_meta_profile::{ProfileBundle, ProfileLimits};
 use std::sync::{Arc, LazyLock};
 
-static PRESETS: LazyLock<Vec<ShippedPresetSpec>> = LazyLock::new(shipped_presets);
-
 static SOURCES: LazyLock<ProfileBundle> = LazyLock::new(|| {
-    let documents = PRESETS
+    let documents = shipped_presets()
         .iter()
         .map(|preset| {
             (
@@ -29,7 +27,7 @@ static SOURCES: LazyLock<ProfileBundle> = LazyLock::new(|| {
 });
 
 pub(crate) fn standard_preset_config(paths: &HostPaths) -> AgentPresetCatalogConfig {
-    let presets = PRESETS
+    let presets = shipped_presets()
         .iter()
         .filter(|preset| preset.visibility != PresetVisibility::Private);
     build_preset_config(paths, DEFAULT_AGENT_PRESET_ID, presets)
@@ -41,7 +39,7 @@ pub(crate) fn shipped_preset_config(
     ids: &[&str],
 ) -> AgentPresetCatalogConfig {
     let presets = ids.iter().map(|&id| {
-        PRESETS
+        shipped_presets()
             .iter()
             .find(|preset| preset.id == id)
             .expect("shipped Agent preset")
