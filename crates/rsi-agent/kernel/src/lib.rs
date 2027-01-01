@@ -725,6 +725,8 @@ struct SessionRuntime {
     turn_order: Vec<TurnId>,
     updates: watch::Sender<LiveWatermarks>,
     flush_status: watch::Sender<FlushStatus>,
+    // Only busy Sessions with an idle waiter need this completion signal.
+    activity: Option<watch::Sender<()>>,
     flush_inflight: bool,
     retry_failures: u32,
     retry_not_before: Option<Instant>,
@@ -1023,6 +1025,7 @@ impl SessionRuntime {
             turn_order: Vec::new(),
             updates,
             flush_status,
+            activity: None,
             flush_inflight: false,
             retry_failures: 0,
             retry_not_before: None,
@@ -1052,6 +1055,26 @@ impl SessionRuntime {
     fn remove_turn(&mut self, turn_id: &TurnId) {
         self.turns.remove(turn_id);
         self.turn_order.retain(|id| id != turn_id);
+        if self.turns.is_empty() {
+            self.activity = None;
+        }
+    }
+
+    fn publish_flush_status(&self) {
+        self.flush_status.send_replace(FlushStatus {
+            durable_seq: self.durable_seq,
+            permanent_error: self.permanent_flush_error.clone(),
+        });
+    }
+
+    fn publish_durable(&self) {
+        self.publish_flush_status();
+        publish_live_watermarks(self);
+    }
+
+    fn notify_flush_failure(&mut self) {
+        self.publish_flush_status();
+        self.activity = None;
     }
 }
 
@@ -1085,15 +1108,11 @@ fn apply_committed_flush(
         session.pending_bytes -= released;
         process_pending_bytes.fetch_sub(released, Ordering::AcqRel);
     }
-    session.durable_seq = commit.durable_seq;
     session.creation = None;
     session.retry_failures = 0;
     session.retry_not_before = None;
-    let _previous = session.flush_status.send_replace(FlushStatus {
-        durable_seq: commit.durable_seq,
-        permanent_error: session.permanent_flush_error.clone(),
-    });
-    publish_live_watermarks(session);
+    session.durable_seq = commit.durable_seq;
+    session.publish_durable();
     for cancellation in committed_cancellations {
         cancellation.cancel();
     }

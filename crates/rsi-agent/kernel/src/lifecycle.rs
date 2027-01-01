@@ -645,11 +645,8 @@ impl AgentKernel {
                         }
                         error => error.to_string(),
                     };
-                    session.permanent_flush_error = Some(message.clone());
-                    session.flush_status.send_replace(FlushStatus {
-                        durable_seq: session.durable_seq,
-                        permanent_error: Some(message),
-                    });
+                    session.permanent_flush_error = Some(message);
+                    session.notify_flush_failure();
                     (false, None)
                 }
             }

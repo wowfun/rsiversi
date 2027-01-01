@@ -250,10 +250,7 @@ impl AgentMutationLease {
         session.permanent_flush_error.get_or_insert_with(|| {
             bounded_diagnostic(&format!("retained mutation failed: {error}"))
         });
-        session.flush_status.send_replace(FlushStatus {
-            durable_seq: session.durable_seq,
-            permanent_error: session.permanent_flush_error.clone(),
-        });
+        session.notify_flush_failure();
         inner.claim_changed.notify_waiters();
         inner.process_pending_changed.notify_waiters();
     }

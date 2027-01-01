@@ -328,11 +328,7 @@ impl Idle {
                     let mut state = lock_state(&kernel.inner);
                     if let Some(session) = state.sessions.get_mut(&id) {
                         session.durable_seq = receipt.durable_seq;
-                        session.flush_status.send_replace(FlushStatus {
-                            durable_seq: receipt.durable_seq,
-                            permanent_error: session.permanent_flush_error.clone(),
-                        });
-                        publish_live_watermarks(session);
+                        session.publish_durable();
                     }
                 }
                 kernel

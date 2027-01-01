@@ -338,11 +338,7 @@ impl AgentKernel {
                 .last()
                 .expect("only Fact batches stage a Turn")
                 .seq();
-            session.flush_status.send_replace(FlushStatus {
-                durable_seq: session.durable_seq,
-                permanent_error: session.permanent_flush_error.clone(),
-            });
-            publish_live_watermarks(session);
+            session.publish_durable();
         }
         // commit_agent already advanced the watch on acknowledgement.
         if recovered {

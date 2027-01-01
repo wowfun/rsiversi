@@ -523,10 +523,7 @@ impl TurnExecution for AgentKernel {
                             let session = state.sessions.get_mut(&session_id).unwrap();
                             session.permanent_flush_error =
                                 Some(format!("claim issuance quarantined Session: {error}"));
-                            session.flush_status.send_replace(FlushStatus {
-                                durable_seq: session.durable_seq,
-                                permanent_error: session.permanent_flush_error.clone(),
-                            });
+                            session.notify_flush_failure();
                             for turn in session.turns.values_mut() {
                                 turn.prepared_lane.take();
                             }
@@ -905,11 +902,7 @@ impl TurnExecution for AgentKernel {
                 .expect("validated claim turn exists");
             install_staged_turn(turn, staged);
             session.durable_seq = final_fact_seq;
-            session.flush_status.send_replace(FlushStatus {
-                durable_seq: session.durable_seq,
-                permanent_error: session.permanent_flush_error.clone(),
-            });
-            publish_live_watermarks(session);
+            session.publish_durable();
         }
         *drained = true;
         Ok(pending.len())

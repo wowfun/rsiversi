@@ -857,10 +857,18 @@ async fn idle_wait_follows_live_progress_without_forcing_a_flush() {
     assert!(*step.steps_drained(id));
     drop(step);
     let mut idle = std::pin::pin!(kernel.wait_idle(id));
-    assert!(futures_util::poll!(&mut idle).is_pending());
+    let wake = sample_at_wake(idle.as_mut(), || 1);
     assert!(futures_util::poll!(std::pin::pin!(requested)).is_pending());
 
+    kernel.complete_flush(id, Ok(AppendCommit { durable_seq: 1 }));
+    assert_eq!(
+        wake.seen.load(Ordering::Relaxed),
+        0,
+        "a running Turn flushed only its acceptance"
+    );
+
     kernel.complete_flush(id, Err(StoreError::Corrupt("lost writer".into())));
+    assert_eq!(wake.seen.load(Ordering::Relaxed), 1);
     assert!(matches!(idle.await, Err(TurnError::Flush(_))));
     assert!(matches!(queued.await, Err(TurnError::Flush(_))));
 }
@@ -873,10 +881,7 @@ async fn a_later_error_does_not_erase_a_durable_receipt_or_allow_more_work() {
         let session = state.sessions.get_mut(claim.session_id()).unwrap();
         session.durable_seq = 2;
         session.permanent_flush_error = Some("write failed".into());
-        session.flush_status.send_replace(FlushStatus {
-            durable_seq: session.durable_seq,
-            permanent_error: session.permanent_flush_error.clone(),
-        });
+        session.notify_flush_failure();
     }
 
     assert_eq!(kernel.flush(&claim, 1).await.unwrap(), 2);

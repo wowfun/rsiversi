@@ -10,7 +10,7 @@ impl KernelInner {
         commit: &AtomicAgentCommit,
         error: &rsi_agent_store_protocol::StoreError,
     ) {
-        use super::{FlushStatus, SessionFactBody, bounded_diagnostic, lock_state};
+        use super::{SessionFactBody, bounded_diagnostic, lock_state};
         let mut state = lock_state(self);
         for append in &commit.sessions {
             if !append
@@ -33,10 +33,7 @@ impl KernelInner {
                     turn.cancellation().cancel();
                 }
             }
-            session.flush_status.send_replace(FlushStatus {
-                durable_seq: session.durable_seq,
-                permanent_error: session.permanent_flush_error.clone(),
-            });
+            session.notify_flush_failure();
         }
         self.claim_changed.notify_waiters();
         self.process_pending_changed.notify_waiters();

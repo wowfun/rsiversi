@@ -72,15 +72,19 @@ pub(super) async fn begin_callback(
 
 pub(super) async fn wait_idle(kernel: &AgentKernel, id: &SessionId) -> TurnResult<()> {
     loop {
-        // Observe the live driver and subscribe under one lock. Terminal commit,
-        // eviction and a failed flush all wake this wait.
-        let progress = lock_state(&kernel.inner)
+        // The last Turn, eviction or permanent failure drops the sender.
+        let activity = lock_state(&kernel.inner)
             .sessions
-            .get(id)
+            .get_mut(id)
             .filter(|session| session.has_open_turn() && session.permanent_flush_error.is_none())
-            .map(|session| session.flush_status.subscribe());
-        if let Some(mut progress) = progress {
-            let _ = progress.changed().await;
+            .map(|session| {
+                session
+                    .activity
+                    .get_or_insert_with(|| watch::Sender::new(()))
+                    .subscribe()
+            });
+        if let Some(mut activity) = activity {
+            let _ = activity.changed().await;
             continue;
         }
         let mut changes = kernel.inner.session_changes.session(id);

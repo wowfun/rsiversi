@@ -2002,11 +2002,7 @@ impl AgentKernel {
                 turn.prepared_lane = lane;
                 turn.execution = execution;
                 session.durable_seq = final_fact_seq;
-                session.flush_status.send_replace(FlushStatus {
-                    durable_seq: final_fact_seq,
-                    permanent_error: session.permanent_flush_error.clone(),
-                });
-                publish_live_watermarks(session);
+                session.publish_durable();
                 enqueue(&mut state, session_id.clone(), request.turn_id.clone());
             }
             *admissions.steps_drained(&session_id) = true;

@@ -89,11 +89,13 @@ without reading the message again.
 Rejection ends input preparation for that Turn; a later empty decision cannot
 reopen model admission.
 
-A live nonterminal Turn proves the driver is busy. An idle waiter follows
-its existing flush notifications, including permanent failure, without
-taking submission admission or forcing an append on intermediate progress.
-A waiter queued behind a new Turn follows the same live progress once
-admitted. Its observation leaves the drained Step queue intact. Only the
+A live nonterminal Turn proves the driver is busy. Waiters on that Session
+share a completion signal until the last Turn leaves, the Session is evicted
+or a permanent write failure stops progress. Intermediate flushes wake only
+readers of durable progress. Idle waiting neither forces an append nor
+holds submission admission while a Turn runs. A waiter queued behind a
+new Turn observes the same activity when admitted. Its observation leaves
+the drained Step queue intact. Only the
 indexed control check under submission admission establishes idleness.
 Subscribe before that check and follow activation cleanup and waking input
 until one idle cut is observed. Idle waiting never polls,

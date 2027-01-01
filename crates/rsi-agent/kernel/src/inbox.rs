@@ -186,11 +186,7 @@ impl AgentKernel {
             turn.cancellation().cancel();
         }
         session.durable_seq = last.seq();
-        session.flush_status.send_replace(FlushStatus {
-            durable_seq: last.seq(),
-            permanent_error: session.permanent_flush_error.clone(),
-        });
-        publish_live_watermarks(session);
+        session.publish_durable();
         Ok(())
     }
 }

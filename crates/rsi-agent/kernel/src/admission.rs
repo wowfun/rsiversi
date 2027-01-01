@@ -417,12 +417,8 @@ impl AgentKernel {
                 ));
             }
             session.durable_seq = terminal_seq;
-            session.flush_status.send_replace(FlushStatus {
-                durable_seq: terminal_seq,
-                permanent_error: session.permanent_flush_error.clone(),
-            });
+            session.publish_durable();
             session.remove_turn(claim.turn_id());
-            publish_live_watermarks(session);
             (
                 session.oldest_claimable().cloned(),
                 session.admission_reservations == 0
