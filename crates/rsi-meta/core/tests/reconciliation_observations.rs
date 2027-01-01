@@ -246,6 +246,7 @@ async fn apply_child(runtime: &Runtime) -> (u64, u64) {
     let owner = apply.await.unwrap();
 
     let context = parent.0.get().unwrap();
+    observe_event_order(&root, context).await;
     let old = context.child_position().unwrap();
     rsi_counters::snapshot(true);
     let mut siblings = context
@@ -310,4 +311,49 @@ async fn apply_child(runtime: &Runtime) -> (u64, u64) {
     });
     assert_eq!(observed, [(2, 2), (2, 1), (1, 1), (1, 1)]);
     (root_locks, child_locks)
+}
+
+#[derive(Debug)]
+struct Tick;
+
+impl rsi_meta::LocalEvent for Tick {
+    const KEY: &'static str = "test.tick";
+    type Value = Arc<std::sync::atomic::AtomicUsize>;
+    type Error = std::convert::Infallible;
+    type Mode = rsi_meta::Emit;
+}
+
+impl rsi_meta::EmitEventHandler<Tick> for Tick {
+    fn handle(&self, calls: &Arc<std::sync::atomic::AtomicUsize>) {
+        calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+async fn observe_event_order(root: &Context, owner: &Context) {
+    let listen = || {
+        owner
+            .on_emit::<Tick, _>(Arc::new(Tick), rsi_meta::LocalEventOptions::default())
+            .unwrap()
+    };
+    let dispatch = |expected| {
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        rsi_counters::snapshot(true);
+        root.dispatch_local::<Tick>(calls.clone()).unwrap();
+        let locks = rsi_counters::snapshot(true)[Category::Locking as usize];
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), expected);
+        locks
+    };
+    let empty = dispatch(0);
+    let first = listen();
+    let one = dispatch(1);
+    let second = listen();
+    let two = dispatch(2);
+    assert!(first.dispose().await.is_clean());
+    let remaining = dispatch(1);
+    assert!(second.dispose().await.is_clean());
+    assert_eq!(
+        [empty, one, two, remaining, dispatch(0)],
+        [1, 1, 2, 1, 1],
+        "only multiple listeners need the composition order guard"
+    );
 }

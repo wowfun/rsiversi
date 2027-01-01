@@ -71,6 +71,7 @@ pub use limits::{
 };
 pub(crate) use limits::{ResourceLedger, ResourceReservation};
 use limits::{RuntimeResources, ValidatedRuntimeLimits};
+pub(crate) use local_event_registry::LocalEventBindings;
 pub use local_event_registry::LocalEventHandle;
 use local_event_registry::{LocalEventListeners, LocalEventSlot, LocalListener};
 pub(crate) use local_services::LocalBindings;
@@ -131,7 +132,6 @@ impl fmt::Debug for Runtime {
 struct RuntimeInner {
     revision: watch::Sender<u64>,
     composition_order: Arc<CompositionOrder>,
-    empty_local_event_bindings: std::sync::OnceLock<Arc<crate::local_events::LocalEventBindings>>,
     execution: crate::Execution,
     limits: ValidatedRuntimeLimits,
     resources: RuntimeResources,
@@ -445,7 +445,6 @@ impl Runtime {
         Self {
             inner: Arc::new(RuntimeInner {
                 revision: revision.clone(),
-                empty_local_event_bindings: std::sync::OnceLock::new(),
                 composition_order: CompositionOrder::new(
                     limits.topology.maximum_composition_positions,
                     limits.topology.maximum_effects,

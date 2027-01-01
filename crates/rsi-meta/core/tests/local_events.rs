@@ -965,6 +965,40 @@ impl Drop for PanickingDrop {
     }
 }
 
+#[async_trait]
+impl ParallelEventHandler<ParallelWork> for PanickingDrop {
+    async fn handle(&self, _: &Arc<tokio::sync::Barrier>) -> std::result::Result<(), &'static str> {
+        unreachable!("the dispatch is dropped before polling")
+    }
+}
+
+#[tokio::test]
+async fn a_listener_destructor_panic_in_the_last_dispatch_is_contained_and_terminal() {
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    let capture = Arc::new(Mutex::new(None));
+    let owner = root
+        .apply(
+            resolved(Arc::new(CaptureContext(capture.clone()))),
+            Value::Null,
+        )
+        .await
+        .unwrap();
+    let context = capture.lock().unwrap().take().unwrap();
+    let listener = context
+        .on_parallel::<ParallelWork, _>(Arc::new(PanickingDrop), LocalEventOptions::default())
+        .unwrap();
+    let dispatch = root
+        .dispatch_local::<ParallelWork>(Arc::new(tokio::sync::Barrier::new(1)))
+        .unwrap();
+    assert!(listener.dispose().await.is_clean());
+    assert!(owner.dispose().await.is_clean());
+    assert!(runtime.snapshot().terminal.is_none());
+    drop(dispatch);
+    assert!(runtime.snapshot().terminal.is_some());
+    assert!(runtime.shutdown().await.is_complete());
+}
+
 #[tokio::test]
 async fn listener_destructor_panic_releases_membership_reports_and_terminalizes() {
     for (maximum_diagnostic_bytes, expected_label) in [

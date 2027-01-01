@@ -4,7 +4,6 @@ use super::composition_order::OrderView;
 use super::ownership::{RegistrationEffect, RegistrationRemoval, RemovalAction};
 use super::*;
 use crate::Waterfall;
-use crate::local_events::LocalEventBindings;
 
 #[cfg(test)]
 mod tests;
@@ -32,7 +31,29 @@ pub(super) struct PositionedListener {
 #[derive(Default)]
 pub(super) struct LocalEventListeners {
     bindings: BTreeMap<EventListenerId, PositionedListener>,
-    snapshot: Option<(Arc<()>, Arc<LocalEventBindings>)>,
+    snapshot: Option<CachedListeners>,
+}
+
+struct CachedListeners {
+    revision: Option<Arc<()>>,
+    members: Arc<LocalEventBindings>,
+}
+
+pub(crate) struct LocalEventBindings {
+    pub(crate) bindings: Vec<Arc<LocalEventBinding>>,
+    runtime: Weak<RuntimeInner>,
+}
+
+impl Drop for LocalEventBindings {
+    fn drop(&mut self) {
+        while let Some(binding) = self.bindings.pop() {
+            if drop_catching_unwind(binding)
+                && let Some(inner) = self.runtime.upgrade()
+            {
+                Runtime { inner }.mark_terminal_owned("Local event listener destructor panicked");
+            }
+        }
+    }
 }
 
 impl LocalEventListeners {
@@ -58,14 +79,36 @@ impl LocalEventListeners {
 
     fn remove(&mut self, id: EventListenerId) -> Option<WithdrawnListener> {
         let removed = self.bindings.remove(&id)?;
-        Some((removed, self.snapshot.take().map(|(_, bindings)| bindings)))
+        Some((removed, self.snapshot.take().map(|cache| cache.members)))
     }
 
-    fn snapshot(&mut self, runtime: &Runtime, order: &OrderView<'_>) -> Arc<LocalEventBindings> {
-        if let Some((revision, snapshot)) = &self.snapshot
+    fn snapshot(&mut self, runtime: &Runtime) -> Arc<LocalEventBindings> {
+        if self.bindings.len() == 1 {
+            let cache = self.snapshot.get_or_insert_with(|| {
+                let (_, entry) = self.bindings.first_key_value().expect("one listener");
+                CachedListeners {
+                    revision: None,
+                    members: runtime.local_event_bindings(vec![entry.binding.clone()]),
+                }
+            });
+            return cache.members.clone();
+        }
+        runtime
+            .inner
+            .composition_order
+            .snapshot(|order| self.ordered_snapshot(runtime, order))
+    }
+
+    fn ordered_snapshot(
+        &mut self,
+        runtime: &Runtime,
+        order: &OrderView<'_>,
+    ) -> Arc<LocalEventBindings> {
+        if let Some(cache) = &self.snapshot
+            && let Some(revision) = &cache.revision
             && Arc::ptr_eq(revision, order.revision())
         {
-            return snapshot.clone();
+            return cache.members.clone();
         }
         let mut entries: Vec<_> = self
             .bindings
@@ -79,7 +122,7 @@ impl LocalEventListeners {
                 )
             })
             .collect();
-        entries.sort_by(|left, right| {
+        entries.sort_unstable_by(|left, right| {
             right.0.cmp(&left.0).then_with(|| {
                 let declaration = left.1.cmp(&right.1).then(left.2.cmp(&right.2));
                 if left.0 {
@@ -89,24 +132,27 @@ impl LocalEventListeners {
                 }
             })
         });
-        let bindings: Vec<_> = entries
+        // Membership changes clear the cache. A sibling reorder can leave
+        // the relative order of all listeners in this slot unchanged.
+        if let Some(cache) = &mut self.snapshot
+            && entries
+                .iter()
+                .zip(&cache.members.bindings)
+                .all(|((_, _, _, current), old)| Arc::ptr_eq(current, old))
+        {
+            cache.revision = Some(order.revision().clone());
+            return cache.members.clone();
+        }
+        let bindings = entries
             .into_iter()
             .map(|(_, _, _, binding)| binding.clone())
             .collect();
-        let snapshot = if let Some((_, previous)) = &self.snapshot
-            && previous
-                .bindings
-                .iter()
-                .zip(&bindings)
-                .all(|(left, right)| Arc::ptr_eq(left, right))
-            && previous.bindings.len() == bindings.len()
-        {
-            previous.clone()
-        } else {
-            runtime.local_event_bindings(bindings)
-        };
-        self.snapshot = Some((order.revision().clone(), snapshot.clone()));
-        snapshot
+        let members = runtime.local_event_bindings(bindings);
+        self.snapshot = Some(CachedListeners {
+            revision: Some(order.revision().clone()),
+            members: members.clone(),
+        });
+        members
     }
 
     fn len(&self) -> usize {
@@ -150,15 +196,9 @@ impl Runtime {
         &self,
         bindings: Vec<Arc<LocalEventBinding>>,
     ) -> Arc<LocalEventBindings> {
-        let runtime = Arc::downgrade(&self.inner);
         Arc::new(LocalEventBindings {
             bindings,
-            on_drop_panic: Box::new(move || {
-                if let Some(inner) = runtime.upgrade() {
-                    Runtime { inner }
-                        .mark_terminal_owned("Local event listener destructor panicked");
-                }
-            }),
+            runtime: Arc::downgrade(&self.inner),
         })
     }
 
@@ -301,17 +341,10 @@ impl Runtime {
             if let Some(owner) = context.owner {
                 drop(owner.live_in(&state.fibers)?);
             }
-            self.inner.composition_order.snapshot(|order| {
-                state.local_listeners.get_mut(&slot).map_or_else(
-                    || {
-                        self.inner
-                            .empty_local_event_bindings
-                            .get_or_init(|| self.local_event_bindings(Vec::new()))
-                            .clone()
-                    },
-                    |listeners| listeners.snapshot(self, order),
-                )
-            })
+            state
+                .local_listeners
+                .get_mut(&slot)
+                .map(|listeners| listeners.snapshot(self))
         };
         Ok(LocalEventSnapshot::new(self.clone(), bindings))
     }

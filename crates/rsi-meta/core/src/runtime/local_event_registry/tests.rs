@@ -19,18 +19,14 @@ async fn membership_cache_reuses_arcs_and_keeps_captured_order_after_reorder_and
     ));
     listeners.insert(EventListenerId(2), second.clone(), b.clone(), false);
     listeners.insert(EventListenerId(1), first.clone(), a.clone(), false);
-    let capture = |listeners: &mut LocalEventListeners| {
-        runtime
-            .inner
-            .composition_order
-            .snapshot(|order| listeners.snapshot(&runtime, order))
-    };
+    let capture = |listeners: &mut LocalEventListeners| listeners.snapshot(&runtime);
     let before = capture(&mut listeners);
     assert!(Arc::ptr_eq(&before.bindings[0], &first));
     for _ in 0..1000 {
         assert!(Arc::ptr_eq(&before, &capture(&mut listeners)));
     }
-    let _unrelated = root.child_position().unwrap();
+    let unrelated = root.child_position().unwrap();
+    root.reorder_children(&[unrelated]).unwrap();
     assert!(Arc::ptr_eq(&before, &capture(&mut listeners)));
     root.reorder_children(&[b, a]).unwrap();
     let reordered = capture(&mut listeners);
@@ -40,6 +36,7 @@ async fn membership_cache_reuses_arcs_and_keeps_captured_order_after_reorder_and
     drop(removed);
     let after = capture(&mut listeners);
     assert_eq!(after.bindings.len(), 1);
+    assert!(Arc::ptr_eq(&after, &capture(&mut listeners)));
     assert_eq!(before.bindings.len(), 2);
     assert!(Arc::ptr_eq(&before.bindings[0], &first));
 }

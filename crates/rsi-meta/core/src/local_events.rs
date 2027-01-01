@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use crate::EventListenerId;
-use crate::runtime::{RegistrationOwnership, Runtime, contain_panic_result, drop_catching_unwind};
+use crate::runtime::{LocalEventBindings, RegistrationOwnership, Runtime, contain_panic_result};
 
 /// Maximum [`Parallel`] callback futures polled at once by one dispatch.
 pub const MAXIMUM_PARALLEL_EVENT_CALLBACKS: usize = 64;
@@ -205,41 +205,28 @@ impl fmt::Debug for LocalEventBinding {
 #[doc(hidden)]
 pub struct LocalEventSnapshot {
     runtime: Runtime,
-    bindings: Arc<LocalEventBindings>,
+    bindings: Option<Arc<LocalEventBindings>>,
 }
 
 impl fmt::Debug for LocalEventSnapshot {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("LocalEventSnapshot")
-            .field("listeners", &self.bindings.bindings.len())
+            .field("listeners", &self.bindings().len())
             .field("runtime", &self.runtime)
             .finish_non_exhaustive()
     }
 }
 
 impl LocalEventSnapshot {
-    pub(crate) fn new(runtime: Runtime, bindings: Arc<LocalEventBindings>) -> Self {
+    pub(crate) fn new(runtime: Runtime, bindings: Option<Arc<LocalEventBindings>>) -> Self {
         Self { runtime, bindings }
     }
 
     fn bindings(&self) -> &[Arc<LocalEventBinding>] {
-        &self.bindings.bindings
-    }
-}
-
-pub(crate) struct LocalEventBindings {
-    pub(crate) bindings: Vec<Arc<LocalEventBinding>>,
-    pub(crate) on_drop_panic: Box<dyn Fn() + Send + Sync>,
-}
-
-impl Drop for LocalEventBindings {
-    fn drop(&mut self) {
-        while let Some(binding) = self.bindings.pop() {
-            if drop_catching_unwind(binding) {
-                (self.on_drop_panic)();
-            }
-        }
+        self.bindings
+            .as_ref()
+            .map_or(&[], |bindings| &bindings.bindings)
     }
 }
 

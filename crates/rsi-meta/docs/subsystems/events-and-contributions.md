@@ -47,8 +47,10 @@ during that interval.
 The registry orders listeners by their owning composition position, then by
 registration order within that exact position. The prepend lane precedes append
 and reverses declaration order; append follows declaration order. One dispatch
-captures immutable membership and ranks before calling any listener. Unchanged
-membership/order reuses the same sorted snapshot. Exact-handle removal remains
+captures immutable membership before calling any listener. Empty dispatches
+retain no listener storage. One listener is already ordered. Only two or more
+listeners need a composition rank snapshot. Unchanged membership and order
+reuse the same bindings. Exact-handle removal remains
 indexed by listener identity. Each generation owns the slot and reservation
 for each listener. Retirement withdraws its remaining listeners as one
 registry change after service withdrawal. All callbacks and final handler
