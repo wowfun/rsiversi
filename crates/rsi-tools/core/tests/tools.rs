@@ -1520,9 +1520,11 @@ async fn caller_drop_during_native_post_hook_retains_only_the_final_result() {
             let mut result = body.run().await?;
             self.entered.notify_one();
             self.release.notified().await;
-            result.content.push(rsi_tools_protocol::ToolContent::Text {
+            let mut content = result.take_content();
+            content.push(rsi_tools_protocol::ToolContent::Text {
                 text: "rendered".into(),
             });
+            result.replace_content(content)?;
             Ok(result)
         }
     }

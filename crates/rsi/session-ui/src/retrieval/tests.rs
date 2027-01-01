@@ -88,16 +88,19 @@ fn source_projection_requires_exact_intent_request_operation_and_full_result_ide
             ..
         } = &mut body
         {
-            let result = std::sync::Arc::make_mut(result);
+            let mut fields = result.as_ref().clone().into_fields();
             match mode {
                 0 => *turn_id = TurnId::new("other").unwrap(),
                 1 => *effect_id = EffectId::new("other").unwrap(),
-                2 => result.is_error = true,
-                3 => result.value["request"] = json!("different query"),
-                4 => result.value["operation"] = json!("fetch"),
-                5 => result.value["version"] = json!(2),
-                _ => result.value["sources"][0]["url"] = json!("javascript:alert(1)"),
+                2 => fields.is_error = true,
+                3 => fields.value["request"] = json!("different query"),
+                4 => fields.value["operation"] = json!("fetch"),
+                5 => fields.value["version"] = json!(2),
+                _ => fields.value["sources"][0]["url"] = json!("javascript:alert(1)"),
             }
+            *result = rsi_tools_protocol::ToolResult::try_from(fields)
+                .unwrap()
+                .into();
         }
         assert!(
             resolve(

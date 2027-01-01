@@ -195,27 +195,20 @@ impl ToolExecutor for McpToolExecutor {
             )
             .await
         {
-            Ok(value) => {
-                Ok(tool_result(self.media.as_ref(), &self.server.id, &self.raw, value).await)
-            }
+            Ok(value) => tool_result(self.media.as_ref(), &self.server.id, &self.raw, value).await,
             Err(McpError::OutcomeUnknown) => Err(rsi_tools_protocol::ToolError::OutcomeUnknown),
-            Err(error) => Ok(unavailable(&self.server.id, error)),
+            Err(error) => unavailable(&self.server.id, error),
         }
     }
 }
-pub(crate) fn unavailable(server: &str, error: McpError) -> ToolResult {
-    ToolResult {
-        content: vec![ToolContent::Text {
+pub(crate) fn unavailable(server: &str, error: McpError) -> rsi_tools_protocol::Result<ToolResult> {
+    ToolResult::new(
+        json!({"version":1,"server":server,"error":error}),
+        vec![ToolContent::Text {
             text: error.to_string(),
         }],
-        value: json!({"version":1,"server":server,"error":error}),
-        is_error: true,
-        metadata: None,
-        additional_contexts: vec![],
-        enforcement: vec![],
-        concludes_turn: false,
-        spills: Vec::new(),
-    }
+        true,
+    )
 }
 #[derive(Debug)]
 struct Resources {
@@ -396,46 +389,41 @@ impl Resources {
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let server = &self.server.id;
         if arguments.server != *server {
-            return Ok(unavailable(server, McpError::NotFound));
+            return unavailable(server, McpError::NotFound);
         }
         let Some(id) = arguments.id else {
             if arguments.parameters.is_some() {
-                return Ok(unavailable(server, McpError::Protocol));
+                return unavailable(server, McpError::Protocol);
             }
             let templates = self.server.templates.entries().iter().enumerate()
                 .map(|(index, template)| json!({"id":format!("template:{index}"),"template":template}))
                 .collect::<Vec<_>>();
             let value = json!({"version":1,"server":server,"resource":{"kind":"list","entries":self.entries(),"templates":templates}});
-            return Ok(ToolResult::new(
-                value.clone(),
-                vec![ToolContent::Text {
-                    text: value.to_string(),
-                }],
-                false,
-            )
-            .unwrap_or_else(|_| unavailable(server, McpError::Capacity)));
+            let text = value.to_string();
+            return ToolResult::new(value, vec![ToolContent::Text { text }], false)
+                .or_else(|_| unavailable(server, McpError::Capacity));
         };
         let remote = if let Some(index) = id
             .strip_prefix("template:")
             .and_then(|value| value.parse::<usize>().ok())
         {
             if id != format!("template:{index}") {
-                return Ok(unavailable(server, McpError::NotFound));
+                return unavailable(server, McpError::NotFound);
             }
             let Ok(parameters) = rsi_mcp_protocol::TemplateParameters::from_value(
                 arguments.parameters.unwrap_or_else(|| json!({})),
             ) else {
-                return Ok(unavailable(server, McpError::Protocol));
+                return unavailable(server, McpError::Protocol);
             };
             self.service
                 .template_resource(&self.server, index, &parameters, execution, cancellation)
                 .await
         } else {
             if arguments.parameters.is_some() {
-                return Ok(unavailable(server, McpError::Protocol));
+                return unavailable(server, McpError::Protocol);
             }
             let Ok((descriptor, selected)) = select_resource(&self.server, &id) else {
-                return Ok(unavailable(server, McpError::NotFound));
+                return unavailable(server, McpError::NotFound);
             };
             if let Some(resource) = selected {
                 self.service
@@ -448,8 +436,9 @@ impl Resources {
                     .instructions
                     .clone()
                     .expect("selected instructions");
-                return Ok(ToolResult::new(json!({"version":1,"server":server,"resource":SessionResourceValue::Read { resource: descriptor, text: text.clone() }}), vec![ToolContent::Text { text }], false)
-                    .unwrap_or_else(|_| unavailable(server, McpError::Capacity)));
+                let value = json!({"version":1,"server":server,"resource":SessionResourceValue::Read { resource: descriptor, text: text.clone() }});
+                return ToolResult::new(value, vec![ToolContent::Text { text }], false)
+                    .or_else(|_| unavailable(server, McpError::Capacity));
             }
         };
         match remote {
@@ -459,16 +448,16 @@ impl Resources {
                     .and_then(Value::as_array)
                     .filter(|items| items.len() <= 256)
                 else {
-                    return Ok(unavailable(server, McpError::Protocol));
+                    return unavailable(server, McpError::Protocol);
                 };
                 if items
                     .iter()
                     .any(|item| item.get("uri").and_then(Value::as_str) != Some(&uri))
                 {
-                    return Ok(unavailable(server, McpError::Protocol));
+                    return unavailable(server, McpError::Protocol);
                 }
                 let items = items.iter().map(crate::content::resource_content).collect();
-                Ok(crate::content::result(
+                crate::content::result(
                     self.media.as_ref(),
                     server,
                     value,
@@ -476,10 +465,10 @@ impl Resources {
                     items,
                     false,
                 )
-                .await)
+                .await
             }
             Err(McpError::OutcomeUnknown) => Err(rsi_tools_protocol::ToolError::OutcomeUnknown),
-            Err(error) => Ok(unavailable(server, error)),
+            Err(error) => unavailable(server, error),
         }
     }
 }
@@ -495,7 +484,7 @@ impl ToolExecutor for ResourceTool {
             .and_then(Value::as_str)
             .unwrap_or_default();
         let Some(reader) = self.0.iter().find(|reader| reader.server.id == server) else {
-            return Ok(unavailable(server, McpError::NotFound));
+            return unavailable(server, McpError::NotFound);
         };
         execution
             .extension::<rsi_agent_turn_protocol::AgentCallerAuthority>()
@@ -553,16 +542,21 @@ mod result_tests {
             json!({"content":[{"type":"text","text":"fine"}],"extra":deep}),
             json!({"content":[{"type":"text","text":"fine"}],"extra":vec![0;100_001]}),
         ] {
-            let result = tool_result(&NoImages, "server", "tool", value).await;
-            result
-                .validate()
-                .expect("external MCP input must never fail durable Tool validation");
+            let result = tool_result(&NoImages, "server", "tool", value)
+                .await
+                .unwrap();
+            let wire = serde_json::to_vec(&result).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<rsi_tools_protocol::ToolResult>(&wire).unwrap(),
+                result
+            );
             assert!(result.is_error);
             assert_eq!(result.value["error"], json!(McpError::Capacity));
         }
         let value = json!({"content":[{"type":"text","text":"中文\nline\tend"}],"isError":true});
-        let result = tool_result(&NoImages, "server", "tool", value.clone()).await;
-        result.validate().unwrap();
+        let result = tool_result(&NoImages, "server", "tool", value.clone())
+            .await
+            .unwrap();
         assert!(result.is_error);
         assert_eq!(result.value["result"], value);
     }

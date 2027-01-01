@@ -235,7 +235,9 @@ mod tests {
         let mut pending = Pending::default();
         for i in 0..9 {
             let effect = EffectId::new(format!("effect-{i}")).unwrap();
-            let mut result = ToolResult::new(serde_json::Value::Null, vec![], false).unwrap();
+            let mut result = ToolResult::new(serde_json::Value::Null, vec![], false)
+                .unwrap()
+                .into_fields();
             result.additional_contexts = (0..64)
                 .map(|ordinal| ToolContextMessage {
                     id: format!("{i}-{ordinal}"),
@@ -243,6 +245,7 @@ mod tests {
                     text: vec![format!("message {i}-{ordinal}"), "another block".into()],
                 })
                 .collect();
+            let result = ToolResult::try_from(result).unwrap();
             let fact = SessionFact::new(
                 i + 1,
                 i + 1,

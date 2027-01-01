@@ -277,7 +277,9 @@ mod tests {
             false,
         )
         .unwrap();
-        result.spills = references.clone();
+        for reference in &references {
+            result.push_spill(reference.clone()).unwrap();
+        }
         let original = crate::tool_message("call", &result).unwrap();
         let full = super::prune_message(&original, &references, false)
             .unwrap()

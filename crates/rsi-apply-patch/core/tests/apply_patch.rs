@@ -384,7 +384,11 @@ async fn malformed_model_arguments_return_recoverable_tool_errors() {
             .start(fixture.tool_start(CancellationToken::new()))
             .await
             .expect("malformed model input must not fail the Tool Runtime");
-        result.validate().unwrap();
+        let wire = serde_json::to_vec(result.as_ref()).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<rsi_tools_protocol::ToolResult>(&wire).unwrap(),
+            *result
+        );
         assert_eq!(result.value["code"], "invalid_arguments");
         assert!(result.is_error);
         assert!(

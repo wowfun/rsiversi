@@ -223,7 +223,7 @@ fn pruned_tool_views_preserve_raw_facts_and_replay_through_summary_installation(
         ),
         bytes: original_text.len() as u64,
     };
-    value.spills.push(reference.clone());
+    value.push_spill(reference.clone()).unwrap();
     *result = value.into();
     let mut second = bodies.last().unwrap().clone();
     let SessionFactBody::ToolResult {

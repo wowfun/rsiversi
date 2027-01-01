@@ -215,13 +215,15 @@ fn portable_v4_roundtrips_declarations_and_spill_references() {
     assert_eq!(wire.as_object().unwrap().len(), 4);
     assert!(wire.get("output").is_none());
     let mut result = result;
-    result.spills.push(rsi_spill::SpillRef {
-        locator: rsi_spill::SpillLocator::new(
-            &rsi_spill::SpillScope::new("session", "portable"),
-            [7; 16],
-        ),
-        bytes: 100_000,
-    });
+    result
+        .push_spill(rsi_spill::SpillRef {
+            locator: rsi_spill::SpillLocator::new(
+                &rsi_spill::SpillScope::new("session", "portable"),
+                [7; 16],
+            ),
+            bytes: 100_000,
+        })
+        .unwrap();
     let expected = result.clone();
     let Response::Result { result } =
         portable::decode::<Response>(&portable::encode(&Response::Result { result }).unwrap())
@@ -230,6 +232,53 @@ fn portable_v4_roundtrips_declarations_and_spill_references() {
         panic!("result frame")
     };
     assert_eq!(result, expected);
+}
+
+#[test]
+fn result_changes_check_bounded_fields_before_replacement() {
+    use rsi_tools_protocol::{MAXIMUM_TOOL_CONTENT_ITEMS, ToolResult};
+    let mut result = ToolResult::new(json!({"answer": 42}), vec![], true).unwrap();
+    let text = ToolContent::Text {
+        text: "unchanged".into(),
+    };
+    result.replace_content(vec![text.clone()]).unwrap();
+    assert!(
+        result
+            .replace_content(vec![ToolContent::Text {
+                text: "bad\0".into()
+            }])
+            .is_err()
+    );
+    assert!(
+        result
+            .replace_content(vec![text.clone(); MAXIMUM_TOOL_CONTENT_ITEMS + 1])
+            .is_err()
+    );
+    assert_eq!(result.content, [text]);
+    let reference = rsi_spill::SpillRef {
+        locator: rsi_spill::SpillLocator::new(
+            &rsi_spill::SpillScope::new("session", "fixture"),
+            [2; 16],
+        ),
+        bytes: 1,
+    };
+    for _ in 0..MAXIMUM_TOOL_CONTENT_ITEMS {
+        result.push_spill(reference.clone()).unwrap();
+    }
+    assert!(result.push_spill(reference).is_err());
+    assert_eq!(result.spills.len(), MAXIMUM_TOOL_CONTENT_ITEMS);
+    assert_eq!(result.value, json!({"answer": 42}));
+    let encoded = serde_json::to_vec(&result).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<ToolResult>(&encoded).unwrap(),
+        result
+    );
+
+    let mut invalid = result.into_fields();
+    invalid.concludes_turn = true;
+    let wire = serde_json::to_vec(&invalid).unwrap();
+    assert!(ToolResult::try_from(invalid).is_err());
+    assert!(serde_json::from_slice::<ToolResult>(&wire).is_err());
 }
 
 #[test]

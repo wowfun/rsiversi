@@ -19,9 +19,9 @@ impl ToolExecutor for CancellationReceipt {
         execution.cancellation.cancelled().await;
         self.cancelled.add_permits(1);
         self.release.cancelled().await;
-        let mut result = ToolResult::new(arguments.into_value(), vec![], true)?;
+        let mut result = ToolResult::new(arguments.into_value(), vec![], true)?.into_fields();
         result.metadata = Some(Box::new(json!({"fixture":{"error":"ABORTED"}})));
-        Ok(result)
+        result.try_into()
     }
 }
 

@@ -686,7 +686,7 @@ pub struct ToolEnforcement {
 impl ToolEnforcement {
     /// Attaches all host-collected stamps as of settlement.
     pub fn attach(self, mut result: ToolResult) -> Result<ToolResult> {
-        result.enforcement = match Arc::try_unwrap(self.enforcement) {
+        result.0.enforcement = match Arc::try_unwrap(self.enforcement) {
             Ok(stamps) => stamps
                 .into_inner()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
@@ -695,7 +695,7 @@ impl ToolEnforcement {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
         };
-        result.validate()?;
+        result.check_enforcement()?;
         Ok(result)
     }
 }
@@ -718,10 +718,33 @@ pub enum ToolContent {
 }
 
 /// Complete bounded tool outcome suitable for durable Agent Facts.
-#[derive(Clone, Debug, PartialEq, Serialize)]
+///
+/// A caller cannot invalidate an admitted result by editing its fields.
+///
+/// ```compile_fail,E0594
+/// let mut result = rsi_tools_protocol::ToolResult::new(serde_json::Value::Null, vec![], true).unwrap();
+/// result.concludes_turn = true;
+/// ```
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(with = "ToolResultFields"))]
+#[serde(try_from = "ToolResultFields")]
+pub struct ToolResult(ToolResultFields);
+
+impl std::ops::Deref for ToolResult {
+    type Target = ToolResultFields;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+/// Owned fields of a Tool result. Conversion to [`ToolResult`] checks all bounds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(inline))]
 #[serde(deny_unknown_fields)]
-pub struct ToolResult {
+pub struct ToolResultFields {
     /// Best-effort complete text references, independent of Media lifetime.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spills: Vec<rsi_spill::SpillRef>,
@@ -827,7 +850,7 @@ pub struct ToolOutput {
 impl ToolOutput {
     /// Validates the output and constructs a result with no process enforcement stamps.
     pub fn into_result(self) -> Result<ToolResult> {
-        let result = ToolResult {
+        ToolResultFields {
             spills: self.spills,
             value: self.value,
             content: self.content,
@@ -836,49 +859,8 @@ impl ToolOutput {
             concludes_turn: self.concludes_turn,
             enforcement: vec![],
             additional_contexts: self.additional_contexts,
-        };
-        result.validate()?;
-        Ok(result)
-    }
-}
-
-impl<'de> Deserialize<'de> for ToolResult {
-    fn deserialize<D>(deserializer: D) -> std::result::Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct WireResult {
-            #[serde(default)]
-            spills: Vec<rsi_spill::SpillRef>,
-            value: Value,
-            content: Vec<ToolContent>,
-            is_error: bool,
-            #[serde(default)]
-            metadata: Option<Box<Value>>,
-            #[serde(default)]
-            concludes_turn: bool,
-            enforcement: Vec<EnforcementStamp>,
-            #[serde(default)]
-            additional_contexts: Vec<ToolContextMessage>,
         }
-
-        let wire = WireResult::deserialize(deserializer)?;
-        let result = Self {
-            spills: wire.spills,
-            value: wire.value,
-            content: wire.content,
-            is_error: wire.is_error,
-            metadata: wire.metadata,
-            concludes_turn: wire.concludes_turn,
-            enforcement: wire.enforcement,
-            additional_contexts: wire.additional_contexts,
-        };
-        result
-            .validate()
-            .map(|()| result)
-            .map_err(serde::de::Error::custom)
+        .try_into()
     }
 }
 
@@ -894,7 +876,8 @@ impl ToolResult {
         content: Vec<ToolContent>,
         is_error: bool,
     ) -> Result<Self> {
-        let result = Self {
+        validate_content(&content)?;
+        Ok(Self(ToolResultFields {
             spills: Vec::new(),
             value,
             content,
@@ -903,26 +886,52 @@ impl ToolResult {
             concludes_turn: false,
             enforcement: Vec::new(),
             additional_contexts: Vec::new(),
-        };
-        result.validate_envelope()?;
-        Ok(result)
+        }))
     }
 
-    /// Revalidates a result decoded from a durable boundary.
-    pub fn validate(&self) -> Result<()> {
-        validate_json("tool canonical result", &self.value)?;
-        self.validate_envelope()
+    /// Transfers ownership of the result's fields.
+    #[must_use]
+    pub fn into_fields(self) -> ToolResultFields {
+        self.0
     }
 
-    fn validate_envelope(&self) -> Result<()> {
+    /// Moves model content out, leaving an empty presentation.
+    pub fn take_content(&mut self) -> Vec<ToolContent> {
+        std::mem::take(&mut self.0.content)
+    }
+
+    /// Suppresses deferred model inputs when settling a program call.
+    pub fn clear_additional_contexts(&mut self) {
+        self.0.additional_contexts.clear();
+    }
+
+    /// Appends a complete output reference.
+    pub fn push_spill(&mut self, reference: rsi_spill::SpillRef) -> Result<()> {
+        check_spills(self.spills.len() + 1)?;
+        self.0.spills.push(reference);
+        Ok(())
+    }
+
+    /// Changes the model-visible projection without changing the canonical value.
+    pub fn replace_content(&mut self, content: Vec<ToolContent>) -> Result<()> {
+        validate_content(&content)?;
+        self.0.content = content;
+        Ok(())
+    }
+}
+
+impl TryFrom<ToolResultFields> for ToolResult {
+    type Error = ToolError;
+    fn try_from(fields: ToolResultFields) -> Result<Self> {
+        validate_json("tool canonical result", &fields.value)?;
         observe!(Verification);
-        if self.is_error && self.concludes_turn {
+        if fields.is_error && fields.concludes_turn {
             return Err(ToolError::InvalidInput(
                 "an error result cannot conclude a Turn".into(),
             ));
         }
-        ToolContextMessage::validate_batch(&self.additional_contexts)?;
-        if let Some(metadata) = &self.metadata {
+        ToolContextMessage::validate_batch(&fields.additional_contexts)?;
+        if let Some(metadata) = &fields.metadata {
             if !metadata.is_object() {
                 return Err(ToolError::InvalidInput(
                     "tool metadata must be an object".into(),
@@ -930,25 +939,42 @@ impl ToolResult {
             }
             validate_json("tool metadata", metadata)?;
         }
-        observe!(Budgets);
-        if self.spills.len() > MAXIMUM_TOOL_CONTENT_ITEMS {
-            return Err(ToolError::InvalidInput(
-                "tool result contains too many spill references".into(),
-            ));
+        check_spills(fields.spills.len())?;
+        validate_content(&fields.content)?;
+        fields.check_enforcement()?;
+        Ok(Self(fields))
+    }
+}
+
+fn check_spills(count: usize) -> Result<()> {
+    observe!(Budgets);
+    if count > MAXIMUM_TOOL_CONTENT_ITEMS {
+        return Err(ToolError::InvalidInput(
+            "tool result contains too many spill references".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_content(content: &[ToolContent]) -> Result<()> {
+    observe!(Budgets);
+    if content.len() > MAXIMUM_TOOL_CONTENT_ITEMS {
+        return Err(ToolError::InvalidInput(
+            "tool result contains too many content items".into(),
+        ));
+    }
+    let mut remaining = MAXIMUM_TOOL_TEXT_BYTES;
+    for item in content {
+        if let ToolContent::Text { text } = item {
+            validate_safe_text("tool result text", text, remaining, true)?;
+            remaining -= text.len();
         }
-        observe!(Budgets);
-        if self.content.len() > MAXIMUM_TOOL_CONTENT_ITEMS {
-            return Err(ToolError::InvalidInput(
-                "tool result contains too many content items".into(),
-            ));
-        }
-        let mut remaining = MAXIMUM_TOOL_TEXT_BYTES;
-        for content in &self.content {
-            if let ToolContent::Text { text } = content {
-                validate_safe_text("tool result text", text, remaining, true)?;
-                remaining -= text.len();
-            }
-        }
+    }
+    Ok(())
+}
+
+impl ToolResultFields {
+    fn check_enforcement(&self) -> Result<()> {
         observe!(Budgets);
         if self.enforcement.len() > MAXIMUM_TOOL_ENFORCEMENT_STAMPS {
             return Err(ToolError::InvalidInput(

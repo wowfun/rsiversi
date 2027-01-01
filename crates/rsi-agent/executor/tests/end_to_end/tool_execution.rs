@@ -889,10 +889,10 @@ impl ToolExecutor for AuthenticatedEcho {
             .expect("external Tool execution requires authenticated origin authority");
         assert!(caller.tool_effect_id().is_some());
         assert!(caller.source_selection().is_some());
-        let mut result = self.0.execute(arguments, execution).await?;
+        let mut result = self.0.execute(arguments, execution).await?.into_fields();
         result.concludes_turn = result.value.get("finish") == Some(&Value::Bool(true));
         if result.value.get("defer") == Some(&Value::Bool(false)) {
-            return Ok(result);
+            return result.try_into();
         }
         result
             .additional_contexts
@@ -908,7 +908,7 @@ impl ToolExecutor for AuthenticatedEcho {
                 source: json!({"kind":"another-hook"}),
                 text: vec!["last guidance".into()],
             });
-        Ok(result)
+        result.try_into()
     }
 }
 

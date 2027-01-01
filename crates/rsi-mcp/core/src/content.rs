@@ -12,7 +12,7 @@ pub(crate) async fn result(
     mut metadata: Value,
     items: Vec<Value>,
     is_error: bool,
-) -> ToolResult {
+) -> rsi_tools_protocol::Result<ToolResult> {
     metadata["result"] = raw;
     if items.len() > 256 {
         return crate::contribution::unavailable(server, McpError::Capacity);
@@ -75,7 +75,7 @@ pub(crate) async fn result(
         metadata["projection_error"] = json!("image_import_failed");
     }
     ToolResult::new(metadata, content, is_error || projection_failed)
-        .unwrap_or_else(|_| crate::contribution::unavailable(server, McpError::Capacity))
+        .or_else(|_| crate::contribution::unavailable(server, McpError::Capacity))
 }
 
 fn image_failure() -> ToolContent {
@@ -87,7 +87,7 @@ pub(crate) async fn tool_result(
     server: &str,
     tool: &str,
     value: Value,
-) -> ToolResult {
+) -> rsi_tools_protocol::Result<ToolResult> {
     let Some(items) = value
         .get("content")
         .and_then(Value::as_array)
@@ -182,8 +182,9 @@ mod tests {
         .unwrap();
         let encoded = STANDARD.encode(&png);
         let value = json!({"content":[{"type":"text","text":"before"},{"type":"image","mimeType":"image/png","data":encoded},{"type":"text","text":"after"}],"structuredContent":{"exact":18_446_744_073_709_551_615_u64},"isError":true});
-        let result = tool_result(media.as_ref(), "fixture", "image", value.clone()).await;
-        result.validate().unwrap();
+        let result = tool_result(media.as_ref(), "fixture", "image", value.clone())
+            .await
+            .unwrap();
         assert_eq!(result.value["result"], value);
         assert!(result.is_error);
         assert!(matches!(&result.content[0], ToolContent::Text { text } if text == "before"));
@@ -196,7 +197,9 @@ mod tests {
         assert_eq!(stored.bytes.len() as u64, reference.bytes());
 
         let embedded = json!({"content":[{"type":"resource","resource":{"uri":"fixture://picture","mimeType":"image/png","blob":encoded}}]});
-        let imported = tool_result(media.as_ref(), "fixture", "image", embedded.clone()).await;
+        let imported = tool_result(media.as_ref(), "fixture", "image", embedded.clone())
+            .await
+            .unwrap();
         assert_eq!(imported.value["result"], embedded);
         assert_eq!(
             imported.content,
@@ -211,8 +214,9 @@ mod tests {
             json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(b"not an image")}),
         ] {
             let raw = json!({"content":[value["content"][0],value["content"][1],invalid,value["content"][2]]});
-            let failed = tool_result(media.as_ref(), "fixture", "image", raw.clone()).await;
-            failed.validate().unwrap();
+            let failed = tool_result(media.as_ref(), "fixture", "image", raw.clone())
+                .await
+                .unwrap();
             assert!(failed.is_error);
             assert_eq!(failed.value["result"], raw);
             assert_eq!(failed.value["projection_error"], "image_import_failed");
@@ -269,7 +273,9 @@ mod tests {
         let image =
             json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(b"fixture")});
         let raw = json!({"content":[image.clone(),image]});
-        let result = tool_result(&media, "fixture", "image", raw.clone()).await;
+        let result = tool_result(&media, "fixture", "image", raw.clone())
+            .await
+            .unwrap();
         assert!(result.is_error);
         assert_eq!(result.value["result"], raw);
         assert_eq!(
@@ -294,8 +300,9 @@ mod tests {
         let image =
             json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(b"fixture")});
         let raw = json!({"content":[image.clone(),image]});
-        let result = tool_result(&media, "fixture", "image", raw.clone()).await;
-        result.validate().unwrap();
+        let result = tool_result(&media, "fixture", "image", raw.clone())
+            .await
+            .unwrap();
         assert_eq!(media.0.lock().unwrap().len(), 2);
         assert!(result.is_error);
         assert_eq!(result.value["result"], raw);

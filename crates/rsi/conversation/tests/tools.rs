@@ -186,7 +186,9 @@ fn created_task_requires_its_successful_result_and_exact_intent_in_either_read_o
     let SessionFactBody::ToolResult { result, .. } = &mut body else {
         unreachable!()
     };
-    std::sync::Arc::make_mut(result).is_error = true;
+    let mut fields = result.as_ref().clone().into_fields();
+    fields.is_error = true;
+    *result = ToolResult::try_from(fields).unwrap().into();
     let mut failed = ToolState::from_fact(&intent).unwrap();
     failed.observe(&SessionFact::new(6, 1, body).unwrap());
     assert!(failed.schedule_creation().is_none());

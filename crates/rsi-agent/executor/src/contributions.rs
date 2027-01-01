@@ -852,12 +852,6 @@ impl Driver {
                 ToolPolicyDecision::Abstain => {}
                 ToolPolicyDecision::RequireApproval => request.require_approval = true,
                 ToolPolicyDecision::ShortCircuit { result } => {
-                    result.validate().map_err(|error| {
-                        failed(
-                            "contribution.output",
-                            format!("{id}/{:?}: {error}", run.stage),
-                        )
-                    })?;
                     if short_circuit.is_none() {
                         short_circuit = Some((id.clone(), result));
                     }

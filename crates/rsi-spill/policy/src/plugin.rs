@@ -86,17 +86,21 @@ impl ToolAroundContributor for Policy {
                 |session| session.scope.clone(),
             );
         let result = next.run().await?;
-        Ok(self.retain(scope, result).await)
+        self.retain(scope, result).await
     }
 }
 impl Policy {
-    async fn retain(&self, scope: SpillScope, mut result: ToolResult) -> ToolResult {
+    async fn retain(
+        &self,
+        scope: SpillScope,
+        mut result: ToolResult,
+    ) -> rsi_tools_protocol::Result<ToolResult> {
         if result
             .content
             .iter()
             .any(|item| !matches!(item, ToolContent::Text { .. }))
         {
-            return result;
+            return Ok(result);
         }
         let fallback;
         let content = if result.content.is_empty() {
@@ -121,7 +125,7 @@ impl Policy {
             })
             .sum();
         if estimated <= self.maximum {
-            return result;
+            return Ok(result);
         }
         let text = match content {
             [ToolContent::Text { text }] => std::borrow::Cow::Borrowed(text.as_str()),
@@ -137,7 +141,7 @@ impl Policy {
             ),
         };
         if result.spills.len() >= rsi_tools_protocol::MAXIMUM_TOOL_CONTENT_ITEMS {
-            return result;
+            return Ok(result);
         }
         // A reference may cover only stderr or another part of the result.
         // Further shortening requires retaining this exact rendered text.
@@ -153,10 +157,10 @@ impl Policy {
             .collect::<Vec<_>>()
             .join("\n\n");
         let Some(preview) = retain_preview(&text, &notice, self.maximum) else {
-            return result;
+            return Ok(result);
         };
         if preview.len() >= text.len() {
-            return result;
+            return Ok(result);
         }
         let Ok(Ok(reference)) = tokio::time::timeout(
             rsi_spill::PUBLICATION_WAIT,
@@ -164,11 +168,11 @@ impl Policy {
         )
         .await
         else {
-            return result;
+            return Ok(result);
         };
-        result.content = vec![ToolContent::Text { text: preview }];
-        result.spills.push(reference);
-        result
+        result.replace_content(vec![ToolContent::Text { text: preview }])?;
+        result.push_spill(reference)?;
+        Ok(result)
     }
 }
 
@@ -228,7 +232,8 @@ mod tests {
         assert_eq!(
             policy
                 .retain(SpillScope::new("session", "framing"), original.clone())
-                .await,
+                .await
+                .unwrap(),
             original
         );
     }
@@ -250,12 +255,15 @@ mod tests {
             false,
         )
         .unwrap();
-        original.spills.push(reference.clone());
+        original.push_spill(reference.clone()).unwrap();
         let policy = Policy {
             store: store.clone(),
             maximum: 12_500,
         };
-        let retained = policy.retain(scope.clone(), original.clone()).await;
+        let retained = policy
+            .retain(scope.clone(), original.clone())
+            .await
+            .unwrap();
         let rendered = retained
             .content
             .iter()
@@ -283,7 +291,10 @@ mod tests {
         }
         assert_eq!(bytes, text.as_bytes());
         store.shutdown().await;
-        assert_eq!(policy.retain(scope, original.clone()).await, original);
+        assert_eq!(
+            policy.retain(scope, original.clone()).await.unwrap(),
+            original
+        );
     }
 
     #[tokio::test]
@@ -303,7 +314,8 @@ mod tests {
                 ToolResult::new(serde_json::json!({"canonical":42}), content, false).unwrap();
             let result = policy
                 .retain(SpillScope::new("session", "no-write"), original.clone())
-                .await;
+                .await
+                .unwrap();
             assert_eq!(result, original);
         }
     }
@@ -347,7 +359,8 @@ mod tests {
         let expected = serde_json::to_string(&original.value).unwrap();
         let result = policy
             .retain(SpillScope::new("session", "fallback"), original.clone())
-            .await;
+            .await
+            .unwrap();
         assert_eq!(result.value, original.value);
         assert_eq!(result.spills.len(), 1);
         let [ToolContent::Text { text }] = result.content.as_slice() else {
@@ -369,7 +382,8 @@ mod tests {
         assert_eq!(
             policy
                 .retain(SpillScope::new("session", "fallback"), original.clone())
-                .await,
+                .await
+                .unwrap(),
             original
         );
     }
@@ -402,7 +416,8 @@ mod tests {
         .unwrap();
         let result = policy
             .retain(SpillScope::new("session", "fixture"), original.clone())
-            .await;
+            .await
+            .unwrap();
         assert_eq!(result.value, original.value);
         assert_eq!(result.spills.len(), 1);
         let ToolContent::Text { text: preview } = &result.content[0] else {
@@ -426,14 +441,16 @@ mod tests {
         // Partial references cannot authorize further truncation after storage closes.
         store.shutdown().await;
         let mut captured = original.clone();
-        captured.spills = result.spills.clone();
+        captured.push_spill(reference.clone()).unwrap();
         let reused = policy
             .retain(SpillScope::new("session", "fixture"), captured.clone())
-            .await;
+            .await
+            .unwrap();
         assert_eq!(reused, captured);
         let fallback = policy
             .retain(SpillScope::new("session", "fixture"), original.clone())
-            .await;
+            .await
+            .unwrap();
         assert_eq!(fallback, original);
     }
 }

@@ -179,32 +179,22 @@ impl ToolExecutor for Executor {
                 }
             }
         };
-        Ok(match result {
+        match result {
             Ok(result) => {
                 let text = serde_json::to_string(&result).expect("bounded retrieved source value");
-                ToolResult {
-                    content: vec![ToolContent::Text { text }],
-                    value: serde_json::to_value(result).expect("retrieval result"),
-                    is_error: false,
-                    metadata: None,
-                    additional_contexts: vec![],
-                    enforcement: vec![],
-                    concludes_turn: false,
-                    spills: Vec::new(),
-                }
+                ToolResult::new(
+                    serde_json::to_value(result).expect("retrieval result"),
+                    vec![ToolContent::Text { text }],
+                    false,
+                )
             }
-            Err(error) => ToolResult {
-                content: vec![ToolContent::Text {
+            Err(error) => ToolResult::new(
+                json!({"version":1,"operation":self.operation,"error":error}),
+                vec![ToolContent::Text {
                     text: error.to_string(),
                 }],
-                value: json!({"version":1,"operation":self.operation,"error":error}),
-                is_error: true,
-                metadata: None,
-                additional_contexts: vec![],
-                enforcement: vec![],
-                concludes_turn: false,
-                spills: Vec::new(),
-            },
-        })
+                true,
+            ),
+        }
     }
 }

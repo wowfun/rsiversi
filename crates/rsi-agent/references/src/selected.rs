@@ -115,13 +115,13 @@ fn take_shared(sequence: u64, body: &mut SessionFactBody, selected: Option<usize
         && let Some(result) = std::sync::Arc::get_mut(result)
     {
         let mut fields = Fields::new();
-        for (index, part) in result.content.iter_mut().enumerate() {
+        for (index, part) in result.take_content().into_iter().enumerate() {
             if let rsi_tools_protocol::ToolContent::Text { text } = part {
                 fields.push(Some(field(
                     sequence,
                     ReferenceContentKind::ToolEvidence,
                     index,
-                    Cow::Owned(std::mem::take(text)),
+                    Cow::Owned(text),
                 )));
             }
         }

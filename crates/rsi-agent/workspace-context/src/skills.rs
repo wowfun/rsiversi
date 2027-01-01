@@ -217,32 +217,22 @@ impl ToolExecutor for SkillTool {
             )
             .await;
         match value {
-            Ok(SessionResourceValue::Read { resource, text }) => Ok(ToolResult {
-                content: vec![ToolContent::Text { text }],
-                value: json!({"version":1,"resource":resource}),
-                is_error: false,
-                metadata: None,
-                additional_contexts: vec![],
-                enforcement: Vec::new(),
-                concludes_turn: false,
-                spills: Vec::new(),
-            }),
+            Ok(SessionResourceValue::Read { resource, text }) => ToolResult::new(
+                json!({"version":1,"resource":resource}),
+                vec![ToolContent::Text { text }],
+                false,
+            ),
             Ok(_) => Err(ToolError::InvalidInput(
                 "skill source returned a catalog for a body read".into(),
             )),
             Err(WorkspaceContextError::Closed) => Err(ToolError::Cancelled),
-            Err(error) => Ok(ToolResult {
-                content: vec![ToolContent::Text {
+            Err(error) => ToolResult::new(
+                json!({"version":1,"error":"skill_unavailable"}),
+                vec![ToolContent::Text {
                     text: error.to_string(),
                 }],
-                value: json!({"version":1,"error":"skill_unavailable"}),
-                is_error: true,
-                metadata: None,
-                additional_contexts: vec![],
-                enforcement: Vec::new(),
-                concludes_turn: false,
-                spills: Vec::new(),
-            }),
+                true,
+            ),
         }
     }
 }

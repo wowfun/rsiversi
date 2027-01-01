@@ -361,11 +361,12 @@ fn job_read_result(read: JobRead, wait_timed_out: bool) -> rsi_tools_protocol::R
         signal.map_or_else(|| "none".into(), |signal| signal.to_string()),
     );
     let mut result = result_with_text(value, text, false)?;
-    result.spills.extend(
-        [stdout.full_output, stderr.full_output]
-            .into_iter()
-            .flatten(),
-    );
+    for reference in [stdout.full_output, stderr.full_output]
+        .into_iter()
+        .flatten()
+    {
+        result.push_spill(reference)?;
+    }
     Ok(result)
 }
 

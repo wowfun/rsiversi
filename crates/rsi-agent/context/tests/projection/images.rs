@@ -83,8 +83,7 @@ fn maximum_image_result_keeps_every_image_and_spill_notice_after_restore() {
         ),
         bytes: 100,
     };
-    result.spills.push(reference.clone());
-    result.validate().unwrap();
+    result.push_spill(reference.clone()).unwrap();
     let source: Vec<_> = tool_result_facts(result)
         .into_iter()
         .map(Arc::new)

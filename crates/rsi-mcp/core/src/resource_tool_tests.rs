@@ -79,6 +79,25 @@ fn execution(caller: bool) -> ToolExecution {
     .unwrap()
     .0
 }
+fn assert_durable(result: &rsi_tools_protocol::ToolResult) {
+    let wire = serde_json::to_vec(result).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<rsi_tools_protocol::ToolResult>(&wire).unwrap(),
+        *result
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_server_can_fit_the_call_but_exceed_the_result_limit() {
+    let server = "a".repeat(rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES - 16);
+    let arguments = json!({"server": server}).try_into().unwrap();
+    let tool = ResourceTool(vec![]);
+    assert!(matches!(
+        tool.execute(arguments, execution(false)).await,
+        Err(ToolError::InvalidInput(_))
+    ));
+}
+
 #[tokio::test]
 async fn resource_tool_rejects_model_input_before_rpc_and_validates_resource_echo() {
     let fixture = support::HttpFixture::start(support::Mode {
@@ -129,7 +148,7 @@ async fn resource_tool_rejects_model_input_before_rpc_and_validates_resource_ech
         let args = ToolArguments::try_from(args).unwrap();
         let result = tool.execute(args.clone(), execution(true)).await.unwrap();
         assert!(result.is_error, "accepted {}", *args);
-        result.validate().unwrap();
+        assert_durable(&result);
     }
     assert_eq!(
         fixture.credentials_seen.load(Ordering::Acquire),
@@ -143,7 +162,7 @@ async fn resource_tool_rejects_model_input_before_rpc_and_validates_resource_ech
         let args = ToolArguments::try_from(args).unwrap();
         let result = tool.execute(args.clone(), execution(true)).await.unwrap();
         assert!(!result.is_error, "{result:?}");
-        result.validate().unwrap();
+        assert_durable(&result);
         assert_eq!(
             result.value["result"]["contents"][0]["uri"],
             result.value["resource"]["uri"]
@@ -158,7 +177,7 @@ async fn resource_tool_rejects_model_input_before_rpc_and_validates_resource_ech
             fixture.mode.lock().unwrap().resource_reply = Some(reply);
             let result = tool.execute(args.clone(), execution(true)).await.unwrap();
             assert_eq!(result.is_error, !empty_valid);
-            result.validate().unwrap();
+            assert_durable(&result);
             if !empty_valid {
                 assert_eq!(result.value["error"], json!(McpError::Protocol));
             }

@@ -57,11 +57,12 @@ pub(super) fn foreground_output(
         ),
         false,
     )?;
-    result.spills.extend(
-        [stdout.full_output.clone(), stderr.full_output.clone()]
-            .into_iter()
-            .flatten(),
-    );
+    for reference in [stdout.full_output.clone(), stderr.full_output.clone()]
+        .into_iter()
+        .flatten()
+    {
+        result.push_spill(reference)?;
+    }
     Ok(result)
 }
 

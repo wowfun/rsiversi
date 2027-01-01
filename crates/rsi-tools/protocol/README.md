@@ -79,6 +79,13 @@ A protocol with its own name and schema shape can check borrowed inputs with
 `validate_tool_description` and `validate_json` before materializing any
 selected definitions. The description check returns its quoted byte length.
 
+A `ToolResult` admits the canonical value, bounded content and metadata,
+context, spill references, conclusion flag and process evidence together.
+Native code can inspect its fields. Changes to a valid result must preserve
+those bounds. The Tool owner checks only the affected fields when adding
+references or replacing content. A durable decode admits the complete
+result independently. Application `ToolOutput` cannot supply process evidence.
+
 A successful Tool result may carry `concludes_turn: true` to waive the
 otherwise expected model follow-up for its batch. The marker travels with the
 retained result, including after receipt recovery. An error result cannot set it.

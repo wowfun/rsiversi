@@ -45,10 +45,9 @@ produces a retained Cancelled outcome without invoking Tool code. Body-first
 completion priority applies only after this initial cancellation fence; it never
 permits a pre-cancelled invocation to perform a new effect.
 
-A trusted Tool body returns a bounded typed result. Settlement attaches the
-collected enforcement stamps and validates that combined result once before it
-enters retained state; the provider does not immediately rewalk and
-re-serialize the identical value a second time.
+A trusted Tool body returns an admitted [Tool result](../protocol/README.md).
+Settlement replaces its process evidence with the host-collected enforcement
+stamps. Only the changed evidence needs checking at that point.
 The provider publishes one [shared result](../protocol/README.md) to
 the started caller and the retained slot. Queries and waits clone only
 the handle. Removing the slot releases its permit even if a caller still

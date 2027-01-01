@@ -251,8 +251,11 @@ fn pending_tool_messages_survive_checkpoint_and_selected_fork_until_each_root_en
         source: json!({"kind":"post-tool","hook":"original"}),
         text: vec!["first".into(), "second".into()],
     };
-    let mut result = ToolResult::new(json!("done"), vec![], false).unwrap();
+    let mut result = ToolResult::new(json!("done"), vec![], false)
+        .unwrap()
+        .into_fields();
     result.additional_contexts.push(message.clone());
+    let result = ToolResult::try_from(result).unwrap();
     let mut facts: Vec<_> = tool_result_facts(result)
         .into_iter()
         .map(Arc::new)

@@ -1159,12 +1159,14 @@ async fn output_menu_retains_typed_spills_without_duplicate_stream_actions() {
         false,
     )
     .unwrap();
-    result.spills = [stdout.clone(), text.clone()]
-        .map(|locator| rsi_spill::SpillRef {
-            locator,
-            bytes: 100_000,
-        })
-        .into();
+    for locator in [stdout.clone(), text.clone()] {
+        result
+            .push_spill(rsi_spill::SpillRef {
+                locator,
+                bytes: 100_000,
+            })
+            .unwrap();
+    }
     client.state.transcript.apply(
         &SessionFact::new(
             1,

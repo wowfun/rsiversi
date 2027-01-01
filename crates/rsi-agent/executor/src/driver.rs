@@ -1516,7 +1516,6 @@ impl Driver {
                     cold_receipt,
                 }) = decision
                 {
-                    result.validate().map_err(|error| tool_failure(&error))?;
                     let deciding_id = rsi_agent_session_protocol::ContributionId::new(
                         contribution_id,
                     )

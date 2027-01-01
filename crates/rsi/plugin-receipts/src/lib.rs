@@ -155,7 +155,6 @@ impl ColdReceiptStore {
         result: &ToolResult,
     ) -> Result<(), ToolError> {
         static NEXT_STAGE: AtomicU64 = AtomicU64::new(1);
-        result.validate()?;
         let envelope = StoredColdReceiptRef {
             version: 1,
             host_id: &self.host_id,

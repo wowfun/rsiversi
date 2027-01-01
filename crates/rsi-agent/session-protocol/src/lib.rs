@@ -3387,9 +3387,6 @@ impl SessionFactBody {
             Self::ToolResult {
                 result, conclusion, ..
             } => {
-                result
-                    .validate()
-                    .map_err(|error| SessionError::Invalid(error.to_string()))?;
                 if let Some(conclusion) = conclusion {
                     conclusion.validate()?;
                     if result.is_error {

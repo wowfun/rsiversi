@@ -132,13 +132,15 @@ pub(super) async fn capture(store: &SqliteStore, root: &Path) {
     )
     .unwrap();
     // Cache existence is deliberately independent of durable reference encoding.
-    result.spills.push(
-        serde_json::from_value(json!({
-            "locator": format!("{}-{}", "7".repeat(64), "8".repeat(32)),
-            "bytes": 100_000,
-        }))
-        .unwrap(),
-    );
+    result
+        .push_spill(
+            serde_json::from_value(json!({
+                "locator": format!("{}-{}", "7".repeat(64), "8".repeat(32)),
+                "bytes": 100_000,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
     let mut bodies = vec![
         facts()[0].body().clone(),
         SessionFactBody::StepStarted {

@@ -76,18 +76,14 @@ fn large_tool_result_fact(seq: u64, turn_id: &TurnId, effect: &str, bytes: usize
                 "a".repeat(64),
             )
             .unwrap(),
-            result: ToolResult {
-                content: vec![ToolContent::Text {
+            result: ToolResult::new(
+                serde_json::Value::Null,
+                vec![ToolContent::Text {
                     text: "z".repeat(bytes),
                 }],
-                value: serde_json::Value::Null,
-                spills: Vec::new(),
-                is_error: false,
-                metadata: None,
-                concludes_turn: false,
-                enforcement: Vec::new(),
-                additional_contexts: Vec::new(),
-            }
+                false,
+            )
+            .unwrap()
             .into(),
             conclusion: None,
         },

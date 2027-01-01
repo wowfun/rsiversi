@@ -503,7 +503,11 @@ async fn terminal_output_projection_is_bounded_before_the_job_is_reported() {
             (capture_bytes - retained_bytes) as u64
         );
     }
-    output.validate().unwrap();
+    let wire = serde_json::to_vec(output.as_ref()).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<rsi_tools_protocol::ToolResult>(&wire).unwrap(),
+        *output
+    );
     fixture.shutdown().await;
 }
 

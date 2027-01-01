@@ -284,8 +284,8 @@ mod tests {
                 u128::from(index).to_be_bytes(),
             );
             result
-                .spills
-                .push(rsi_spill::SpillRef { locator, bytes: 1 });
+                .push_spill(rsi_spill::SpillRef { locator, bytes: 1 })
+                .unwrap();
         }
         let fact = SessionFact::new(
             4,

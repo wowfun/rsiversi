@@ -172,8 +172,10 @@ async fn cold_application_recovery_uses_the_committed_result_and_never_reexecute
                 vec![],
                 false,
             )
-            .unwrap();
+            .unwrap()
+            .into_fields();
             result.concludes_turn = true;
+            let result = rsi_tools_protocol::ToolResult::try_from(result).unwrap();
             facts.push(Arc::new(
                 SessionFact::new(
                     facts.last().unwrap().seq() + 1,

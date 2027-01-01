@@ -256,7 +256,7 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
         false,
     )
     .unwrap();
-    result.spills.push(reference.clone());
+    result.push_spill(reference.clone()).unwrap();
 
     let mut history = History::new();
     history.accept("old", "Read full output");

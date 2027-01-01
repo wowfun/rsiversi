@@ -69,7 +69,7 @@ pub(super) async fn repair_unfinished_session(
                         )?
                     {
                         if !matches!(origin, rsi_agent_session_protocol::ToolOrigin::Model { .. }) {
-                            result.additional_contexts.clear();
+                            result.clear_additional_contexts();
                         }
                         append_fact(SessionFactBody::ToolResult {
                             turn_id: turn_id.clone(),

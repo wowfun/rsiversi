@@ -137,7 +137,9 @@ impl ServiceEndpoint for Endpoint {
                 }
                 if !matches!(self.behavior, Behavior::Missing) {
                     let mut result =
-                        ToolResult::new(call.arguments.into_value(), Vec::new(), false).unwrap();
+                        ToolResult::new(call.arguments.into_value(), Vec::new(), false)
+                            .unwrap()
+                            .into_fields();
                     if matches!(
                         self.behavior,
                         Behavior::InvalidOutput | Behavior::ErrorOutput
@@ -161,6 +163,7 @@ impl ServiceEndpoint for Endpoint {
                                 .stamp,
                         );
                     }
+                    let result = ToolResult::try_from(result).unwrap();
                     let response = portable::encode(&Response::Result { result }).unwrap();
                     channel.send(Message::new(response.clone())).await?;
                     if matches!(self.behavior, Behavior::Extra) {

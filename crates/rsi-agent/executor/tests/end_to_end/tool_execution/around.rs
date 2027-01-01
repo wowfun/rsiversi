@@ -27,17 +27,18 @@ impl ToolAroundContributor for Hook {
             .unwrap()
             .push(format!("{}:enter", self.label));
         tokio::task::yield_now().await;
-        let mut result = if self.short_circuit {
+        let mut result = (if self.short_circuit {
             ToolResult::new(json!({"value":17}), vec![], false)?
         } else {
             next.run().await?
-        };
+        })
+        .into_fields();
         self.trace
             .lock()
             .unwrap()
             .push(format!("{}:exit", self.label));
         result.metadata = Some(Box::new(json!({"last_hook":self.label})));
-        Ok(result)
+        result.try_into()
     }
 }
 
@@ -126,9 +127,9 @@ impl ToolAroundContributor for CancelHook {
         next.execution().cancellation.cancelled().await;
         self.cancelled.notify_one();
         self.release.cancelled().await;
-        let mut result = ToolResult::new(json!({"cancelled":true}), vec![], true)?;
+        let mut result = ToolResult::new(json!({"cancelled":true}), vec![], true)?.into_fields();
         result.metadata = Some(Box::new(json!({"hook":"drained"})));
-        Ok(result)
+        result.try_into()
     }
 }
 
