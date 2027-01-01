@@ -4910,7 +4910,9 @@ comparison controls use the Session’s one-based number from the Turn
 outline, including earlier pages. Manual compaction consumes no number.
 The main conversation labels the total as Usage beside the icon on
 wide rows. Side conversations show the icon and count, keeping the
-full Turn description in the button name. Completion
+full Turn description in the button name. Below 180 px of side pane
+width, show the icon alone and keep its entire hit area in the pane.
+Completion
 labels, message actions, readings and times grow with the content font.
 Touch actions keep at least 44 pixels per target. A narrow row keeps the
 full accessible name when only the icon fits. Changing to Compact leaves only

@@ -3410,6 +3410,10 @@ small.rsi-turn-trigger-head { cursor: default; }
   .rsi-agent-path > button { font-size: inherit; }
   .rsi-child-chat > .rsi-child-history { padding-inline: 8px; }
   .rsi-child-history .rsi-entry-assistant > .rsi-entry-actions { margin-inline: 0; }
+  .rsi-child-history .rsi-message-action[data-action="turn-usage"] {
+    padding-inline: 0;
+    & span { display: none; }
+  }
   .rsi-child-history .rsi-turn-trigger-icon { display: none; }
   .rsi-child-history .rsi-turn-trigger > .rsi-turn-trigger-head { padding-inline: 4px; gap: 4px; }
   .rsi-child-composer-card { border-radius: var(--rsi-radius-lg); gap: 4px; }

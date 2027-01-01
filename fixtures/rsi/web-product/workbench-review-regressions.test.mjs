@@ -28759,6 +28759,9 @@ async function checkNarrowSideSplit(page, primary, locale) {
     const reply = secondary.locator(".rsi-entry-assistant").last();
     await reply.locator(".rsi-entry-actions").scrollIntoViewIfNeeded();
     await checkMessageTargets(reply);
+    const turn = reply.locator("[data-action=turn-usage]");
+    assert(await turn.locator("span").isHidden(), "the minimum split keeps just the Turn usage icon");
+    assert.match(await turn.getAttribute("aria-label"), /\d+ tok/);
   }
   await stats.press("Enter");
   const popup = secondary.locator(".rsi-stat-popup:popover-open");
