@@ -238,6 +238,77 @@ fn encoding_is_single_pass_caps_working_capacity_and_preserves_exact_json_number
 }
 
 #[test]
+fn json_admission_preserves_order_across_spills_and_releases_failed_encodings() {
+    let pool = ByteBudget::default();
+    for size in [4093, 4094, 4095, 8190, 100_000] {
+        let text = "x".repeat(size);
+        let fields = [text.as_str(), "a\nb", text.as_str(), "\"", "last"];
+        let expected = serde_json::to_vec(&fields).unwrap();
+        let limit = expected.len();
+        for reserved in [false, true] {
+            let encode = |max| {
+                if reserved {
+                    pool.reserve(max).unwrap().encode(&fields)
+                } else {
+                    pool.encode(&fields, max)
+                }
+            };
+            assert!(matches!(encode(limit - 1), Err(ApiError::Invalid(_))));
+            assert_eq!(pool.used(), 0);
+            let bytes = encode(limit).unwrap();
+            assert_eq!(bytes.as_bytes(), expected);
+            assert_eq!(pool.used(), limit);
+        }
+        assert_eq!(pool.used(), 0);
+    }
+}
+
+#[test]
+fn busy_json_output_groups_small_writes_when_only_exact_growth_fits() {
+    use serde::ser::SerializeSeq;
+    use std::cell::Cell;
+
+    const N: usize = 10_000;
+    struct Fragments<'a> {
+        pool: &'a ByteBudget,
+        growths: Cell<usize>,
+    }
+    impl Serialize for Fragments<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let mut seq = serializer.serialize_seq(Some(N))?;
+            let mut last = self.pool.used();
+            for _ in 0..N {
+                seq.serialize_element("\u{1}")?;
+                let used = self.pool.used();
+                if used != last {
+                    self.growths.set(self.growths.get() + 1);
+                    last = used;
+                }
+            }
+            seq.end()
+        }
+    }
+    let expected = serde_json::to_vec(&vec!["\u{1}"; N]).unwrap();
+    let pool = ByteBudget::new(128 * 1024).unwrap();
+    let other = pool.reserve(pool.limit() - expected.len()).unwrap();
+    let fragments = Fragments {
+        pool: &pool,
+        growths: Cell::new(0),
+    };
+    let encoded = pool.encode(&fragments, pool.limit()).unwrap();
+    assert_eq!(encoded.as_bytes(), expected);
+    assert!(fragments.growths.get() <= expected.len().div_ceil(4096));
+    assert_eq!(pool.used(), pool.limit());
+    drop(encoded);
+    let one = pool.reserve(1).unwrap();
+    assert_eq!(
+        pool.encode(&fragments, pool.limit()).unwrap_err(),
+        ApiError::Capacity
+    );
+    assert_eq!(pool.used(), other.bytes() + one.bytes());
+}
+
+#[test]
 fn capacity_rejection_does_not_begin_a_second_serialization_pass() {
     let budget = ByteBudget::new(2).unwrap();
     let value = ChangingValue(AtomicUsize::new(0));

@@ -86,13 +86,16 @@ unauthorized; they do not disclose a different authentication outcome.
 
 A byte budget rejects excess retention before copying or encoding. A reservation
 may be transferred to immutable bytes, which retain that charge through clones
-and slices until the last owner drops. Encoding writes a serde value in a single
-pass, buffering up to 4 KiB on the stack before copying directly into exact
-admitted storage or spilling incrementally into `ByteAccumulator` admission,
-enforcing the admitted bound without a dry-run counting pass. Pure JSON
-measurement stops at its supplied
-maximum without allocating an encoded payload, so domain validators can enforce
-their own smaller limits before copying.
+and slices until the last owner drops. Reserved and measured JSON outputs
+use the same single-pass encoder. Up to 4 KiB fits in a stack buffer and
+transfers to exact admitted storage. On overflow the encoder makes room
+for buffered bytes and the incoming chunk together. Later writes go
+straight into spare room. At the next growth boundary small fragments
+again share the stack buffer, so a busy pool can grant exact space
+without an allocation for every delimiter. A reservation covers
+growth in advance. Measured output admits each increase from the shared pool
+before allocating it. Pure JSON measurement stops at its supplied maximum
+without building an encoded payload or allocating an encoding buffer.
 A buffer from an owner cannot release its charge while a slice still references
 that allocation. Separate budgets express input, output and transport scratch
 ownership; a single buffer is charged only to its owning budget.
