@@ -529,7 +529,11 @@ DOM nodes and keyboard focus through settlement. In an open bullet list
 or table, each newline completes a row. Later items leave the previous rows
 and their links mounted. A blank line between later items gives the
 whole list paragraph spacing. Earlier items keep the focused link and
-selected text as their inline content moves into paragraphs.
+selected text as their inline content moves into or out of paragraphs.
+Settlement updates spacing and numbering to match the final source.
+An unchanged task checkbox stays with its label through either transition.
+Resolving a reference elsewhere leaves unchanged list markers and selection
+alone.
 Within an unfinished paragraph, heading or bullet,
 completed inline links keep focus when more prose or formatting follows.
 A selection in a text node survives new text appended to that node, including

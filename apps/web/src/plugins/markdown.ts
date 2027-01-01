@@ -395,6 +395,7 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
     case "link": return link(doc, token, view, previous);
     case "image": return image(doc, token, linked);
     case "checkbox": {
+      if (previous?.tagName === "INPUT" && previous.getAttribute("aria-label") === token.raw) return previous;
       const box = doc.createElement("input");
       box.type = "checkbox";
       box.disabled = true;
@@ -431,12 +432,21 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
     const prior = reuse && old?.type === "list_item" && old.loose === token.loose ? listChildren(old) : undefined;
     content(el, listChildren(token), view, prior, linked);
   } else if (token.type === "list") {
-    if (token.ordered && token.start !== 1) el.setAttribute("start", String(token.start));
-    else if (reuse && token.ordered) el.removeAttribute("start");
+    // Settlement can reuse the list without the stream's previous tokens.
     const prior = reuse && old?.type === "list" ? old : undefined;
-    if (token.loose && !prior?.loose) el.setAttribute("data-loose", "");
-    else if (!token.loose && prior?.loose) el.removeAttribute("data-loose");
-    if (reuse && token.loose && !prior?.loose) loosenList(el, token.items);
+    if (token.ordered) {
+      const start = prior?.start ?? (reuse ? (el as HTMLOListElement).start : 1);
+      if (token.start !== start) {
+        if (token.start === 1) el.removeAttribute("start");
+        else el.setAttribute("start", String(token.start));
+      }
+    }
+    const wasLoose = prior?.loose ?? (reuse && el.hasAttribute("data-loose"));
+    if (wasLoose !== token.loose) {
+      if (token.loose) el.setAttribute("data-loose", "");
+      else el.removeAttribute("data-loose");
+      if (reuse) syncListParagraphs(el, token.items);
+    }
     content(el, token.items, view, prior?.items);
   } else if ("tokens" in token && token.tokens) {
     content(el, token.tokens, view, reuse && old && "tokens" in old ? old.tokens : undefined, linked);
@@ -448,9 +458,14 @@ function hasNode(token: Token) {
   return token.type !== "space" && token.type !== "def" && token.type !== "footnote";
 }
 
-// A later blank line makes earlier items loose even when their source is
-// unchanged. Move each inline run and leave following blocks in place.
-function loosenList(list: HTMLElement, items: Tokens.ListItem[]) {
+function moveInline(parent: Element, child: ChildNode, before: ChildNode | null) {
+  if (parent.moveBefore) parent.moveBefore(child, before);
+  else parent.insertBefore(child, before);
+}
+
+// A blank line can change paragraph structure throughout a list. Keep
+// existing inline nodes and leave following blocks in place.
+function syncListParagraphs(list: HTMLElement, items: Tokens.ListItem[]) {
   const doc = list.ownerDocument;
   const active = doc.activeElement as HTMLElement | null;
   // Even an atomic move can collapse a selection. Read it once before any
@@ -466,14 +481,17 @@ function loosenList(list: HTMLElement, items: Tokens.ListItem[]) {
     let index = 0;
     for (const part of items[i]!.tokens) {
       if (!hasNode(part)) continue;
-      const first = item.childNodes[index++];
+      const first = item.childNodes[index];
       if (!first) break;
-      if (part.type !== "paragraph" || (first as Element).tagName === "P") continue;
-      const p = doc.createElement("p");
-      item.insertBefore(p, first);
-      for (let n = part.tokens!.length; n && p.nextSibling; n--) {
-        if (p.moveBefore) p.moveBefore(p.nextSibling, null);
-        else p.append(p.nextSibling);
+      index += part.type === "text" && part.tokens ? part.tokens.length : 1;
+      const paragraph = (first as Element).tagName === "P";
+      if (part.type === "paragraph" && !paragraph) {
+        const p = doc.createElement("p");
+        item.insertBefore(p, first);
+        for (let n = part.tokens!.length; n && p.nextSibling; n--) moveInline(p, p.nextSibling, null);
+      } else if (paragraph && (part.type === "text" || part.type === "checkbox")) {
+        while (first.firstChild) moveInline(item, first.firstChild, first);
+        first.remove();
       }
     }
   }

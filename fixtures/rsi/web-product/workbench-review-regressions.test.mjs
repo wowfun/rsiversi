@@ -24107,12 +24107,35 @@ async function checkStreamingMarkdown(page) {
     if (list.querySelector('ul').getAttribute('data-loose') !== '') throw Error("Missing loose list marker");
     renderSafeMarkdown(fresh, loose);
     if (list.innerHTML !== fresh.innerHTML) mismatch ??= loose;
-    renderSafeMarkdown(list, loose + '\n\n[Note][1]\n\n[1]: https://example.invalid/', undefined, undefined, 'settle');
+    const listMarkers = new MutationObserver(() => {});
+    const settledNote = '\n\n[Note][1]\n\n[1]: https://example.invalid/';
+    const settle = source => renderSafeMarkdown(list, source + settledNote, undefined, undefined, 'settle');
+    listMarkers.observe(list, {subtree:true, attributes:true, attributeFilter:['start', 'data-loose']});
+    settle(loose);
     if (document.activeElement !== docs || selection.toString() !== 'Stable' ||
         selection.anchorNode !== stable || selection.anchorOffset !== 6) {
       throw Error("A blank line between later items lost focus or changed the selection");
     }
+    if (listMarkers.takeRecords().length) throw Error("Settlement rewrote unchanged bullet spacing");
+    settle(tight);
+    if (document.activeElement !== docs || selection.toString() !== 'Stable' ||
+        selection.anchorNode !== stable || selection.anchorOffset !== 6) {
+      throw Error("Removing paragraph spacing lost focus or changed the selection");
+    }
     selection.removeAllRanges();
+    renderSafeMarkdown(fresh, tight + settledNote);
+    if (list.innerHTML !== fresh.innerHTML) throw Error("A settled tight list retained paragraph spacing");
+    const numbered = "3. One\n\n4. Two";
+    settle(numbered);
+    listMarkers.takeRecords();
+    settle(numbered);
+    if (listMarkers.takeRecords().length) throw Error("Settlement rewrote unchanged numbering or spacing");
+    listMarkers.disconnect();
+    settle("1. One\n2. Two");
+    const ordered = list.querySelector("ol");
+    if (ordered.start !== 1 || ordered.hasAttribute("start") || ordered.hasAttribute("data-loose")) {
+      throw Error("A settled numbered list retained old spacing or numbering");
+    }
     const header = 'Name | State | Left | Right\r\n:--- | :--: | --- | ---:\r\n';
     const firstRow = '[One](https://example.invalid/) | **ready** | `a\\|b` | 12\r\n';
     let tableSource = '';
