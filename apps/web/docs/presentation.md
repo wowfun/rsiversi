@@ -5362,7 +5362,11 @@ list items retain their starting ordinal, nesting, task state and the blank
 line between items with paragraph spacing. A fence
 uses its actual info string, including an empty one. Quoting a short
 excerpt from a long message reads the selected blocks without walking
-unchosen siblings or copying the transcript.
+unchosen siblings or copying the transcript. A selection spanning replies
+includes only visible message bodies between its endpoints. Hidden rows,
+controls and the gaps between replies contribute no text or blank lines.
+Use the first and last visible text to decide whether a phrase covers
+the whole block, ignoring surrounding whitespace and controls.
 
 Text selected inside one table cell stays inline. For a range across
 cells, retain the selected columns, their header and alignment, escape

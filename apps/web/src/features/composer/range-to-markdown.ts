@@ -4,15 +4,24 @@ import type { FenceBlock } from "../../primitives/syntax-highlight.ts";
 export function rangeToMarkdown(range: Range): string {
   const common = range.commonAncestorContainer;
   const parent = common.nodeType === 1 ? common as Element : common.parentElement!;
-  const source = parent.closest("[data-text-interaction-source]");
+  const selector = "[data-text-interaction-source]";
+  const source = parent.closest(selector);
   const block = source && (parent.closest("pre, th, td, li, ul, ol, blockquote, h2, h3, h4, h5, h6, table") ?? parent.closest("p"));
   if (!source) {
     // A selection can span several replies. Their controls, toolbars and the gaps are not message text.
     const parts: string[] = [];
-    for (const el of parent.querySelectorAll("[data-text-interaction-source]")) {
-      if (range.intersectsNode(el)) parts.push(render(el).trim());
+    function collect(root: Element) {
+      for (const node of selected<Node>(root)) {
+        if (node.nodeType !== 1) continue;
+        const el = node as Element;
+        if (el.matches(selector)) {
+          const text = render(el).trim();
+          if (text) parts.push(text);
+        } else if (!el.matches(quoteExclusions)) collect(el);
+      }
     }
-    return parts.join("\n\n").trim();
+    collect(parent);
+    return parts.join("\n\n");
   }
   return render(block && source.contains(block) ? block : source).trim();
 
@@ -68,10 +77,33 @@ export function rangeToMarkdown(range: Range): string {
     return result + "\n";
   }
 
-  function* selected<T extends Element>(el: Element) {
+  function* selected<T extends Node>(el: Element) {
     const stop = boundary(el, range.endContainer, range.endOffset, true);
     let child = boundary(el, range.startContainer, range.startOffset, false);
     for (; child && child !== stop; child = child.nextSibling) yield child as T;
+  }
+
+  // A phrase covers the block if it reaches both ends of the visible text.
+  // Check the edges without copying the entire heading, quote or list item.
+  function coversText(el: Element): boolean {
+    const walker = el.ownerDocument.createTreeWalker(el, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT, node => {
+      if (node.nodeType === 3) return NodeFilter.FILTER_ACCEPT;
+      return (node as Element).matches(quoteExclusions) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_SKIP;
+    });
+    function reachesEdge(start: boolean): boolean {
+      walker.currentNode = el;
+      let node = start ? walker.firstChild() : walker.lastChild();
+      for (; node; node = start ? walker.nextSibling() : walker.previousSibling()) {
+        const text = node as Text;
+        if (!text.length) continue;
+        if (range.comparePoint(text, start ? 0 : text.length) === 0) return true;
+        if (/\S/.test(text.substringData(start ? 0 : text.length - 1, 1))) return false;
+        const offset = start ? text.data.search(/\S/) : text.data.trimEnd().length;
+        if (start ? offset >= 0 : offset > 0) return range.comparePoint(text, offset) === 0;
+      }
+      return true;
+    }
+    return reachesEdge(true) && reachesEdge(false);
   }
 
   function render(node: Node, whole = false, ordinal?: number): string {
@@ -105,7 +137,7 @@ export function rangeToMarkdown(range: Range): string {
     }
     if (!body) return "";
     if (el === block && (el.tagName === "LI" || el.tagName === "BLOCKQUOTE" || /^H[1-6]$/.test(el.tagName))
-        && !body.trim().includes("\n") && range.toString().trim() !== el.textContent.trim()) return body;
+        && !body.trim().includes("\n") && !coversText(el)) return body;
     switch (el.tagName) {
       case "P": return body + "\n\n";
       case "STRONG": case "B": return wrap(body,"**");

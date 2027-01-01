@@ -16333,7 +16333,28 @@ async function checkQuoteBlocks(page, locale) {
       if (node===first||node===last) neighbors.push(node.textContent);
       return intersects.call(this,node);
     };
-    return {selections,roundTrip,selected:rangeToMarkdown(range),neighbors,task};
+    const selected=rangeToMarkdown(range);
+    const root=document.createElement("main");
+    root.innerHTML=[
+      "<div data-text-interaction-source>Before</div>",
+      "<section><p data-text-interaction-source>Start <strong>here</strong></p><button>Copy</button></section>",
+      "<section hidden><p data-text-interaction-source>Hidden row</p></section>",
+      "<div data-text-interaction-exclude><p data-text-interaction-source>Details</p></div>",
+      "<aside>Controls</aside><div data-text-interaction-source>Middle</div>",
+      "<div data-text-interaction-source>End here</div>",
+      "<div data-text-interaction-source>After</div>",
+    ].join("\n");
+    range.setStart(root.querySelector("strong").firstChild,1);
+    range.setEnd(root.lastElementChild.previousElementSibling.firstChild,3);
+    const acrossReplies=rangeToMarkdown(range);
+    range.setStart(root,2);
+    range.setEndBefore(root.lastElementChild);
+    const wholeReplies=rangeToMarkdown(range);
+    body.innerHTML="<h3><button>Jump</button>  <strong>Title</strong>  <i hidden>Copy</i></h3>";
+    selections.push(quote("strong"),quote("strong",1),quote("strong",0,4));
+    body.innerHTML="<ul><li>   label  </li></ul>";
+    selections.push(quote("li",3,8),quote("li",4,8),quote("li",3,7));
+    return {selections,roundTrip,selected,neighbors,task,acrossReplies,wholeReplies};
   });
   assert.deepEqual(result,{
     task:locale === "zh-CN" ? "任务状态" : "Task status",
@@ -16346,7 +16367,10 @@ async function checkQuoteBlocks(page, locale) {
       "| Key | Value |\n| :- | -: |\n|  | 10 \\| 20 |\n| `b` |  |",
       "| Key | Align |\n| :- | :-: |\n| `c` |  |",
       "| Key | Align | Value |\n| :- | :-: | -: |",
+      "## **Title**","**itle**","**Titl**", "- label", "abel", "labe",
     ],
+    acrossReplies:"**ere**\n\nMiddle\n\nEnd",
+    wholeReplies:"Start **here**\n\nMiddle\n\nEnd here",
     roundTrip:[["Key","Value"],["","10 | 20"],["b",""]],
     selected:"**phrase**",neighbors:[],
   });
