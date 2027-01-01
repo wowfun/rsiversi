@@ -215,13 +215,7 @@ impl AgentKernel {
         page: &rsi_agent_store_protocol::StoreDomainStatePage,
     ) -> TurnResult<Option<AtomicAgentCommit>> {
         let adoption = prepare_adoption(header, composition, page, None).await?;
-        if page
-            .generation
-            .as_ref()
-            .is_some_and(|selected| &selected.selection == composition.selection())
-            && adoption.updates.is_empty()
-            && adoption.removed.is_empty()
-        {
+        if adoption.unchanged(composition, page) {
             return Ok(None);
         }
         let record = adoption.into_control(composition, None, self.inner.clock.now_ms())?;
@@ -545,6 +539,28 @@ pub(super) struct Adoption {
 }
 
 impl Adoption {
+    fn unchanged(
+        &self,
+        composition: &AgentCompositionPin,
+        page: &rsi_agent_store_protocol::StoreDomainStatePage,
+    ) -> bool {
+        self.updates.is_empty()
+            && self.removed.is_empty()
+            && page
+                .generation
+                .as_ref()
+                .is_some_and(|selected| &selected.selection == composition.selection())
+    }
+
+    pub(super) fn reusable(
+        &self,
+        composition: &AgentCompositionPin,
+        page: &rsi_agent_store_protocol::StoreDomainStatePage,
+    ) -> bool {
+        // Validators may have to rebuild private state even for identical revisions.
+        self.states.is_none() && self.unchanged(composition, page)
+    }
+
     fn into_control(
         self,
         composition: &AgentCompositionPin,

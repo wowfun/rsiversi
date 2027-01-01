@@ -940,7 +940,9 @@ async fn fresh_and_cold_admission_count_the_same_mixed_capacity() {
     #[cfg(feature = "parity-counters")]
     let before = budgets();
     assert!(matches!(
-        kernel.reserve_resume_submission(&prepared, admission).await,
+        kernel
+            .reserve_resume_submission(&prepared, admission, None)
+            .await,
         Err(TurnError::Capacity)
     ));
     #[cfg(feature = "parity-counters")]
@@ -1012,11 +1014,11 @@ async fn a_resident_stop_does_not_reauthorize_withdrawn_auto_execution() {
         .await
         .unwrap();
     assert!(
-        matches!(kernel.prepare_resume_session(&id, None).await, Err(TurnError::Invalid(code))
+        matches!(kernel.prepare_session(&id, None, true).await, Err(TurnError::Invalid(code))
         if code == rsi_agent_session_protocol::auto_review::UNAVAILABLE)
     );
     let _stop = kernel.load_for_cancellation(&id, lease).await.unwrap();
-    assert!(kernel.prepare_resume_session(&id, None).await.is_err());
+    assert!(kernel.prepare_session(&id, None, true).await.is_err());
 }
 
 #[tokio::test]
@@ -1048,7 +1050,7 @@ async fn resuming_a_completed_session_does_not_schedule_the_mailbox() {
     assert!(!lock_state(&kernel.inner).sessions.contains_key(&id));
 
     let idle = kernel.inner.claim_changed.notified();
-    let prepared = kernel.prepare_resume_session(&id, None).await.unwrap();
+    let prepared = kernel.prepare_session(&id, None, true).await.unwrap();
     let admission = kernel
         .inner
         .submission_admission
@@ -1062,7 +1064,7 @@ async fn resuming_a_completed_session_does_not_schedule_the_mailbox() {
         .acquire_many(u32::try_from(reads.available_permits()).unwrap())
         .await
         .unwrap();
-    let mut resume = std::pin::pin!(kernel.reserve_resume_submission(&prepared, admission));
+    let mut resume = std::pin::pin!(kernel.reserve_resume_submission(&prepared, admission, None));
     assert!(resume.as_mut().now_or_never().is_none());
     let load = Arc::clone(&lock_state(&kernel.inner).loading_sessions[&id]);
     let mut joined = std::pin::pin!(load.wait());

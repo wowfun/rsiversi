@@ -985,7 +985,12 @@ Cold selection, preset changes and generation adoption take their
 Resume checks all still-declared states during adoption, including those no
 plugin needs at activation. Read-only resolution checks them against the selected catalog without
 adopting it. Both use the [catalog's admission rules](../composition-protocol/README.md#typed-domain-proposals)
-once per retained state for that read. Hydration independently admits the cut it publishes.
+once per retained state for that read. The scheduler may reuse an unchanged
+cold selection while claiming its ready message. The open-Turn snapshot
+under submission admission must have the same control tail. This reuse
+requires no generation change, Domain mutation or plugin validator. It
+ends with that claim attempt. Bind live review authority at installation.
+Other hydration independently admits the cut it publishes.
 The Kernel never decodes an integration's manifest
 or installs Tools after the catalog is sealed. A new fork selects the current
 composition and applies the existing per-Domain fork policy; integrations whose

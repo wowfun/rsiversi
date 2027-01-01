@@ -90,7 +90,7 @@ pub(super) async fn reserve(
             })?;
         return Ok(ManualCompactionAdmission::Recorded(outcome));
     }
-    let prepared = kernel.prepare_resume_session(id, None).await?;
+    let prepared = kernel.prepare_session(id, None, true).await?;
     let (header, composition) = kernel.inner.resume_issuer.consume(prepared)?;
     Ok(ManualCompactionAdmission::Idle(Box::new(Idle {
         kernel: kernel.clone(),

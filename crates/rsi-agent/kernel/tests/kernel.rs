@@ -1607,6 +1607,7 @@ fn test_pin_with_digest(preset_id: &AgentPresetId, digit: char) -> AgentComposit
 #[derive(Debug)]
 struct MutableComposition {
     digest_digit: Mutex<char>,
+    pin_gate: Mutex<Option<(Arc<Notify>, Arc<Notify>)>>,
     unavailable: AtomicBool,
     calls: AtomicUsize,
 }
@@ -1666,6 +1667,7 @@ impl MutableComposition {
     fn new(digest_digit: char) -> Self {
         Self {
             digest_digit: Mutex::new(digest_digit),
+            pin_gate: Mutex::new(None),
             unavailable: AtomicBool::new(false),
             calls: AtomicUsize::new(0),
         }
@@ -1692,6 +1694,11 @@ impl AgentComposition for MutableComposition {
         _seed: Option<&rsi_agent_composition_protocol::AgentGenerationSeed>,
     ) -> Result<AgentCompositionPin, AgentCompositionError> {
         self.calls.fetch_add(1, Ordering::AcqRel);
+        let gate = self.pin_gate.lock().unwrap().take();
+        if let Some((entered, release)) = gate {
+            entered.notify_one();
+            release.notified().await;
+        }
         if self.unavailable.load(Ordering::Acquire) {
             return Err(AgentCompositionError::Unavailable {
                 preset_id: preset_id.clone(),

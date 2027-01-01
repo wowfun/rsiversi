@@ -540,7 +540,7 @@ impl TurnService for AgentKernel {
     }
 
     async fn prepare_resume(&self, session_id: &SessionId) -> TurnResult<PreparedResumeSession> {
-        self.prepare_resume_session(session_id, None).await
+        self.prepare_session(session_id, None, true).await
     }
     async fn prepare_configuration(
         &self,
@@ -847,7 +847,7 @@ impl TurnService for AgentKernel {
     }
 
     async fn claim_message(&self, request: ClaimMessage) -> TurnResult<SubmittedTurn> {
-        self.claim_message_with_lane(request, None, None).await
+        self.claim_message_with_lane(request, None).await
     }
 
     fn watch_tree_membership(
@@ -1644,8 +1644,7 @@ impl AgentKernel {
     pub(super) async fn claim_message_with_lane(
         &self,
         request: ClaimMessage,
-        lane: Option<Arc<TreeClaimLane>>,
-        cancellation: Option<&CancellationToken>,
+        mut ready: Option<lifecycle::ReadyClaim<'_>>,
     ) -> TurnResult<SubmittedTurn> {
         let (header, _) = self.inner.resume_issuer.inspect(&request.session)?;
         let header = header.clone();
@@ -1667,7 +1666,11 @@ impl AgentKernel {
             .get(&session_id, &request.message_id);
         let execution_admission = execution_admission::admit(&header, execution.as_ref())?;
         let (resume_admission, admissions) = self
-            .reserve_resume_submission(&request.session, admissions)
+            .reserve_resume_submission(
+                &request.session,
+                admissions,
+                ready.as_mut().and_then(|ready| ready.selection.take()),
+            )
             .await?;
 
         let wait = {
@@ -1931,9 +1934,13 @@ impl AgentKernel {
             .into_iter()
             .collect::<rsi_agent_session_protocol::Result<Vec<_>>>()
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        if cancellation.is_some_and(CancellationToken::is_cancelled) {
+        if ready
+            .as_ref()
+            .is_some_and(|r| r.cancellation.is_cancelled())
+        {
             return Err(TurnError::Cancelled);
         }
+        let lane = ready.map(|r| r.lane);
         let facts = facts.into_iter().map(Arc::new).collect::<Vec<_>>();
         let _parts = self.inner.resume_issuer.consume(request.session)?;
         let sessions = vec![AtomicSessionAppend {

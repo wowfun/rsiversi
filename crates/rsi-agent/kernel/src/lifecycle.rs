@@ -38,6 +38,17 @@ pub(super) fn initial_controls(
     Ok(controls)
 }
 
+pub(super) struct ReadyClaim<'a> {
+    pub(super) lane: Arc<TreeClaimLane>,
+    pub(super) cancellation: &'a CancellationToken,
+    pub(super) selection: Option<ColdSelection>,
+}
+
+pub(super) struct ColdSelection {
+    control_seq: u64,
+    permission: auto_review::Permission,
+}
+
 enum ResumeState {
     Resident(PreparedResumeSession),
     Loading(Arc<SessionLoad>),
@@ -828,10 +839,10 @@ impl AgentKernel {
                 }
                 let path = header.agent_path().clone();
                 let seq = message.control_seq;
-                let prepared = tokio::select! {
+                let (prepared, selection) = tokio::select! {
                     biased;
                     () = cancellation.cancelled() => return Ok(RootProgress::Skipped),
-                    result = self.prepare_resume_session(&message.session_id, Some(header)) => result?,
+                    result = self.prepare_selection(&message.session_id, Some(header), true) => result?,
                 };
                 let prepared = if let Some(execution) = execution {
                     prepared.with_execution(execution)?
@@ -848,8 +859,11 @@ impl AgentKernel {
                             turn_id: TurnId::message(&message.session_id, seq),
                             step_id: rsi_agent_session_protocol::StepId::message(seq),
                         },
-                        Some(lane),
-                        Some(cancellation),
+                        Some(ReadyClaim {
+                            lane,
+                            cancellation,
+                            selection,
+                        }),
                     )
                     .await;
                 let accepted = match claimed {
@@ -980,23 +994,27 @@ impl AgentKernel {
             .map_or(ResumeState::Cold, ResumeState::Loading))
     }
 
-    pub(super) async fn prepare_resume_session(
+    pub(super) async fn prepare_session(
         &self,
         session_id: &SessionId,
         admitted_header: Option<SessionHeader>,
+        executable: bool,
     ) -> TurnResult<PreparedResumeSession> {
-        self.prepare_session(session_id, admitted_header, true)
+        self.prepare_selection(session_id, admitted_header, executable)
             .await
+            .map(|(session, _)| session)
     }
-    pub(super) async fn prepare_session(
+
+    async fn prepare_selection(
         &self,
         session_id: &SessionId,
         mut admitted_header: Option<SessionHeader>,
         executable: bool,
-    ) -> TurnResult<PreparedResumeSession> {
+    ) -> TurnResult<(PreparedResumeSession, Option<ColdSelection>)> {
+        let scheduled = executable && admitted_header.is_some();
         loop {
             match self.resume_state(session_id, executable)? {
-                ResumeState::Resident(prepared) => return Ok(prepared),
+                ResumeState::Resident(prepared) => return Ok((prepared, None)),
                 ResumeState::Loading(load) => {
                     load.wait().await?;
                     continue;
@@ -1012,30 +1030,38 @@ impl AgentKernel {
             let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
                 .await
                 .map_err(turn_store_error)?;
-            if executable
-                && auto_review::page_permission(&header, &page)?
-                    .review
-                    .is_some()
-            {
+            let permission = executable
+                .then(|| auto_review::page_permission(&header, &page))
+                .transpose()?;
+            if permission.as_ref().is_some_and(|p| p.review.is_some()) {
                 self.ensure_auto_enabled()?;
             }
-            let composition = async {
+            let selection = async {
                 let composition = self.pin_cold_composition(&header, &page).await?;
-                generations::prepare_adoption(&header, &composition, &page, None).await?;
-                Ok::<_, TurnError>(composition)
+                let adoption =
+                    generations::prepare_adoption(&header, &composition, &page, None).await?;
+                let current = permission
+                    .filter(|_| scheduled && adoption.reusable(&composition, &page))
+                    .map(|permission| ColdSelection {
+                        control_seq: page.durable_control_seq,
+                        permission,
+                    });
+                Ok::<_, TurnError>((composition, current))
             }
             .await;
             match self.resume_state(session_id, executable)? {
-                ResumeState::Resident(prepared) => return Ok(prepared),
+                ResumeState::Resident(prepared) => return Ok((prepared, None)),
                 ResumeState::Loading(load) => {
                     load.wait().await?;
                 }
                 ResumeState::Cold => {
-                    return self.inner.resume_issuer.issue(
+                    let (composition, current) = selection?;
+                    let prepared = self.inner.resume_issuer.issue(
                         header,
-                        composition?,
+                        composition,
                         Some(page.composition_seq()),
-                    );
+                    )?;
+                    return Ok((prepared, current));
                 }
             }
         }
@@ -1079,20 +1105,26 @@ impl AgentKernel {
         }
     }
 
+    async fn cold_turns(&self, header: &SessionHeader) -> TurnResult<recovery::LoadedTurns> {
+        load_control_state(&self.inner.store, Some(&self.inner), header)
+            .await
+            .map_err(turn_kernel_error)
+    }
+
     async fn install_cold_session(
         &self,
         load_guard: SessionLoadGuard,
         admission: SubmissionAdmissionLease,
-        header: SessionHeader,
-        composition: AgentCompositionPin,
+        (header, composition): (SessionHeader, AgentCompositionPin),
         commit: Option<AtomicAgentCommit>,
         review: Option<Arc<auto_review::Authority>>,
+        turns: Option<recovery::LoadedTurns>,
     ) -> TurnResult<SubmissionAdmissionLease> {
-        // Turn Facts are unchanged by the control-only generation commit. Read
-        // them while cancellation can still abandon all work without publication.
-        let loaded = load_control_state(&self.inner.store, Some(&self.inner), &header)
-            .await
-            .map_err(turn_kernel_error)?;
+        // A control-only generation commit does not change Turn Facts.
+        let loaded = match turns {
+            Some(turns) => turns,
+            None => self.cold_turns(&header).await?,
+        };
         // Job status reads the cached digest under the Kernel lock.
         header.fingerprint();
         let mut session = SessionRuntime::new(
@@ -1169,7 +1201,7 @@ impl AgentKernel {
         let composition = self.pin_cold_composition(&header, &page).await?;
         let commit = self.generation_commit(&header, &composition, &page).await?;
         drop(page);
-        self.install_cold_session(load, admission, header, composition, commit, review)
+        self.install_cold_session(load, admission, (header, composition), commit, review, None)
             .await
     }
 
@@ -1177,26 +1209,42 @@ impl AgentKernel {
         &self,
         prepared: &PreparedResumeSession,
         mut admission: SubmissionAdmissionLease,
+        mut selection: Option<ColdSelection>,
     ) -> TurnResult<(ResumeAdmissionGuard, SubmissionAdmissionLease)> {
         let (header, composition) = self.inner.resume_issuer.inspect(prepared)?;
         let session_id = header.session_id().clone();
         let mut cold_sandbox = None;
         while let Some(load) = self.reserve_load(&session_id, true).await? {
-            let (commit, page) = self
-                .prepare_cold_generation(header, composition, prepared.composition_seq())
-                .await?;
-            let permission = auto_review::page_permission(header, &page)?;
+            let mut loaded = None;
+            if let Some(current) = &selection {
+                let turns = self.cold_turns(header).await?;
+                if current.control_seq != turns.control_seq {
+                    selection = None;
+                }
+                loaded = Some(turns);
+            }
+            let (commit, control_seq, permission) = if let Some(current) = selection.take() {
+                (None, current.control_seq, current.permission)
+            } else {
+                let (commit, page) = self
+                    .prepare_cold_generation(header, composition, prepared.composition_seq())
+                    .await?;
+                (
+                    commit,
+                    page.durable_control_seq,
+                    auto_review::page_permission(header, &page)?,
+                )
+            };
             let review = self.bind_review(permission.review)?;
-            cold_sandbox = Some((page.durable_control_seq, permission.sandbox));
-            drop(page);
+            cold_sandbox = Some((control_seq, permission.sandbox));
             admission = self
                 .install_cold_session(
                     load,
                     admission,
-                    header.clone(),
-                    composition.clone(),
+                    (header.clone(), composition.clone()),
                     commit,
                     review,
+                    loaded,
                 )
                 .await?;
         }
@@ -1419,7 +1467,7 @@ impl AgentKernel {
             SubmitSession::Fresh(_) => (None, submission_admission),
             SubmitSession::Resume(prepared) => {
                 let (resume, admission) = self
-                    .reserve_resume_submission(prepared, submission_admission)
+                    .reserve_resume_submission(prepared, submission_admission, None)
                     .await?;
                 (Some(resume), admission)
             }

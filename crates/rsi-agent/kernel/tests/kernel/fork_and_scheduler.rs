@@ -871,37 +871,64 @@ async fn a_busy_session_message_does_not_block_an_idle_child_in_the_same_tree() 
 }
 
 #[tokio::test]
-async fn cold_ready_claim_uses_the_execution_admission_header_once() {
-    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
-    let kernel =
-        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+async fn cold_ready_claim_reuses_the_header_and_only_unchanged_domains() {
+    for race in [false, true] {
+        let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+        let source = Arc::new(MutableComposition::new('a'));
+        let kernel =
+            AgentKernel::recover_with_clock(store.clone(), source.clone(), Arc::new(FixedClock))
+                .await
+                .unwrap();
+        let worker = kernel.start_workers();
+        let session = header("session-cold-ready");
+        let submit = |session, id| {
+            kernel.submit_message(SubmitMessage {
+                session,
+                message: mailbox_message(id),
+                delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+            })
+        };
+        submit(fresh(session.clone()), "message-cold-ready")
             .await
             .unwrap();
-    let worker = kernel.start_workers();
-    let session = header("session-cold-ready");
-    kernel
-        .submit_message(SubmitMessage {
-            session: fresh(session.clone()),
-            message: mailbox_message("message-cold-ready"),
-            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
-        })
-        .await
-        .unwrap();
-    let _executor = kernel.register("executor-cold-ready".into()).unwrap();
-    store.reset_header_read_attempts();
-    let claim = kernel
-        .claim("executor-cold-ready", CancellationToken::new())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(claim.header(), &session);
-    assert_eq!(store.header_read_attempts(), 1);
-
-    kernel
-        .finish_turn(&claim, &TurnOutcome::Completed)
-        .await
-        .unwrap();
-    kernel.shutdown(worker).await.unwrap();
+        let _executor = kernel.register("executor-cold-ready".into()).unwrap();
+        let next = resume(&kernel, session.session_id().clone()).await;
+        store.reset_header_read_attempts();
+        let reads = store.projection_reads.load(Ordering::SeqCst);
+        let claim = kernel.claim("executor-cold-ready", CancellationToken::new());
+        tokio::pin!(claim);
+        if race {
+            let entered = Arc::new(Notify::new());
+            let release = Arc::new(Notify::new());
+            *source.pin_gate.lock().unwrap() = Some((entered.clone(), release.clone()));
+            tokio::select! {
+                () = entered.notified() => {}
+                _ = &mut claim => panic!("claim skipped cold preparation"),
+            }
+            submit(next, "message-while-pinning").await.unwrap();
+            release.notify_one();
+        }
+        let claim = claim.await.unwrap().unwrap();
+        assert_eq!(claim.header(), &session);
+        assert_eq!(store.header_read_attempts(), 1);
+        assert_eq!(
+            store.projection_reads.load(Ordering::SeqCst),
+            reads + 1 + usize::from(race)
+        );
+        if race {
+            let id = mailbox_message("message-while-pinning").message_id;
+            let receipt = kernel
+                .message_status(session.session_id(), &id)
+                .await
+                .unwrap();
+            assert_eq!(receipt.state, MessageState::Pending);
+        }
+        kernel
+            .finish_turn(&claim, &TurnOutcome::Completed)
+            .await
+            .unwrap();
+        kernel.shutdown(worker).await.unwrap();
+    }
 }
 
 #[tokio::test]
