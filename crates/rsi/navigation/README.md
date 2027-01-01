@@ -123,9 +123,12 @@ rechecks them before disclosing a label. Labels confer no access.
 
 Directory observers subscribe before reading their first page. The same
 process-local watch coalesces committed metadata edits and first-Turn
-publication. A Session's first durable Fact can make a shared blank visible
-without a metadata write or an automatic title. Archive observers wake only
-when archive membership changes.
+publication. An idle subscription combines a first Turn and new Workspace
+membership in either order when they arrive within one frame (16 ms).
+More signals of the same kind cannot extend the wait. A shared blank with no
+first Turn and a conversation whose enrollment failed still appear.
+Initial reads, other metadata edits and visibility changes do not wait for a frame.
+Archive observers wake only when archive membership changes.
 Publication follows durability. Readers retain immutable snapshots; a concurrent
 reader can require a copy of the in-memory index at publication, but an uncontended
 edit does not clone that index. Failed writes publish no part of the change.

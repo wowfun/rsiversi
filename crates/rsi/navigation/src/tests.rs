@@ -571,7 +571,7 @@ async fn owner_with_store(store: Arc<dyn SessionStore>) -> FixtureOwner {
         state: Mutex::new(State {
             document: Arc::new(document),
         }),
-        directory_changes: tokio::sync::watch::channel(()).0,
+        directory_changes: tokio::sync::watch::channel(DirectoryChange::Metadata).0,
         archive_changes: tokio::sync::watch::channel(()).0,
         writer: Arc::new(Semaphore::new(1)),
         pending_attaches: Mutex::new(Vec::new()),

@@ -339,6 +339,13 @@ impl rsi_agent_turn_protocol::SessionArchive for Navigation {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DirectoryChange {
+    Metadata,
+    Enrollment,
+    FirstTurn,
+}
+
 /// One Host's navigation owner; it never owns Session execution.
 #[derive(Debug)]
 pub struct Navigation {
@@ -351,7 +358,7 @@ pub struct Navigation {
     workspace: Arc<dyn WorkspaceRegistry>,
     epoch: HostEpoch,
     state: Mutex<State>,
-    directory_changes: tokio::sync::watch::Sender<()>,
+    directory_changes: tokio::sync::watch::Sender<DirectoryChange>,
     archive_changes: tokio::sync::watch::Sender<()>,
     writer: Arc<Semaphore>,
     pending_attaches: Mutex<Vec<workspace_account::PendingAttach>>,
@@ -365,7 +372,7 @@ impl rsi_meta::ContainedEmitEventHandler<rsi_agent_turn_protocol::SessionActivit
             event,
             rsi_agent_turn_protocol::SessionActivityEvent::TurnStarted { first_fact: true }
         ) {
-            let _ = self.directory_changes.send(());
+            let _ = self.directory_changes.send(DirectoryChange::FirstTurn);
         }
     }
 }
@@ -374,7 +381,7 @@ const DEFAULT_PAGE_SIZE: u16 = 64;
 
 impl Navigation {
     /// Subscribes to directory metadata and the first durable Turn of a Session.
-    pub fn directory_changes(&self) -> tokio::sync::watch::Receiver<()> {
+    fn directory_changes(&self) -> tokio::sync::watch::Receiver<DirectoryChange> {
         self.directory_changes.subscribe()
     }
 
@@ -1101,10 +1108,15 @@ impl Navigation {
                 .is_some_and(|row| row.archived)
                 != next.as_ref().is_some_and(|row| row.archived)
         });
+        let signal = if change.prepends_only {
+            DirectoryChange::Enrollment
+        } else {
+            DirectoryChange::Metadata
+        };
         change.apply(Arc::make_mut(&mut state.document));
-        self.directory_changes.send_replace(());
+        let _ = self.directory_changes.send(signal);
         if archive_changed {
-            self.archive_changes.send_replace(());
+            let _ = self.archive_changes.send(());
         }
         Ok(state.document.clone())
     }
@@ -1278,7 +1290,7 @@ impl PluginFactory for NavigationFactory {
             state: Mutex::new(State {
                 document: Arc::new(document),
             }),
-            directory_changes: tokio::sync::watch::channel(()).0,
+            directory_changes: tokio::sync::watch::channel(DirectoryChange::Metadata).0,
             archive_changes: tokio::sync::watch::channel(()).0,
             writer: Arc::new(Semaphore::new(1)),
             pending_attaches: Mutex::new(Vec::new()),

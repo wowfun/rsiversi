@@ -1,6 +1,6 @@
 use super::{
-    ApiError, Arc, Deserialize, Navigation, NavigationCursor, NavigationFilter, Result, Serialize,
-    SessionId, SessionMetadata, WorkspaceMoveOutcome,
+    ApiError, Arc, Deserialize, DirectoryChange, Navigation, NavigationCursor, NavigationFilter,
+    Result, Serialize, SessionId, SessionMetadata, WorkspaceMoveOutcome,
 };
 use async_trait::async_trait;
 use rsi_api_protocol::{ApiRegistrar, ApiRegistration, json_handler};
@@ -8,6 +8,30 @@ use rsi_navigation_api::{
     ArchiveWorkspaceRequest, NavigationObserveFrame, NavigationOperation, OrderScope,
     ReorderSessionOutcome, ReorderSessionRequest, SummaryRequest,
 };
+use tokio::sync::watch;
+
+async fn directory_changed(
+    changes: &mut watch::Receiver<DirectoryChange>,
+    pending: bool,
+) -> std::result::Result<(), watch::error::RecvError> {
+    changes.changed().await?;
+    if pending {
+        return Ok(());
+    }
+    // Enrollment and the first durable Turn race. Combine them before taking a scan slot.
+    let first = *changes.borrow_and_update();
+    if first != DirectoryChange::Metadata
+        && let Ok(result) = tokio::time::timeout(
+            std::time::Duration::from_millis(16),
+            changes.wait_for(|change| *change != first),
+        )
+        .await
+    {
+        result?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 enum Never {}
 #[derive(Debug)]
@@ -42,7 +66,7 @@ impl rsi_api_protocol::ApiHandler for ObserveHandler {
                     let page = tokio::select! {
                         biased;
                         () = context.retiring.cancelled() => break,
-                        result = changes.changed() => {
+                        result = directory_changed(&mut changes, pending) => {
                             if result.is_err() { break; }
                             pending = true;
                             continue;
@@ -249,4 +273,50 @@ pub(super) fn register(
         reorder,
         observe,
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        DirectoryChange::{Enrollment, FirstTurn, Metadata},
+        directory_changed,
+    };
+    use futures_util::poll;
+    use tokio::time::{Duration, advance};
+
+    #[tokio::test(start_paused = true)]
+    async fn first_turn_and_enrollment_wake_an_idle_sidebar_once() {
+        let (tx, mut changes) = tokio::sync::watch::channel(Metadata);
+        for (first, next) in [
+            (Enrollment, FirstTurn),
+            (FirstTurn, Enrollment),
+            (FirstTurn, Metadata),
+        ] {
+            tx.send(first).unwrap();
+            let ready = directory_changed(&mut changes, false);
+            tokio::pin!(ready);
+            assert!(poll!(&mut ready).is_pending());
+            tx.send(next).unwrap();
+            assert!(poll!(&mut ready).is_ready());
+        }
+        assert!(!changes.has_changed().unwrap());
+        tx.send(Metadata).unwrap();
+        assert!(poll!(Box::pin(directory_changed(&mut changes, false))).is_ready());
+        tx.send(FirstTurn).unwrap();
+        assert!(poll!(Box::pin(directory_changed(&mut changes, true))).is_ready());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn first_turns_without_enrollment_share_one_bounded_wait() {
+        let (tx, mut changes) = tokio::sync::watch::channel(Metadata);
+        tx.send(FirstTurn).unwrap();
+        let ready = directory_changed(&mut changes, false);
+        tokio::pin!(ready);
+        assert!(poll!(&mut ready).is_pending());
+        advance(Duration::from_millis(10)).await;
+        tx.send(FirstTurn).unwrap();
+        assert!(poll!(&mut ready).is_pending());
+        advance(Duration::from_millis(6)).await;
+        assert!(poll!(&mut ready).is_ready());
+    }
 }
