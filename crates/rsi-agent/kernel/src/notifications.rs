@@ -2,13 +2,18 @@ use super::*;
 use rsi_agent_store_protocol::StoreSessionWatermarks;
 use rsi_agent_turn_protocol::ActivityRevision;
 
-// A retired Session stays terminal even if an earlier receipt reaches the hub late.
-type Watchers = BTreeMap<WatchKey, watch::Sender<Option<ObservationCursor>>>;
+type Head = Option<ObservationCursor>;
+type Deliveries = SmallVec<[(watch::Sender<Head>, Head); 2]>;
 
 #[derive(Default)]
+struct Registry {
+    senders: BTreeMap<WatchKey, watch::Sender<Head>>,
+    revision: ActivityRevision,
+}
+
+#[derive(Default, Clone)]
 pub(super) struct SessionWatchHub {
-    channels: Arc<Mutex<Watchers>>,
-    revision: Mutex<ActivityRevision>,
+    channels: Arc<Mutex<Registry>>,
 }
 
 #[derive(Clone, Eq, PartialEq, Ord, PartialOrd)]
@@ -20,9 +25,9 @@ enum WatchKey {
 }
 
 pub(super) struct SessionWatch {
-    channels: Arc<Mutex<Watchers>>,
+    hub: SessionWatchHub,
     key: WatchKey,
-    receiver: Option<watch::Receiver<Option<ObservationCursor>>>,
+    receiver: Option<watch::Receiver<Head>>,
 }
 
 impl SessionWatchHub {
@@ -30,25 +35,27 @@ impl SessionWatchHub {
         self.subscribe(WatchKey::Directory)
     }
     pub(super) fn revision(&self) -> Option<ActivityRevision> {
-        let revision = self.revision.lock().expect("activity revision");
+        let revision = &self.registry().revision;
         (revision.number != u64::MAX).then(|| revision.clone())
     }
 
     fn subscribe(&self, key: WatchKey) -> SessionWatch {
         let receiver = self
-            .channels()
+            .registry()
+            .senders
             .entry(key.clone())
             .or_insert_with(|| watch::channel(Some(ObservationCursor::default())).0)
             .subscribe();
         SessionWatch {
-            channels: self.channels.clone(),
+            hub: self.clone(),
             key,
             receiver: Some(receiver),
         }
     }
 
     pub(super) fn observed_sessions(&self) -> BTreeSet<SessionId> {
-        self.channels()
+        self.registry()
+            .senders
             .keys()
             .filter_map(|key| match key {
                 WatchKey::Session(id) => Some(id.clone()),
@@ -69,40 +76,34 @@ impl SessionWatchHub {
         self.subscribe(WatchKey::EditedDomain(domain.to_owned()))
     }
 
-    fn channels(&self) -> std::sync::MutexGuard<'_, Watchers> {
+    fn registry(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.channels
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     pub(super) fn domains_retired(&self) {
-        for (key, sender) in self.channels().iter() {
-            if matches!(key, WatchKey::EditedDomain(_)) {
-                sender.send_modify(|_| {});
-            }
-        }
+        let notices = self
+            .registry()
+            .senders
+            .iter()
+            .filter(|(key, _)| matches!(key, WatchKey::EditedDomain(_)))
+            .map(|(_, sender)| (sender.clone(), Some(ObservationCursor::default())))
+            .collect();
+        deliver(notices);
     }
 
-    fn publish(&self, session: Option<&SessionId>, update: impl FnOnce(&Watchers)) {
-        self.invalidate_activity(session);
-        self.notify(update);
-    }
-
-    fn invalidate_activity(&self, session: Option<&SessionId>) {
-        let mut revision = self.revision.lock().expect("activity revision");
-        if revision.single_session.as_ref().map(|(_, id)| id) != session {
-            revision.single_session = session.map(|id| (revision.number, id.clone()));
-        }
-        revision.number = revision.number.saturating_add(1);
-    }
-
-    fn notify(&self, update: impl FnOnce(&Watchers)) {
-        let channels = self.channels();
-        if channels.is_empty() {
-            return;
-        }
-        update(&channels);
-        wake(&channels, &WatchKey::Directory);
+    fn publish(
+        &self,
+        session: Option<&SessionId>,
+        changes: impl Iterator<Item = (WatchKey, Head)>,
+    ) {
+        let notices = {
+            let mut hub = self.registry();
+            hub.invalidate_activity(session);
+            hub.select(changes.chain([wake(WatchKey::Directory)]))
+        };
+        deliver(notices);
     }
 
     fn committed(
@@ -111,71 +112,96 @@ impl SessionWatchHub {
         created: Option<SessionId>,
         edits: BTreeSet<WatchKey>,
     ) {
-        let activity = !touched.is_empty() || created.is_some();
-        if !activity && edits.is_empty() {
+        if touched.is_empty() && created.is_none() {
+            // Unconfirmed edits only invalidate their own domains.
+            if !edits.is_empty() {
+                let notices = self.registry().select(edits.into_iter().map(wake));
+                deliver(notices);
+            }
             return;
         }
-        let notify = |channels: &Watchers| {
-            for key in edits
-                .into_iter()
-                .chain(created.map(WatchKey::TreeMembership))
-            {
-                wake(channels, &key);
-            }
-            for row in touched {
-                advance(
-                    channels,
-                    &row.session_id,
-                    row.durable_fact_seq,
-                    row.durable_control_seq,
-                );
-            }
+        let session = match touched {
+            [row] => Some(&row.session_id),
+            _ => None,
         };
-        if activity {
-            let single = match touched {
-                [row] => Some(&row.session_id),
-                _ => None,
-            };
-            self.publish(single, notify);
-        } else {
-            // An unconfirmed edit invalidates its domain without advancing the directory.
-            notify(&self.channels());
-        }
+        let membership = created.map(|id| wake(WatchKey::TreeMembership(id)));
+        let cursors = touched.iter().map(|row| {
+            progress(
+                &row.session_id,
+                row.durable_fact_seq,
+                row.durable_control_seq,
+            )
+        });
+        self.publish(
+            session,
+            edits.into_iter().map(wake).chain(membership).chain(cursors),
+        );
     }
 
     pub(super) fn advanced(&self, id: &SessionId, fact_seq: u64, control_seq: u64) {
-        self.publish(Some(id), |channels| {
-            advance(channels, id, fact_seq, control_seq);
-        });
+        self.publish(
+            Some(id),
+            std::iter::once_with(|| progress(id, fact_seq, control_seq)),
+        );
     }
 
     pub(super) fn runtime_changed(&self, id: &SessionId) {
-        self.publish(Some(id), |channels| {
-            wake(channels, &WatchKey::Session(id.clone()));
-        });
+        self.publish(
+            Some(id),
+            std::iter::once_with(|| wake(WatchKey::Session(id.clone()))),
+        );
     }
 
     pub(super) fn retired(&self, id: &SessionId) {
-        self.publish(Some(id), |channels| {
-            if let Some(sender) = channels.get(&WatchKey::Session(id.clone())) {
-                sender.send_modify(|head| *head = None);
-            }
-        });
+        self.publish(
+            Some(id),
+            std::iter::once_with(|| (WatchKey::Session(id.clone()), None)),
+        );
     }
 }
 
-fn wake(channels: &Watchers, key: &WatchKey) {
-    if let Some(sender) = channels.get(key) {
-        sender.send_modify(|_| {});
+impl Registry {
+    fn invalidate_activity(&mut self, session: Option<&SessionId>) {
+        let revision = &mut self.revision;
+        if revision.single_session.as_ref().map(|(_, id)| id) != session {
+            revision.single_session = session.map(|id| (revision.number, id.clone()));
+        }
+        revision.number = revision.number.saturating_add(1);
+    }
+
+    fn select(&self, changes: impl Iterator<Item = (WatchKey, Head)>) -> Deliveries {
+        if self.senders.is_empty() {
+            return SmallVec::new();
+        }
+        changes
+            .filter_map(|(key, next)| Some((self.senders.get(&key)?.clone(), next)))
+            .collect()
     }
 }
 
-fn advance(channels: &Watchers, id: &SessionId, fact_seq: u64, control_seq: u64) {
-    if let Some(sender) = channels.get(&WatchKey::Session(id.clone())) {
-        sender.send_modify(|head| {
-            if let Some(head) = head {
-                head.fact_seq = head.fact_seq.max(fact_seq);
-                head.control_seq = head.control_seq.max(control_seq);
+fn wake(key: WatchKey) -> (WatchKey, Head) {
+    (key, Some(ObservationCursor::default()))
+}
+
+fn progress(id: &SessionId, fact_seq: u64, control_seq: u64) -> (WatchKey, Head) {
+    (
+        WatchKey::Session(id.clone()),
+        Some(ObservationCursor {
+            fact_seq,
+            control_seq,
+        }),
+    )
+}
+
+fn deliver(notices: Deliveries) {
+    for (sender, next) in notices {
+        // Receipts may arrive out of order. A retired Session stays terminal.
+        sender.send_modify(|current| {
+            if let Some(head) = *current {
+                *current = next.map(|next| ObservationCursor {
+                    fact_seq: head.fact_seq.max(next.fact_seq),
+                    control_seq: head.control_seq.max(next.control_seq),
+                });
             }
         });
     }
@@ -210,18 +236,16 @@ impl SessionWatch {
 
 impl Drop for SessionWatch {
     fn drop(&mut self) {
-        let mut hub = self
-            .channels
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut hub = self.hub.registry();
         // Drop the receiver under the same lock as the zero-subscriber check.
         // Concurrent final drops must not both observe each other's receiver.
         drop(self.receiver.take());
         if hub
+            .senders
             .get(&self.key)
             .is_some_and(|sender| sender.receiver_count() == 0)
         {
-            hub.remove(&self.key);
+            hub.senders.remove(&self.key);
         }
     }
 }
@@ -234,9 +258,13 @@ impl AgentKernel {
     ) -> Option<PreparedFlushBatch> {
         let hub = &self.inner.session_changes;
         // A durability waiter may read Activity immediately upon waking.
-        hub.invalidate_activity(Some(id));
+        hub.registry().invalidate_activity(Some(id));
         let next = self.complete_flush(id, Ok(receipt));
-        hub.notify(|channels| advance(channels, id, receipt.durable_seq, 0));
+        let session = std::iter::once_with(|| progress(id, receipt.durable_seq, 0));
+        let notices = hub
+            .registry()
+            .select(session.chain([wake(WatchKey::Directory)]));
+        deliver(notices);
         next
     }
 }
@@ -491,8 +519,8 @@ mod tests {
         assert_eq!(hub.revision(), Some(ActivityRevision::default()));
         hub.runtime_changed(&SessionId::new("activity").unwrap());
         assert_eq!(hub.revision().unwrap().number, 1);
-        assert!(hub.channels().is_empty());
-        hub.revision.lock().unwrap().number = u64::MAX - 1;
+        assert!(hub.registry().senders.is_empty());
+        hub.registry().revision.number = u64::MAX - 1;
         hub.runtime_changed(&SessionId::new("activity").unwrap());
         assert_eq!(hub.revision(), None);
         hub.runtime_changed(&SessionId::new("activity").unwrap());
@@ -532,7 +560,7 @@ mod tests {
             for task in tasks {
                 task.await.unwrap();
             }
-            assert!(hub.channels().is_empty());
+            assert!(hub.registry().senders.is_empty());
         }
     }
 
@@ -544,7 +572,7 @@ mod tests {
         let mut session = hub.session(&first);
         let mut tree = hub.tree(&first);
         let duplicate = hub.session(&first);
-        assert_eq!(hub.channels().len(), 2);
+        assert_eq!(hub.registry().senders.len(), 2);
         hub.runtime_changed(&other);
         assert!(!session.receiver.as_ref().unwrap().has_changed().unwrap());
         hub.runtime_changed(&first);
@@ -558,11 +586,35 @@ mod tests {
         tree.changed().await;
         assert!(!session.receiver.as_ref().unwrap().has_changed().unwrap());
         drop(session);
-        assert_eq!(hub.channels().len(), 2);
+        assert_eq!(hub.registry().senders.len(), 2);
         drop(duplicate);
-        assert_eq!(hub.channels().len(), 1);
+        assert_eq!(hub.registry().senders.len(), 1);
         drop(tree);
-        assert!(hub.channels().is_empty());
+        assert!(hub.registry().senders.is_empty());
+    }
+
+    #[test]
+    fn delivery_releases_the_registry_before_waking_an_observer() {
+        use std::task::{Context, Wake, Waker};
+
+        struct Observer(Arc<SessionWatchHub>);
+        impl Wake for Observer {
+            fn wake(self: Arc<Self>) {
+                assert!(
+                    self.0.channels.try_lock().is_ok(),
+                    "a wake may register another watch"
+                );
+            }
+        }
+        let hub = Arc::new(SessionWatchHub::default());
+        let id = SessionId::new("observed").unwrap();
+        let mut session = hub.session(&id);
+        let waker = Waker::from(Arc::new(Observer(hub.clone())));
+        let mut changed = std::pin::pin!(session.changed());
+        let mut cx = Context::from_waker(&waker);
+        assert!(changed.as_mut().poll(&mut cx).is_pending());
+        hub.advanced(&id, 3, 2);
+        assert!(changed.as_mut().poll(&mut cx).is_ready());
     }
 
     #[test]
@@ -658,6 +710,6 @@ mod tests {
         assert!(tasks.has_changed() && notes.has_changed());
         drop(tasks);
         drop(notes);
-        assert!(hub.channels().is_empty());
+        assert!(hub.registry().senders.is_empty());
     }
 }

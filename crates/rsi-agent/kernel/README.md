@@ -475,8 +475,10 @@ The [activity revision](../turn-protocol/README.md) keeps the identity and
 starting revision of the current run of single-Session publications. A
 multi-Session commit ends the run. Retirement, runtime changes and Fact
 receipts use the same publication path. Fact receipts advance the revision
-before waking durability waiters. The revision lock is released before
-waking any observer.
+before waking durability waiters. Ordinary publications update the revision
+and select the interested channels together. Both steps finish before waking
+any observer. A wake can register or drop another watch. Concurrent deliveries
+merge both cursor positions monotonically and cannot undo retirement.
 
 The live Turn-start event marks a first Fact during the existing append
 walk. Only a confirmed commit publishes this signal. Queue admission alone
