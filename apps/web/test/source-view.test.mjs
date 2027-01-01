@@ -3,10 +3,25 @@ import test from "node:test";
 import {createSourceSearch,sourcePages} from "../viewers/source-view.js";
 
 test("chunk boundaries preserve CRLF, terminating newlines and the last empty row",()=>{
-  assert.deepEqual(sourcePages(""),{starts:[0],lines:1});
-  assert.deepEqual(sourcePages("α\r\n".repeat(64)),{starts:[0,192],lines:65});
-  assert.deepEqual(sourcePages("x\n".repeat(127)+"y"),{starts:[0,128],lines:128});
+  assert.deepEqual(sourcePages(""),{starts:[0],lines:1,widest:0,pageLines:64});
+  assert.deepEqual(sourcePages("α\r\n".repeat(64)),{starts:[0,192],lines:65,widest:0,pageLines:64});
+  const crlf = "short\r\n".repeat(64)+"longer\n"+"z\r\n".repeat(127);
+  assert.equal(sourcePages(crlf).widest,1);
+  assert.deepEqual(sourcePages("x\n".repeat(127)+"y"),{starts:[0,128],lines:128,widest:0,pageLines:64});
   assert.deepEqual(sourcePages("\n".repeat(6000)).starts.at(-1),5952);
+});
+
+test("tall sources group whole pages and keep the widest monospace page available",()=>{
+  const lines = 65536;
+  const left = "a\n".repeat(25000);
+  const wide = "W".repeat(500)+"\n";
+  const right = "b\n".repeat(lines-25003);
+  const text = left+wide+right+"界".repeat(700)+"\nlast";
+  const pages = sourcePages(text);
+  assert.equal(pages.lines,lines);
+  assert(pages.pageLines > 64);
+  assert.equal(pages.starts[pages.widest],left.length - 2 * (25000 % pages.pageLines));
+  assert.equal(text.slice(pages.starts.at(-1)),"b\n".repeat(pages.pageLines-2)+"界".repeat(700)+"\nlast");
 });
 
 test("literal find uses original UTF-16 offsets, ignores case and wraps either way",()=>{

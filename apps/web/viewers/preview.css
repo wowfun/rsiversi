@@ -49,7 +49,14 @@
     font: var(--rsi-code-block-font);
   }
   /* Observed chunks must reach the text at the right edge of a scrolled line. */
-  & .code-pre:not(.is-wrapped) > .code-chunk { min-width: max-content; }
+  & .code-pre:not(.is-wrapped) { min-width: max-content; padding-inline-end: 0; }
+  & .code-placeholder { max-block-size: var(--page-cap); overflow-y: clip; }
+  @container style(--rsi-code-font: var(--rsi-mono-fonts)) {
+    & .code-pre:not(.is-wrapped) > .code-gap {
+      content-visibility: auto;
+      contain-intrinsic-block-size: var(--page-height);
+    }
+  }
   & .code-pre.is-wrapped { white-space: pre-wrap; }
   & .code-chunk { display: block; padding-inline-start: calc(var(--line-digits) + 24px); }
   & .code-line.is-target { background: light-dark(#fff2ba,#57441c); }

@@ -1,14 +1,26 @@
 const PAGE = 64;
+// Leave room below the engines' height limits for expanded pages and zoom.
+const SCROLL_HEIGHT = 7_000_000;
+const variableWidth = /[^\r\n -~]|\r(?!\n)/;
 
 /** UTF-16 offsets into the original source, including a final empty line. */
 export function sourcePages(text) {
   const starts = [0];
-  let at = -1;
-  let lines = 1;
-  while ((at = text.indexOf("\n",at + 1)) >= 0) {
+  let lines = 1, widest = 0, columns = 0;
+  for (let from = 0, at; (at = text.indexOf("\n",from)) >= 0; from = at + 1) {
+    const end = text.charCodeAt(at-1) === 13 ? at-1 : at;
+    if (end - from > columns && !variableWidth.test(text.slice(from,end))) {
+      columns = end - from;
+      widest = starts.length - 1;
+    }
     if (lines++ % PAGE === 0) starts.push(at + 1);
   }
-  return {starts,lines};
+  // Balance per-page DOM overhead against the rows expanded near the viewport.
+  const stride = Math.ceil(Math.sqrt(lines) / (2 * PAGE));
+  if (stride === 1) return {starts,lines,widest,pageLines:PAGE};
+  const pages = [];
+  for (let i = 0; i < starts.length; i += stride) pages.push(starts[i]);
+  return {starts:pages,lines,widest:Math.floor(widest / stride),pageLines:PAGE * stride};
 }
 
 const LIMIT = 10000;
@@ -76,9 +88,13 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   let marker, fade, selection;
   const carries = [undefined];
   function position(at) {
-    let page = 0;
-    while (page + 1 < starts.length && starts[page+1] <= at) page++;
-    let line = page * PAGE + 1;
+    let page = 0, end = starts.length;
+    while (end - page > 1) {
+      const mid = (page + end) >>> 1;
+      if (starts[mid] <= at) page = mid;
+      else end = mid;
+    }
+    let line = page * pageLines + 1;
     let base = starts[page];
     for (let newline; (newline = text.indexOf("\n",base)) >= 0 && newline < at; line++) base = newline + 1;
     return {row:row(line),base};
@@ -87,9 +103,12 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   pre.className = "code-pre";
   pre.classList.toggle("is-wrapped",wrapped);
   stage.tabIndex = 0;
-  const {starts,lines} = sourcePages(text);
+  const {starts,lines,widest,pageLines} = sourcePages(text);
+  pre.style.setProperty("--page-height",pageLines + "lh");
+  const cap = SCROLL_HEIGHT / starts.length;
+  pre.style.setProperty("--page-cap",cap + "px");
   const pageText = page => text.slice(starts[page],starts[page+1]);
-  const pageOf = number => Math.floor((number - 1) / PAGE);
+  const pageOf = number => Math.floor((number - 1) / pageLines);
   const targetLine = number => Number.isSafeInteger(number) && number > 0 ? Math.min(lines,number) : 0;
   pre.style.setProperty("--line-digits",String(lines).length+"ch");
   const visible = new Set();
@@ -101,6 +120,21 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     }
     sync();
   },{root:stage,rootMargin:"200px"});
+  function topChunk() {
+    // The largest supported unwrapped line is 16px of type plus 8px of leading.
+    if (!visible.size || cap >= pageLines * 24 && !pre.classList.contains("is-wrapped")) return;
+    const top = stage.scrollTop;
+    let anchor, delta = Infinity;
+    for (const chunk of visible) {
+      // offsetTop is integral even when the scroll position is fractional.
+      const distance = top - chunk.offsetTop;
+      if (distance >= -1 && distance < delta) {
+        anchor = chunk;
+        delta = distance;
+      }
+    }
+    return anchor;
+  }
   function sync() {
     const native = doc.getSelection();
     function selected(chunk) {
@@ -109,6 +143,10 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       doc.addEventListener("selectionchange",sync,{once:true});
       return true;
     }
+    // Swapping a reduced offscreen page above the viewport must not move visible text.
+    const anchor = topChunk();
+    const delta = anchor && stage.scrollTop - anchor.offsetTop;
+    const atEnd = anchor && stage.scrollTop + stage.clientHeight >= stage.scrollHeight - 1;
     for (const chunk of visible) {
       if (!expanded.has(chunk) && !selected(chunk)) expand(chunk);
     }
@@ -118,12 +156,16 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
           selected(chunk)) continue;
       paint?.clear();
       expanded.delete(chunk);
-      const page = (Number(chunk.dataset.first) - 1) / PAGE;
-      placeholder(chunk,page);
+      placeholder(chunk,pageOf(Number(chunk.dataset.first)));
     }
+    if (atEnd) stage.scrollTop = stage.scrollHeight;
+    else if (anchor) stage.scrollTop = anchor.offsetTop + delta;
   }
   function placeholder(chunk,page) {
-    chunk.replaceChildren(doc.createTextNode(pageText(page)));
+    const source = pageText(page);
+    chunk.className = page !== widest && page < starts.length - 1 && !variableWidth.test(source)
+      ? "code-chunk code-placeholder code-gap" : "code-chunk code-placeholder";
+    chunk.replaceChildren(doc.createTextNode(source));
     // A trailing newline leaves a final empty row even before expansion.
     if (page === starts.length - 1 && (!text || text.endsWith("\n"))) chunk.append(doc.createElement("br"));
   }
@@ -131,9 +173,9 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     if (expanded.has(chunk)) return;
     const rows = doc.createDocumentFragment();
     let number = Number(chunk.dataset.first);
-    const end = Math.min(number + PAGE, lines + 1);
+    const end = Math.min(number + pageLines, lines + 1);
     let start = 0;
-    const page = (number - 1) / PAGE;
+    const page = pageOf(number);
     const content = pageText(page);
     const paint = lang !== "text" ? createHighlights() : undefined;
     expanded.set(chunk,paint);
@@ -157,16 +199,17 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
       row.className = paint?.paint(node,part,0,lang,carry,lineClass) ?? lineClass;
       start = stop;
     }
+    chunk.className = "code-chunk";
     chunk.replaceChildren(rows);
     if (paint) carries[page+1] = carry.end;
   }
   const target = targetLine(line);
+  const initial = target || targetLine(restore?.anchorLine);
   const restoring = restore?.top || restore?.left;
-  const opening = target ? pageOf(target) : restoring ? -1 : 0;
+  const opening = initial ? pageOf(initial) : restoring ? -1 : 0;
   for (let i = 0; i < starts.length; i++) {
     const chunk = doc.createElement("span");
-    chunk.className = "code-chunk";
-    chunk.dataset.first = String(i * PAGE + 1);
+    chunk.dataset.first = String(i * pageLines + 1);
     if (i === opening) expand(chunk);
     else placeholder(chunk,i);
     pre.append(chunk);
@@ -188,7 +231,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   function row(number) {
     const chunk = pre.children[pageOf(number)];
     expand(chunk);
-    return chunk.children[(number - 1) % PAGE];
+    return chunk.children[(number - 1) % pageLines];
   }
   function revealMatch(range) {
     const {clientWidth,clientHeight} = stage;
@@ -213,11 +256,6 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
     marker.classList.add("is-target");
     fade = setTimeout(clear,1800);
   }
-  stage.replaceChildren(pre);
-  if (target) showLine(target);
-  else if (restoring) stage.scrollTo(restore.left,restore.top);
-  if (restore?.focused && doc.activeElement === doc.body) stage.focus({preventScroll:true});
-
   let form;
   const trigger = doc.createElement("button");
   trigger.type = "button";
@@ -228,6 +266,11 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   trigger.onclick = () => form ? close() : openFind();
   bar.append(trigger);
   if (copyButton) bar.append(copyButton);
+  stage.replaceChildren(pre);
+  if (target) showLine(target);
+  else if (initial || restoring) stage.scrollTo(restore.left,restore.top + (initial ? row(initial).offsetTop : 0));
+  if (restore?.focused && doc.activeElement === doc.body) stage.focus({preventScroll:true});
+
   function close() {
     clear();
     form.remove();
@@ -358,7 +401,7 @@ export function mountSource(stage, text, lang, strings, createHighlights, {bar, 
   }
   scope?.addEventListener("keydown",onKey);
   return {
-    pre, openFind,
+    pre, openFind, topChunk,
     scrollToLine: number => showLine(targetLine(number)),
     toggleWrap() {
       const wrapped = pre.classList.toggle("is-wrapped");

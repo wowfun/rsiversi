@@ -1036,11 +1036,18 @@ and enforce the complete client composition contract:
     viewer has no clipboard bridge. A visible source attaches with the
     requested chunk expanded for a line link and the first chunk otherwise.
     Reveal the start of the requested line and its gutter once, without
-    moving keyboard focus.
-    Restoring a saved scroll offset waits for the visible chunks.
-    Build rows and highlights from the
-    decoded source. File suffixes and code fences share one lookup of
-    declared languages. Unknown suffixes use plain text, without a syntax
+    moving keyboard focus. Preserve selectable text in offscreen chunks.
+    With unwrapped monospace text, defer layout only where the line height
+    and horizontal extent are known. Keep the widest line reachable.
+    Group more lines per chunk in very large sources so neither the
+    observer count nor the visible row count grows linearly. Compress
+    offscreen heights before reaching the browser's scroll limit. Keep
+    the visible text or the end of the file stationary as chunks change
+    size. Save a line and its relative offset in the pane when restoring
+    a compressed view. An ordinary saved scroll offset waits for the
+    visible chunks. Build rows and highlights from the decoded source.
+    File suffixes and code fences share one lookup of declared languages.
+    Unknown suffixes use plain text, without a syntax
     label or tokenization. A source link skips
     construction of a rendered article or child frame. Load the Markdown
     renderer only in rendered mode. Reserve an unruled gutter wide

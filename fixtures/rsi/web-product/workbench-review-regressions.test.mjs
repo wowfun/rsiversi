@@ -328,7 +328,10 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
         }});
       });
       document.body.append(area);
-      window.showTestDocument = (pane,name,text,line) => panes[pane].render({name,mime:"text/plain",bytes:new TextEncoder().encode(text),line,locale,renderPatch});
+      window.showTestDocument = (pane,name,text,line,restore) => panes[pane].render({
+        name,mime:"text/plain",bytes:new TextEncoder().encode(text),line,locale,renderPatch,
+        restore:restore ? panes[pane].sourcePosition() : undefined,
+      });
       window.revealTestLine = (pane,line) => panes[pane].revealLine(line);
       const monitor = new MutationObserver(() => {});
       monitor.observe(area,{subtree:true,childList:true});
@@ -490,6 +493,45 @@ async function checkDocumentSourceAndGfm(context, origin, locale) {
     await page.evaluate(() => window.revealTestLine(0,199));
     assert.equal(await source.evaluate(pre => pre.parentElement.scrollLeft),0,
       "a line link must bring the short line and its gutter back into view");
+
+    const large = await left.evaluate(async pane => {
+      const count = 1048576;
+      const text = "a\n".repeat(1000)+"W".repeat(520)+"\n"+"b\n".repeat(count-1002)+"LAST";
+      const open = (line,restore) => window.showTestDocument(0,"large.txt",text,line,restore);
+      const stage = () => pane.querySelector(".preview-stage");
+      const tick = () => new Promise(resolve => requestAnimationFrame(resolve));
+      async function visibleLine(fromEnd = false) {
+        await tick();
+        await tick();
+        await tick();
+        const view = stage();
+        const {x,y} = view.getBoundingClientRect();
+        const hit = document.elementFromPoint(x+100,y+(fromEnd ? view.clientHeight-15 : 30));
+        return Number(hit?.closest(".code-line")?.dataset.line);
+      }
+      open();
+      const width = stage().scrollWidth;
+      window.revealTestLine(0,count/2+1);
+      const middle = await visibleLine();
+      open(undefined,true);
+      const restored = await visibleLine();
+      stage().scrollTop = stage().scrollHeight;
+      const bottom = await visibleLine(true);
+      const range = new Range();
+      range.selectNodeContents(stage().querySelector("pre"));
+      window.revealTestLine(0,1);
+      return {middle,restored,bottom,wide:width > stage().clientWidth*2,complete:range.toString() === text};
+    });
+    assert.deepEqual(large,{middle:524290,restored:524290,bottom:1048576,wide:true,complete:true});
+    await trigger.click();
+    await find.fill("LAST");
+    await afterLayout(page);
+    assert(await viewport.evaluate(view=>{
+      const hit = [...CSS.highlights.get("source-match")][0];
+      const bounds = hit.getBoundingClientRect(), box = view.getBoundingClientRect();
+      return hit.startContainer.parentElement.dataset.line === "1048576" &&
+        bounds.top >= box.top && bounds.bottom <= box.bottom;
+    }), "Find reveals the last line of a file taller than the browser scroll limit");
 
     const layout = await page.evaluate(() => {
       const line = "const value = '" + "a".repeat(120) + "';";

@@ -1238,8 +1238,10 @@ export function createLocalPreviewRenderer(hostElement, options) {
       if (!sourceView) return;
       const {pre} = sourceView;
       const stage = pre.parentElement;
+      const anchor = sourceView.topChunk();
       return {
-        top:stage.scrollTop, left:stage.scrollLeft,
+        anchorLine:anchor && Number(anchor.dataset.first),
+        top:stage.scrollTop - (anchor?.offsetTop ?? 0), left:stage.scrollLeft,
         wrapped:pre.classList.contains("is-wrapped"), focused:stage === doc.activeElement,
       };
     },

@@ -41,7 +41,7 @@ function parentDirOf(relPath: string): string {
   return idx >= 0 ? relPath.slice(0, idx) : "";
 }
 
-type SourcePosition = {top:number; left:number; wrapped:boolean; focused:boolean};
+type SourcePosition = {anchorLine?:number; top:number; left:number; wrapped:boolean; focused:boolean};
 
 interface InlinePreviewRenderer {
   readonly findSource?: () => void;
