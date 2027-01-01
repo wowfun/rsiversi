@@ -40,7 +40,7 @@ impl Source {
 
     fn view() -> UiView {
         UiView {
-            title: "Exact target".into(),
+            title: "Exact target 🎯\n\"},\\\"ticket\\\":null}".into(),
             elements: vec![UiElement::Button {
                 action: "run".into(),
                 label: "Run once".into(),

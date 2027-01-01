@@ -1,12 +1,14 @@
 //! Closed UI operation DTOs; semantic scope validation belongs to the target owner.
 use rsi_api_protocol::{
-    OperationAccess, OperationClass, OperationEffect, OperationId, OperationSpec, RequestEncoding,
+    ApiError, ByteBudget, OperationAccess, OperationClass, OperationEffect, OperationId,
+    OperationSpec, RequestEncoding, Result, RetainedBytes,
 };
-use rsi_ui::{ActionInput, ModelSnapshot, PresentationAction, PresentationIdentity};
+use rsi_ui::{ActionInput, ModelSnapshot, PresentationAction, PresentationIdentity, SnapshotPin};
 use serde::{Deserialize, Serialize};
 
+const ENVELOPE_BYTES: usize = 4096;
 /// Full model plus bounded transport envelope.
-pub const MAXIMUM_ITEM_BYTES: usize = rsi_ui::MAXIMUM_VIEW_BYTES + 4096;
+pub const MAXIMUM_ITEM_BYTES: usize = rsi_ui::MAXIMUM_VIEW_BYTES + ENVELOPE_BYTES;
 pub use rsi_ui::{CatalogCursor, CatalogEntry, CatalogPage, ExportScope};
 /// A stable selection; the server creates fresh generation-bound references.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -49,6 +51,38 @@ pub struct Item {
     pub snapshot: ModelSnapshot,
     /// One current replay fence; consumed even when UI admission fails.
     pub ticket: Option<String>,
+}
+impl Item {
+    pub(crate) fn encode(
+        budget: &ByteBudget,
+        maximum: usize,
+        selection: usize,
+        snapshot: SnapshotPin,
+        ticket: Option<&str>,
+    ) -> Result<RetainedBytes> {
+        use std::io::Write as _;
+
+        // Only SnapshotPin can supply the complete, already validated JSON value.
+        let mut frame = arrayvec::ArrayVec::<u8, ENVELOPE_BYTES>::new();
+        rsi_counters::observe!(Serialization);
+        write!(frame, r#"{{"selection":{selection},"snapshot":"#).expect("decimal selection fits");
+        let split = frame.len();
+        frame
+            .try_extend_from_slice(br#","ticket":"#)
+            .expect("fixed ticket key fits");
+        serde_json::to_writer(&mut frame, &ticket).map_err(|_| ApiError::Capacity)?;
+        frame.try_push(b'}').map_err(|_| ApiError::Capacity)?;
+        let bytes = snapshot.bytes().as_bytes();
+        let size = frame.len() + bytes.len();
+        if size > maximum {
+            return Err(ApiError::Capacity);
+        }
+        let mut item = budget.reserve(size)?.receive();
+        item.append(&frame[..split])?;
+        item.append(bytes)?;
+        item.append(&frame[split..])?;
+        Ok(item.finish().with_retention(snapshot))
+    }
 }
 /// One action from a displayed snapshot, sent once.
 #[derive(Clone, Debug, Serialize, Deserialize)]

@@ -168,7 +168,6 @@ impl State {
         loop {
             if let Some(index) = pending.pop_first() {
                 let permit = sender.reserve().await.map_err(|_| ApiError::Unavailable)?;
-                let reservation = budget.reserve(maximum)?;
                 let presentation = &presentations[index];
                 let snapshot = presentation
                     .lease
@@ -191,12 +190,7 @@ impl State {
                 if sent[index].as_ref() == Some(&delivery) {
                     continue;
                 }
-                let item = Item {
-                    selection: index,
-                    snapshot: snapshot.model(),
-                    ticket,
-                };
-                let json = reservation.encode(&item)?.with_retention(snapshot);
+                let json = Item::encode(&budget, maximum, index, snapshot, ticket.as_deref())?;
                 sent[index] = Some(delivery);
                 permit.send(ApiMessage { json, binary: None });
                 continue;

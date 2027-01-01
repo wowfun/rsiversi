@@ -42,6 +42,7 @@ parity-counters = [
     "rsi-session/parity-counters",
     "rsi-session-api/parity-counters",
     "rsi-session-files/parity-counters",
+    "rsi-ui-api/parity-counters",
 ]
 
 [dependencies]

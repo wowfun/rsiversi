@@ -8786,10 +8786,12 @@ dependencies = [
 name = "rsi-ui-api"
 version = "0.0.1"
 dependencies = [
+ "arrayvec",
  "async-trait",
  "futures-util",
  "rsi-api",
  "rsi-api-protocol",
+ "rsi-counters",
  "rsi-meta",
  "rsi-meta-scope",
  "rsi-ui",

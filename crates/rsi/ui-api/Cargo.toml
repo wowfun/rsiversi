@@ -6,7 +6,12 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+parity-counters = ["rsi-counters/enabled", "rsi-api-protocol/parity-counters"]
+
 [dependencies]
+arrayvec.workspace = true
+rsi-counters.workspace = true
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-ui = { path = "../ui" }
 rsi-meta = { path = "../../rsi-meta/core" }

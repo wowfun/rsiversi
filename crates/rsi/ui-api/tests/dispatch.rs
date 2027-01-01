@@ -13,7 +13,9 @@ async fn item(stream: &mut ApiStream) -> Item {
         .unwrap()
         .unwrap()
         .unwrap();
-    serde_json::from_slice(message.json.as_bytes()).unwrap()
+    let item: Item = serde_json::from_slice(message.json.as_bytes()).unwrap();
+    assert_eq!(message.json.as_bytes(), serde_json::to_vec(&item).unwrap());
+    item
 }
 fn action(application: &str, item: &Item) -> Invoke {
     Invoke {
@@ -512,5 +514,80 @@ async fn diagnostic_only_refresh_keeps_the_delivered_ticket_and_sends_no_duplica
     let next = item(&mut stream).await;
     assert_ne!(next.ticket, first.ticket);
     drop(stream);
+    fixture.close().await;
+}
+
+// Exercise the actual registered handler with a controllable shared output pool.
+#[derive(Debug)]
+struct CaptureObserver {
+    registry: rsi_api::ApiRegistry,
+    observer: std::sync::OnceLock<std::sync::Arc<dyn rsi_api_protocol::ApiHandler>>,
+}
+impl rsi_api_protocol::ApiRegistrar for CaptureObserver {
+    fn register(
+        &self,
+        spec: rsi_api_protocol::OperationSpec,
+        handler: std::sync::Arc<dyn rsi_api_protocol::ApiHandler>,
+    ) -> rsi_api_protocol::Result<rsi_api_protocol::ApiRegistration> {
+        if spec.id.name() == "observe" {
+            self.observer.set(handler.clone()).unwrap();
+        }
+        self.registry.register(spec, handler)
+    }
+}
+
+#[tokio::test]
+async fn unchanged_status_needs_no_output_and_a_small_update_only_needs_its_bytes() {
+    use rsi_api_protocol::{ApiContext, ApiResponseCapacity, ByteBudget};
+    use rsi_ui_api::{MAXIMUM_ITEM_BYTES, UiApi};
+    let fixture = Fixture::new().await;
+    let execution = fixture.runtime.execution();
+    let capture = CaptureObserver {
+        registry: rsi_api::ApiRegistry::new(execution.clone()),
+        observer: std::sync::OnceLock::new(),
+    };
+    let api = UiApi::register(&capture, execution.clone(), fixture.binder.clone()).unwrap();
+    let budget = ByteBudget::new(MAXIMUM_ITEM_BYTES).unwrap();
+    let ApiOutput::Stream(mut stream) = capture
+        .observer
+        .get()
+        .unwrap()
+        .invoke(
+            ApiContext {
+                origin: CallOrigin::Local,
+                retiring: CancellationToken::new(),
+            },
+            ByteBudget::default()
+                .encode(&observe("pressure", 1), 4096)
+                .unwrap(),
+            ApiResponseCapacity::Subscription {
+                budget: budget.clone(),
+                maximum: budget.limit(),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("observe")
+    };
+    let first = item(&mut stream).await;
+    let mut other = budget.reserve(budget.limit()).unwrap();
+    fixture.source.fail_refresh.store(true, Ordering::SeqCst);
+    fixture.source.invalidate();
+    until(|| fixture.source.refreshes.load(Ordering::SeqCst) > 1).await;
+    let outcome = tokio::time::timeout(std::time::Duration::from_millis(50), stream.next()).await;
+    assert!(outcome.is_err(), "unexpected status delivery {outcome:?}");
+    other
+        .shrink(budget.limit() - serde_json::to_vec(&first).unwrap().len())
+        .unwrap();
+    fixture.source.fail_refresh.store(false, Ordering::SeqCst);
+    fixture.source.invalidate();
+    let next = item(&mut stream).await;
+    assert_eq!(next.snapshot.revision, first.snapshot.revision + 1);
+    assert_ne!(next.ticket, first.ticket);
+    assert_eq!(budget.used(), other.bytes());
+    drop(stream);
+    api.close().await.unwrap();
+    capture.registry.close().await;
     fixture.close().await;
 }
