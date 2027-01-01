@@ -1,4 +1,4 @@
-#![cfg(target_os = "linux")]
+#![cfg(any(target_os = "linux", windows))]
 use async_trait::async_trait;
 use futures_util::FutureExt as _;
 use rsi_agent_program::{AdmittedProgram, ProgramRuntimeContract, ProgramRuntimeFactory};
@@ -14,6 +14,21 @@ use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
+
+#[cfg(target_os = "linux")]
+fn worker_running(pid: u32) -> bool {
+    std::path::Path::new(&format!("/proc/{pid}")).exists()
+}
+
+#[cfg(windows)]
+fn worker_running(pid: u32) -> bool {
+    match rsi_process_native::ProcessHandle::open(pid) {
+        Ok(process) => process.is_running().unwrap(),
+        // OpenProcess reports ERROR_INVALID_PARAMETER for a PID that no longer exists.
+        Err(error) if error.raw_os_error() == Some(87) => false,
+        Err(error) => panic!("could not query worker {pid}: {error}"),
+    }
+}
 
 fn tools<const N: usize>(names: [&str; N]) -> Arc<[ToolDefinition]> {
     Arc::new(names.map(|name| {
@@ -161,7 +176,7 @@ async fn definitions_panic_refuses_job_admission() {
 struct Noncooperative {
     entered: Notify,
     release: CancellationToken,
-    pid: std::sync::atomic::AtomicUsize,
+    pid: std::sync::atomic::AtomicU32,
 }
 #[async_trait]
 impl ProgramToolDispatcher for Noncooperative {
@@ -175,7 +190,7 @@ impl ProgramToolDispatcher for Noncooperative {
         _: CancellationToken,
     ) -> rsi_tools_protocol::Result<Arc<ToolResult>> {
         self.pid.store(
-            usize::try_from(args["pid"].as_u64().unwrap()).unwrap(),
+            u32::try_from(args["pid"].as_u64().unwrap()).unwrap(),
             std::sync::atomic::Ordering::SeqCst,
         );
         self.entered.notify_one();
@@ -197,11 +212,11 @@ async fn cancellation_terminates_node_before_noncooperative_rpc_settles() {
         .await
         .unwrap();
     let pid = gate.pid.load(std::sync::atomic::Ordering::SeqCst);
-    assert!(pid > 0);
+    assert!(worker_running(pid));
     program.cancel();
     tokio::time::timeout(Duration::from_secs(5), async {
-        while std::path::Path::new(&format!("/proc/{pid}")).exists() {
-            tokio::task::yield_now().await;
+        while worker_running(pid) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
@@ -262,7 +277,11 @@ impl Fixture {
             (
                 "program",
                 Arc::new(ProgramRuntimeFactory::capture(&std::env::temp_dir())),
-                json!({"node":node}),
+                if cfg!(windows) {
+                    json!({"node":node, "environment":[["SystemRoot",std::env::var("SystemRoot").unwrap()]]})
+                } else {
+                    json!({"node":node})
+                },
             ),
         ] {
             fibers.push(
@@ -389,9 +408,9 @@ async fn real_node_frames_large_results_and_keeps_curated_output() {
         retained.upgrade().is_none(),
         "settled job retained the RPC handler"
     );
-    let pid = value["pid"].as_u64().unwrap();
+    let pid = u32::try_from(value["pid"].as_u64().unwrap()).unwrap();
     assert!(
-        !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+        !worker_running(pid),
         "result waits for direct child reaping"
     );
     assert_eq!(
@@ -804,8 +823,8 @@ async fn typescript_repl_is_local_to_one_agent_and_workspace_with_no_idle_worker
         let mut program = fixture.prepare(code, Arc::new(Echo)).await;
         program.start().unwrap();
         let value = program.result().await.unwrap();
-        let pid = value["pid"].as_u64().unwrap();
-        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+        let pid = u32::try_from(value["pid"].as_u64().unwrap()).unwrap();
+        assert!(!worker_running(pid));
         value["answer"].clone()
     }
 
@@ -901,7 +920,7 @@ async fn old_space_exhaustion_reaps_worker_and_preserves_the_host() {
         .unwrap()
         .parse()
         .unwrap();
-    assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
+    assert!(!worker_running(pid));
     let read = fixture
         .jobs
         .wait(&fixture.scope, program.job_id(), 0, 0)

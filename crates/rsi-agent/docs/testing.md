@@ -10,9 +10,12 @@ explicit nesting boundary rather than assuming a merged external event order.
 Program validation spans the closest protocol, Kernel, Store, Context and executor
 targets because origin and ownership change durable replay. SQLite rejects a
 previous catalog before writes. Default in-memory duplex tests exercise framing,
-RPC capacity, cancellation and
-curated-result bounds without Node. Native Node tests require explicit `RSI_TEST_NODE`
-and are opt-in locally; the Linux Agent CI job supplies pinned Node and runs them; they join cancelled RPC handlers and verify direct-process reaping.
+RPC capacity, cancellation and curated-result bounds without Node. On Linux
+and Windows, set `RSI_TEST_NODE` to an absolute Node executable and run
+`cargo test --locked -p rsi-agent-program --test runtime -- --ignored`
+to check the real worker, cancelled RPC ownership and direct-process exit.
+The Linux Agent CI job supplies pinned Node. Windows uses the native process
+handle for liveness and passes only `SystemRoot` to the worker.
 Live browser probes and provider usage belong to the standard product fixtures;
 deterministic suites do not resolve developer credentials or call live providers.
 Self-contained Node extension tests (`minimal-peer.mjs`) exercise `rsi.extension.transport` v3

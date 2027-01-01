@@ -33,5 +33,8 @@ rsi-tools = { path = "../../rsi-tools/core" }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
+[target.'cfg(windows)'.dev-dependencies]
+rsi-process-native = { path = "../../rsi-process/native" }
+
 [lints]
 workspace = true

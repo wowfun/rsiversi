@@ -694,6 +694,87 @@ fn worker_frames_require_one_known_variant_and_valid_json() {
     }
 }
 
+fn written_frames(mut bytes: &[u8]) -> Vec<Value> {
+    let mut out = Vec::new();
+    while !bytes.is_empty() {
+        let len = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+        let (body, rest) = bytes[4..].split_at(len);
+        out.push(serde_json::from_slice(body).unwrap());
+        bytes = rest;
+    }
+    out
+}
+
+#[tokio::test]
+async fn partial_reply_does_not_stop_reading_a_synchronous_burst() {
+    #[derive(Debug, Default)]
+    struct Writer {
+        writes: AtomicUsize,
+        resume: CancellationToken,
+        bytes: Mutex<Vec<u8>>,
+    }
+    #[async_trait]
+    impl DuplexInput for Writer {
+        async fn write(&self, bytes: &[u8]) -> rsi_process::Result<usize> {
+            let count = match self.writes.fetch_add(1, Ordering::Relaxed) {
+                1 => 2, // The first reply stops inside its length prefix.
+                2 => {
+                    self.resume.cancelled().await;
+                    bytes.len()
+                }
+                _ => bytes.len(),
+            };
+            self.bytes
+                .lock()
+                .unwrap()
+                .extend_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+        async fn close(&self) -> rsi_process::Result<()> {
+            Ok(())
+        }
+    }
+    let rpc = Arc::new(Rpc::default());
+    let req = request(rpc.clone());
+    let input = Arc::new(Writer::default());
+    let output = frames(
+        (1..=10).map(|id| json!({"call":{"id":id,"method":"echo","arguments":id}})),
+        true,
+    );
+    let cancel = CancellationToken::new();
+    let exchange = exchange(input.clone(), output.clone(), &req, &cancel);
+    tokio::pin!(exchange);
+    assert!(exchange.as_mut().now_or_never().is_none());
+    assert_eq!(input.writes.load(Ordering::Relaxed), 3);
+    assert!(
+        output.incoming.lock().unwrap().is_empty(),
+        "worker cannot read until its request burst drains"
+    );
+    input.resume.cancel();
+    assert!(exchange.as_mut().now_or_never().is_none());
+    assert_eq!(rpc.settled.load(Ordering::Relaxed), 10);
+    cancel.cancel();
+    assert!(
+        exchange
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("cancelled")
+    );
+    let frames = written_frames(&input.bytes.lock().unwrap());
+    assert!(frames[0].get("start").is_some());
+    let mut ids = frames[1..]
+        .iter()
+        .map(|frame| {
+            let reply = &frame["reply"];
+            assert_eq!(reply["id"], reply["value"]["value"]);
+            reply["id"].as_u64().unwrap()
+        })
+        .collect::<Vec<_>>();
+    ids.sort_unstable();
+    assert_eq!(ids, (1..=10).collect::<Vec<_>>());
+}
+
 #[tokio::test]
 async fn rpc_ids_increase_even_after_the_first_reply_is_written() {
     let call = json!({"call":{"id":1,"method":"echo","arguments":null}});
@@ -784,14 +865,7 @@ async fn fragmented_duplex_preserves_reply_and_exact_result_bound() {
         }
         assert_eq!(rpc.settled.load(Ordering::SeqCst), 1);
         let bytes = port.written.lock().unwrap();
-        let mut offset = 0;
-        let mut output = Vec::new();
-        while offset < bytes.len() {
-            let length = u32::from_be_bytes(bytes[offset..offset + 4].try_into().unwrap()) as usize;
-            offset += 4;
-            output.push(serde_json::from_slice::<Value>(&bytes[offset..offset + length]).unwrap());
-            offset += length;
-        }
+        let output = written_frames(&bytes);
         assert_eq!(output.len(), 2);
         assert_eq!(
             output[0],

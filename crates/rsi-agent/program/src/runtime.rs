@@ -402,14 +402,7 @@ fn discard_panic(payload: Box<dyn std::any::Any + Send>) {
     }
 }
 
-async fn run_exchange(
-    input: Arc<dyn DuplexInput>,
-    output: Arc<dyn DuplexOutput>,
-    request: &Request,
-    cancel: &CancellationToken,
-    calls: &mut Calls,
-    rpc_cancel: &CancellationToken,
-) -> Result<(Value, Option<Box<RawValue>>), ProgramError> {
+fn start_frame(request: &Request) -> Result<Vec<u8>, ProgramError> {
     let saved = request
         .scope
         .as_ref()
@@ -428,30 +421,53 @@ async fn run_exchange(
         // turn the previous call's intermediates into a launch failure.
         encode_frame(&mut bytes, &start(RawValue::NULL))?;
     }
-    drop(saved);
-    write_encoded(input.as_ref(), &mut bytes, cancel).await?;
+    Ok(bytes)
+}
+
+async fn run_exchange(
+    input: Arc<dyn DuplexInput>,
+    output: Arc<dyn DuplexOutput>,
+    request: &Request,
+    cancel: &CancellationToken,
+    calls: &mut Calls,
+    rpc_cancel: &CancellationToken,
+) -> Result<(Value, Option<Box<RawValue>>), ProgramError> {
+    let mut bytes = start_frame(request)?;
     let mut last_id = 0;
     let mut remaining = request.maximum_subcalls;
     let reading = read_frame(output.as_ref());
     tokio::pin!(reading);
     loop {
-        tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err("program cancelled".into()),
-            Some((id, value)) = calls.next(), if !calls.is_empty() => {
-                let reply = match &value {
-                    Ok(value) => HostFrame::Reply { id, value },
-                    Err(ProgramError::OutcomeUnknown) => return Err(ProgramError::OutcomeUnknown),
-                    Err(error) => HostFrame::Rejected { id, error: error.to_string() },
+        let (id, value) = {
+            let write = write_encoded(input.as_ref(), &mut bytes, cancel);
+            tokio::pin!(write);
+            let mut pending = true;
+            loop {
+                // Node can synchronously write an entire burst before reading our
+                // first reply. Keep that partial write alive while draining calls.
+                let can_read = !pending
+                    || (last_id != 0 && calls.len() + 1 < MAXIMUM_PROGRAM_OUTSTANDING_CALLS);
+                let frame = tokio::select! {
+                    biased;
+                    () = cancel.cancelled(), if !pending => return Err("program cancelled".into()),
+                    result = &mut write, if pending => {
+                        result?;
+                        pending = false;
+                        continue;
+                    }
+                    Some(reply) = calls.next(), if !pending && !calls.is_empty() => break reply,
+                    frame = &mut reading, if can_read => frame?,
                 };
-                encode_frame(&mut bytes, &reply)?;
-                drop(value);
-                write_encoded(input.as_ref(), &mut bytes, cancel).await?;
-            }
-            frame = &mut reading => {
-                match frame? {
-                    Frame::Call { id, method, arguments } => {
-                        if id <= last_id || calls.len() >= MAXIMUM_PROGRAM_OUTSTANDING_CALLS || method.len() > rsi_tools_protocol::MAXIMUM_TOOL_IDENTIFIER_BYTES {
+                match frame {
+                    Frame::Call {
+                        id,
+                        method,
+                        arguments,
+                    } => {
+                        if id <= last_id
+                            || calls.len() >= MAXIMUM_PROGRAM_OUTSTANDING_CALLS
+                            || method.len() > rsi_tools_protocol::MAXIMUM_TOOL_IDENTIFIER_BYTES
+                        {
                             return Err("invalid or excessive program RPC admission".into());
                         }
                         if remaining == 0 {
@@ -462,14 +478,26 @@ async fn run_exchange(
                         reading.set(read_frame(output.as_ref()));
                         let handler = request.rpc.clone();
                         let cancellation = rpc_cancel.clone();
-                        calls.push(async move {
-                            let result = contain(async move { handler.call(method, arguments, cancellation).await.map_err(ProgramError::from) }).await;
-                            (id, result)
-                        }.boxed());
+                        calls.push(
+                            async move {
+                                let result = contain(async move {
+                                    handler
+                                        .call(method, arguments, cancellation)
+                                        .await
+                                        .map_err(ProgramError::from)
+                                })
+                                .await;
+                                (id, result)
+                            }
+                            .boxed(),
+                        );
                     }
                     Frame::Result { value, bindings } => {
                         if !calls.is_empty() {
                             return Err("program returned with outstanding RPC calls".into());
+                        }
+                        if pending {
+                            write.await?;
                         }
                         rsi_api_protocol::measure_json(&value, MAXIMUM_RESULT)
                             .map_err(|_| "program result exceeds 256 KiB")?;
@@ -481,7 +509,16 @@ async fn run_exchange(
                     }
                 }
             }
-        }
+        };
+        let reply = match &value {
+            Ok(value) => HostFrame::Reply { id, value },
+            Err(ProgramError::OutcomeUnknown) => return Err(ProgramError::OutcomeUnknown),
+            Err(error) => HostFrame::Rejected {
+                id,
+                error: error.to_string(),
+            },
+        };
+        encode_frame(&mut bytes, &reply)?;
     }
 }
 

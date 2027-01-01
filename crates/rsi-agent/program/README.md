@@ -97,8 +97,10 @@ confined worker. Keep it as one validated JSON fragment without expanding
 its members in the Host. Omit a non-object snapshot. A start with a null
 snapshot can save new bindings. An absent snapshot disables that work.
 One writer reuses its frame buffer from startup through the last reply.
-A partial write must finish before the writer reuses the bytes. The buffer
-belongs only to this running program. The result is limited to 256 KiB
+While a reply is blocked, continue consuming requests within the outstanding
+call limit. This lets a worker finish a synchronous burst before it starts
+reading replies. Keep the partial write alive through each read. Reuse the
+buffer only after the exact remaining bytes have been accepted. The result is limited to 256 KiB
 of encoded JSON, the stderr tail to 64 KiB and error text to 4 KiB of UTF-8.
 The child receives only the admitted script and callable SDK for this Step.
 

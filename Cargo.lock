@@ -5260,6 +5260,7 @@ dependencies = [
  "rsi-node-runtime",
  "rsi-process",
  "rsi-process-local",
+ "rsi-process-native",
  "rsi-sandbox",
  "rsi-sandbox-local",
  "rsi-tools",
