@@ -293,7 +293,8 @@ remain in product tests; the scope crate does not invent generic policy tests.
 
 `rsi-meta-profile` tests the ordered linked/file/include/launch program, strict
 JSON-compatible TOML, pure frozen Rhai environment, global identities, patch
-operation whitelist, early rejection of oversized groups and appends,
+operation whitelist, missing targets before evaluating patch values, follow-up
+edits to appended subtrees, early rejection of oversized groups and appends,
 source depth/count/byte bounds, one rebuild-wide Rhai
 operation budget, and redacted diagnostics. A frozen resolver counts nominal
 lookups across sibling plugins, nested subgroups and a return to the parent,

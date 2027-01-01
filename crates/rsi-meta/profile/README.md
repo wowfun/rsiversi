@@ -170,7 +170,12 @@ namespace. Configuration never supplies or persists this identity.
 
 A patch either appends nodes to a group, replaces a leaf's entire config,
 changes enabled state with group cascading, or replaces a group's complete
-isolation declaration. Target absence and kind mismatch reject the candidate.
+isolation declaration. A target must already exist when the patch begins.
+Resolve it before evaluating expressions, retaining replacement configuration
+or compiling appended children. The compiler uses its ID table to locate the
+target by sibling position through its parents. Positions survive appends
+and the table is discarded after compilation. Target absence and kind
+mismatch reject the candidate.
 There is no remove, move, ID/plugin/source replacement, generic node replace,
 deep merge, or missing-target skip.
 

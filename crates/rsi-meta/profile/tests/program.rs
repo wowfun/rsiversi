@@ -639,6 +639,101 @@ fn linked_program_root_and_launch_patches_execute_left_to_right() {
 }
 
 #[test]
+fn patches_resolve_the_existing_target_before_evaluating_new_inputs() {
+    let temp = tempfile::tempdir().unwrap();
+    let compiler = ProfileCompiler::new(
+        ProfileEnvironment::without_paths("linux", BTreeMap::new()).unwrap(),
+        ProfileLimits {
+            maximum_config_bytes: 4,
+            ..ProfileLimits::default()
+        },
+    );
+    for patch in [
+        ProfilePatch::ReplaceConfig {
+            target: "missing".into(),
+            config: json!("too large"),
+        },
+        ProfilePatch::Append {
+            target: "missing".into(),
+            nodes: vec![ProfileNode::Plugin(ProfileEntry::new(
+                "missing",
+                "test",
+                json!("too large"),
+            ))],
+        },
+    ] {
+        let program =
+            ProfileProgram::from_profile(Profile::default()).with_launch_patches(vec![patch]);
+        assert!(matches!(compiler.compile(&program),
+            Err(ProfileError::MissingPatchTarget { target }) if target == "missing"));
+    }
+    let path = temp.path().join("invalid.toml");
+    std::fs::write(
+        &path,
+        r#"format = 1
+[[steps]]
+kind = "patch"
+target = "missing"
+config_rhai = "never_called()"
+"#,
+    )
+    .unwrap();
+    assert!(matches!(
+        compiler.compile(&ProfileProgram::from_file(path)),
+        Err(ProfileError::MissingPatchTarget { target }) if target == "missing"
+    ));
+}
+
+#[test]
+fn patches_follow_appended_siblings_through_their_own_groups() {
+    let leaf = |id| ProfileNode::Plugin(ProfileEntry::new(id, "test", Value::Null));
+    let group = |id, nodes| ProfileNode::Group(ProfileGroup::new(id, nodes));
+    let source = Profile::program([
+        ProfileStep::Node(leaf("before")),
+        ProfileStep::Node(group("root", vec![leaf("first")])),
+        ProfileStep::Node(leaf("after")),
+    ]);
+    let program = ProfileProgram::from_profile(source).with_launch_patches(vec![
+        ProfilePatch::Append {
+            target: "root".into(),
+            nodes: vec![group("nested", vec![leaf("inner")])],
+        },
+        ProfilePatch::Append {
+            target: "root".into(),
+            nodes: vec![leaf("last")],
+        },
+        ProfilePatch::Append {
+            target: "nested".into(),
+            nodes: vec![leaf("appended")],
+        },
+        ProfilePatch::ReplaceConfig {
+            target: "appended".into(),
+            config: json!(12),
+        },
+        ProfilePatch::SetEnabled {
+            target: "inner".into(),
+            enabled: false,
+        },
+        ProfilePatch::SetEnabled {
+            target: "after".into(),
+            enabled: false,
+        },
+    ]);
+    let compiler = ProfileCompiler::new(
+        ProfileEnvironment::without_paths("linux", BTreeMap::new()).unwrap(),
+        ProfileLimits::default(),
+    );
+    let candidate = compiler.compile(&program).unwrap();
+    let leaves = candidate.leaves();
+    assert_eq!(
+        leaves.iter().map(|p| p.id().as_str()).collect::<Vec<_>>(),
+        ["before", "first", "appended", "last"]
+    );
+    assert_eq!(leaves[2].config(), &json!(12));
+    assert_eq!(leaves[3].config(), &Value::Null);
+}
+
+#[test]
 fn oversized_groups_and_appends_fail_before_the_first_child_is_evaluated() {
     let child = |id| ProfileNode::Plugin(ProfileEntry::new(id, "test", json!("oversized")));
     for append in [false, true] {

@@ -18,9 +18,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -929,6 +930,7 @@ impl ProfileCompiler {
     ) -> Result<()> {
         let mut state = CompileState::new(self, false)?;
         state.execute(program, None)?;
+        drop(state.positions);
         visit_enabled(&state.tree, &mut Vec::new(), &|_| (), &mut |entry, ()| {
             check(entry)
         })
@@ -1083,7 +1085,6 @@ enum CompiledPatch {
     Config { value: ConfigValue, bytes: usize },
     Enabled(bool),
     Isolation(IsolationSpec),
-    Append(Vec<TreeNode>),
 }
 
 impl TreeNode {
@@ -1110,6 +1111,48 @@ struct PluginNode {
     config_bytes: usize,
 }
 
+// The program can only append. Child offsets remain stable across Vec growth.
+// Siblings share their ancestry until compilation releases the ID table.
+#[derive(Clone)]
+struct NodeSlot {
+    parent: Option<Rc<GroupSlot>>,
+    index: usize,
+}
+
+struct GroupSlot {
+    location: NodeSlot,
+    depth: usize,
+}
+
+impl NodeSlot {
+    fn root(index: usize) -> Self {
+        Self {
+            parent: None,
+            index,
+        }
+    }
+
+    fn group(&self) -> GroupSlot {
+        GroupSlot {
+            location: self.clone(),
+            depth: self.parent.as_ref().map_or(1, |group| group.depth + 1),
+        }
+    }
+
+    fn resolve<'t>(&self, roots: &'t mut [TreeNode]) -> &'t mut TreeNode {
+        let siblings = match &self.parent {
+            None => roots,
+            Some(parent) => {
+                let TreeNode::Group(group) = parent.location.resolve(roots) else {
+                    unreachable!("only group children have a parent")
+                };
+                &mut group.children
+            }
+        };
+        &mut siblings[self.index]
+    }
+}
+
 struct CompileState<'a> {
     origins: Option<&'a mut ProfileOrigins>,
     current_layer: usize,
@@ -1118,7 +1161,7 @@ struct CompileState<'a> {
     root_source: Option<&'a [u8]>,
     watch_sources: bool,
     tree: Vec<TreeNode>,
-    instance_ids: HashSet<Cow<'a, str>>,
+    positions: HashMap<Cow<'a, str>, NodeSlot>,
     remaining_nodes: usize,
     live_config_bytes: usize,
     has_isolation: bool,
@@ -1299,7 +1342,7 @@ impl<'a> CompileState<'a> {
             current_layer: 0,
             watch_sources,
             tree: Vec::new(),
-            instance_ids: HashSet::new(),
+            positions: HashMap::new(),
             remaining_nodes: compiler.limits.maximum_nodes,
             live_config_bytes: 0,
             has_isolation: false,
@@ -1506,13 +1549,13 @@ impl<'a> CompileState<'a> {
             }
             RawStep::Group(raw) => {
                 self.admit_nodes(1)?;
-                let node = self.compile_group(raw, 1)?;
+                let node = self.compile_group(raw, NodeSlot::root(self.tree.len()))?;
                 self.tree.push(TreeNode::Group(node));
                 Ok(())
             }
             RawStep::Plugin(raw) => {
                 self.admit_nodes(1)?;
-                let node = self.compile_plugin(raw)?;
+                let node = self.compile_plugin(raw, NodeSlot::root(self.tree.len()))?;
                 self.tree.push(TreeNode::Plugin(node));
                 Ok(())
             }
@@ -1530,8 +1573,11 @@ impl<'a> CompileState<'a> {
         self.tree.reserve(document.entries.len());
         let mut encoded = Vec::new();
         for entry in &document.entries {
-            let node =
-                self.compile_public_entry(entry, digest.is_some().then_some(&mut encoded))?;
+            let node = self.compile_public_entry(
+                entry,
+                NodeSlot::root(self.tree.len()),
+                digest.is_some().then_some(&mut encoded),
+            )?;
             if let Some(digest) = digest.as_deref_mut() {
                 let bytes = fixed_json_encoding(entry.config()).unwrap_or(&encoded);
                 hash_entry(digest, entry, bytes);
@@ -1542,7 +1588,7 @@ impl<'a> CompileState<'a> {
             match step {
                 ProfileStep::Node(node) => {
                     self.admit_nodes(1)?;
-                    let node = self.compile_public_node(node, 1)?;
+                    let node = self.compile_public_node(node, NodeSlot::root(self.tree.len()))?;
                     self.tree.push(node);
                 }
                 ProfileStep::Patch(patch) => self.execute_public_patch(patch)?,
@@ -1557,11 +1603,13 @@ impl<'a> CompileState<'a> {
     fn compile_public_entry(
         &mut self,
         entry: &'a ProfileEntry,
+        at: NodeSlot,
         encoded: Option<&mut Vec<u8>>,
     ) -> Result<TreeNode> {
         self.register(
             Cow::Borrowed(entry.id().as_str()),
             Some(entry.plugin().as_str()),
+            at,
         )?;
         Ok(TreeNode::Plugin(PluginNode {
             entry: entry.clone(),
@@ -1570,13 +1618,19 @@ impl<'a> CompileState<'a> {
         }))
     }
 
-    fn compile_public_node(&mut self, node: &'a ProfileNode, depth: usize) -> Result<TreeNode> {
+    fn compile_public_node(&mut self, node: &'a ProfileNode, at: NodeSlot) -> Result<TreeNode> {
         match node {
-            ProfileNode::Plugin(entry) => self.compile_public_entry(entry, None),
+            ProfileNode::Plugin(entry) => self.compile_public_entry(entry, at, None),
             ProfileNode::Group(group) => {
-                self.register_group(Cow::Borrowed(&group.id), depth)?;
+                let parent = self.register_group(Cow::Borrowed(&group.id), at)?;
                 validate_isolation(&group.isolation, self)?;
-                let children = self.compile_public_children(&group.children, depth + 1)?;
+                let mut children = Vec::new();
+                self.compile_children(
+                    &mut children,
+                    parent,
+                    group.children.iter(),
+                    Self::compile_public_node,
+                )?;
                 Ok(TreeNode::Group(GroupNode {
                     id: group.id.clone(),
                     enabled: group.enabled,
@@ -1587,49 +1641,104 @@ impl<'a> CompileState<'a> {
         }
     }
 
-    fn compile_public_children(
+    fn compile_children<N>(
         &mut self,
-        nodes: &'a [ProfileNode],
-        depth: usize,
-    ) -> Result<Vec<TreeNode>> {
-        self.admit_nodes(nodes.len())?;
-        let mut children = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            children.push(self.compile_public_node(node, depth)?);
+        children: &mut Vec<TreeNode>,
+        parent: GroupSlot,
+        nodes: impl ExactSizeIterator<Item = N>,
+        compile: impl Fn(&mut Self, N, NodeSlot) -> Result<TreeNode>,
+    ) -> Result<()> {
+        if nodes.len() == 0 {
+            return Ok(());
         }
-        Ok(children)
+        self.admit_nodes(nodes.len())?;
+        let parent = if let Some(first) = children.first() {
+            let parent = self.positions[first.id()].parent.clone();
+            children.reserve(nodes.len());
+            parent
+        } else {
+            children.reserve_exact(nodes.len());
+            Some(Rc::new(parent))
+        };
+        for node in nodes {
+            let at = NodeSlot {
+                parent: parent.clone(),
+                index: children.len(),
+            };
+            children.push(compile(self, node, at)?);
+        }
+        Ok(())
+    }
+
+    fn patch_target(&self, target: &str) -> Result<NodeSlot> {
+        self.validate_identifier("patch target", target)?;
+        self.positions
+            .get(target)
+            .cloned()
+            .ok_or_else(|| ProfileError::MissingPatchTarget {
+                target: target.to_owned(),
+            })
+    }
+
+    fn append<N>(
+        &mut self,
+        target: &str,
+        at: &NodeSlot,
+        nodes: impl ExactSizeIterator<Item = N>,
+        compile: impl Fn(&mut Self, N, NodeSlot) -> Result<TreeNode>,
+    ) -> Result<()> {
+        // Children are declarations only. Keep the tree separate while admitting
+        // them so the compiler can append straight into the destination.
+        let mut tree = std::mem::take(&mut self.tree);
+        let TreeNode::Group(group) = at.resolve(&mut tree) else {
+            return Err(ProfileError::InvalidProgram(format!(
+                "plugin patch `{target}` has a group-only operation"
+            )));
+        };
+        self.compile_children(&mut group.children, at.group(), nodes, compile)?;
+        self.tree = tree;
+        Ok(())
     }
 
     fn execute_public_patch(&mut self, patch: &'a ProfilePatch) -> Result<()> {
-        let (target, operation) = match patch {
-            ProfilePatch::Append { target, nodes } => (
-                target.as_str(),
-                CompiledPatch::Append(self.compile_public_children(nodes, 1)?),
-            ),
+        let (target, at, operation) = match patch {
+            ProfilePatch::Append { target, nodes } => {
+                let at = self.patch_target(target)?;
+                return self.append(target, &at, nodes.iter(), Self::compile_public_node);
+            }
             ProfilePatch::ReplaceConfig { target, config } => (
-                target.as_str(),
+                target,
+                self.patch_target(target)?,
                 CompiledPatch::Config {
                     bytes: self.retain_config(config, None)?,
                     value: config.clone(),
                 },
             ),
-            ProfilePatch::SetEnabled { target, enabled } => {
-                (target.as_str(), CompiledPatch::Enabled(*enabled))
-            }
+            ProfilePatch::SetEnabled { target, enabled } => (
+                target,
+                self.patch_target(target)?,
+                CompiledPatch::Enabled(*enabled),
+            ),
             ProfilePatch::ReplaceIsolation { target, isolation } => {
+                let at = self.patch_target(target)?;
                 validate_isolation(isolation, self)?;
-                (target.as_str(), CompiledPatch::Isolation(isolation.clone()))
+                (target, at, CompiledPatch::Isolation(isolation.clone()))
             }
         };
-        self.validate_identifier("patch target", target)?;
-        self.apply_compiled_patch(target, operation)
+        self.apply_compiled_patch(target, &at, operation)
     }
 
-    fn compile_group(&mut self, raw: RawGroup, depth: usize) -> Result<GroupNode> {
-        self.register_group(Cow::Owned(raw.id.clone()), depth)?;
+    fn compile_group(&mut self, raw: RawGroup, at: NodeSlot) -> Result<GroupNode> {
+        let parent = self.register_group(Cow::Owned(raw.id.clone()), at)?;
         let enabled = self.evaluate_enabled(&raw.id, raw.enabled, raw.enabled_rhai.as_deref())?;
         let isolation = raw.isolation.unwrap_or_default().validate(self)?;
-        let children = self.compile_children(raw.nodes, depth + 1)?;
+        let mut children = Vec::new();
+        self.compile_children(
+            &mut children,
+            parent,
+            raw.nodes.into_iter(),
+            Self::compile_raw_node,
+        )?;
         Ok(GroupNode {
             id: raw.id,
             enabled,
@@ -1638,20 +1747,15 @@ impl<'a> CompileState<'a> {
         })
     }
 
-    fn compile_children(&mut self, nodes: Vec<RawNode>, depth: usize) -> Result<Vec<TreeNode>> {
-        self.admit_nodes(nodes.len())?;
-        let mut children = Vec::with_capacity(nodes.len());
-        for node in nodes {
-            children.push(match node {
-                RawNode::Group(group) => TreeNode::Group(self.compile_group(group, depth)?),
-                RawNode::Plugin(plugin) => TreeNode::Plugin(self.compile_plugin(plugin)?),
-            });
+    fn compile_raw_node(&mut self, node: RawNode, at: NodeSlot) -> Result<TreeNode> {
+        match node {
+            RawNode::Group(group) => self.compile_group(group, at).map(TreeNode::Group),
+            RawNode::Plugin(plugin) => self.compile_plugin(plugin, at).map(TreeNode::Plugin),
         }
-        Ok(children)
     }
 
-    fn compile_plugin(&mut self, raw: RawPlugin) -> Result<PluginNode> {
-        self.register(Cow::Owned(raw.id.clone()), Some(&raw.plugin))?;
+    fn compile_plugin(&mut self, raw: RawPlugin, at: NodeSlot) -> Result<PluginNode> {
+        self.register(Cow::Owned(raw.id.clone()), Some(&raw.plugin), at)?;
         let enabled = self.evaluate_enabled(&raw.id, raw.enabled, raw.enabled_rhai.as_deref())?;
         let config = self.config_value(
             &raw.id,
@@ -1677,7 +1781,7 @@ impl<'a> CompileState<'a> {
             isolation,
             append,
         } = raw;
-        self.validate_identifier("patch target", &target)?;
+        let at = self.patch_target(&target)?;
         let has_config = config.is_some() || config_rhai.is_some() || config_json.is_some();
         let has_enabled = enabled.is_some() || enabled_rhai.is_some();
         let operation = match (has_config, has_enabled, isolation, append) {
@@ -1700,7 +1804,7 @@ impl<'a> CompileState<'a> {
             )?),
             (false, false, Some(spec), None) => CompiledPatch::Isolation(spec.validate(self)?),
             (false, false, None, Some(nodes)) => {
-                CompiledPatch::Append(self.compile_children(nodes, 1)?)
+                return self.append(&target, &at, nodes.into_iter(), Self::compile_raw_node);
             }
             _ => {
                 return Err(ProfileError::InvalidProgram(format!(
@@ -1708,15 +1812,16 @@ impl<'a> CompileState<'a> {
                 )));
             }
         };
-        self.apply_compiled_patch(&target, operation)
+        self.apply_compiled_patch(&target, &at, operation)
     }
 
-    fn apply_compiled_patch(&mut self, target: &str, operation: CompiledPatch) -> Result<()> {
-        let (node, depth) = find_node_mut(&mut self.tree, target).ok_or_else(|| {
-            ProfileError::MissingPatchTarget {
-                target: target.to_owned(),
-            }
-        })?;
+    fn apply_compiled_patch(
+        &mut self,
+        target: &str,
+        at: &NodeSlot,
+        operation: CompiledPatch,
+    ) -> Result<()> {
+        let node = at.resolve(&mut self.tree);
         if let Some(origins) = &mut self.origins {
             let origin = origins
                 .nodes
@@ -1725,7 +1830,7 @@ impl<'a> CompileState<'a> {
             match &operation {
                 CompiledPatch::Config { .. } => origin.config_from = Some(self.current_layer),
                 CompiledPatch::Enabled(_) => origin.enabled_from = self.current_layer,
-                CompiledPatch::Isolation(_) | CompiledPatch::Append(_) => {}
+                CompiledPatch::Isolation(_) => {}
             }
         }
         match node {
@@ -1736,7 +1841,7 @@ impl<'a> CompileState<'a> {
                     plugin.config_bytes = bytes;
                 }
                 CompiledPatch::Enabled(enabled) => plugin.enabled = enabled,
-                CompiledPatch::Isolation(_) | CompiledPatch::Append(_) => {
+                CompiledPatch::Isolation(_) => {
                     return Err(ProfileError::InvalidProgram(format!(
                         "plugin patch `{target}` has a group-only operation"
                     )));
@@ -1750,14 +1855,6 @@ impl<'a> CompileState<'a> {
                 }
                 CompiledPatch::Enabled(enabled) => group.enabled = enabled,
                 CompiledPatch::Isolation(isolation) => group.isolation = isolation,
-                CompiledPatch::Append(nodes) => {
-                    check_append_depth(
-                        &nodes,
-                        depth + 1,
-                        self.compiler.limits.maximum_group_depth,
-                    )?;
-                    group.children.extend(nodes);
-                }
             },
         }
         Ok(())
@@ -1924,23 +2021,25 @@ impl<'a> CompileState<'a> {
                         resource: "Profile nodes",
                         maximum: self.compiler.limits.maximum_nodes,
                     })?;
-            self.instance_ids.reserve(count);
+            self.positions.reserve(count);
         }
         Ok(())
     }
 
-    fn register_group(&mut self, id: Cow<'a, str>, depth: usize) -> Result<()> {
+    fn register_group(&mut self, id: Cow<'a, str>, at: NodeSlot) -> Result<GroupSlot> {
+        let group = at.group();
         rsi_counters::observe!(Budgets);
-        if depth > self.compiler.limits.maximum_group_depth {
+        if group.depth > self.compiler.limits.maximum_group_depth {
             return Err(ProfileError::CapacityExceeded {
                 resource: "group depth",
                 maximum: self.compiler.limits.maximum_group_depth,
             });
         }
-        self.register(id, None)
+        self.register(id, None, at)?;
+        Ok(group)
     }
 
-    fn register(&mut self, id: Cow<'a, str>, plugin: Option<&str>) -> Result<()> {
+    fn register(&mut self, id: Cow<'a, str>, plugin: Option<&str>, at: NodeSlot) -> Result<()> {
         if let Some(plugin) = plugin {
             self.validate_identifier("instance", &id)?;
             self.validate_identifier("plugin", plugin)?;
@@ -1959,12 +2058,17 @@ impl<'a> CompileState<'a> {
             );
         }
         rsi_counters::observe!(Verification);
-        if let Some(duplicate) = self.instance_ids.replace(id) {
-            return Err(ProfileError::DuplicateInstance {
-                id: duplicate.into_owned(),
-            });
+        match self.positions.entry(id) {
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(at);
+                Ok(())
+            }
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                Err(ProfileError::DuplicateInstance {
+                    id: entry.key().to_string(),
+                })
+            }
         }
-        Ok(())
     }
 
     fn execute(
@@ -2035,6 +2139,7 @@ impl<'a> CompileState<'a> {
     }
 
     fn finish(self, digest: Sha256) -> Result<ProfileCandidate> {
+        drop(self.positions);
         let mut leaves = Vec::with_capacity(self.tree.len());
         visit_enabled(
             &self.tree,
@@ -2247,36 +2352,6 @@ fn visit_enabled<'a, T>(
                 )?;
             }
             TreeNode::Group(_) | TreeNode::Plugin(_) => {}
-        }
-    }
-    Ok(())
-}
-
-fn find_node_mut<'a>(nodes: &'a mut [TreeNode], target: &str) -> Option<(&'a mut TreeNode, usize)> {
-    for node in nodes {
-        if node.id() == target {
-            return Some((node, 1));
-        }
-        if let TreeNode::Group(group) = node
-            && let Some((found, depth)) = find_node_mut(&mut group.children, target)
-        {
-            return Some((found, depth + 1));
-        }
-    }
-    None
-}
-
-fn check_append_depth(nodes: &[TreeNode], depth: usize, maximum: usize) -> Result<()> {
-    for node in nodes {
-        if let TreeNode::Group(group) = node {
-            rsi_counters::observe!(Budgets);
-            if depth > maximum {
-                return Err(ProfileError::CapacityExceeded {
-                    resource: "group depth",
-                    maximum,
-                });
-            }
-            check_append_depth(&group.children, depth + 1, maximum)?;
         }
     }
     Ok(())
