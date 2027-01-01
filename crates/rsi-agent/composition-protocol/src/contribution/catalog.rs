@@ -41,6 +41,8 @@ pub enum ContributionKind {
     GenerationValidation(Arc<dyn crate::GenerationValidator>),
     /// Staged context, domain and Tool-subset preparation.
     BeforeStep(Arc<dyn super::BeforeStepContributor>),
+    /// Current guidance for the selected Tools, after all filters.
+    ToolInstructions(Arc<dyn super::ToolInstructions>),
     /// Model context input producer.
     Context(Arc<dyn ContextContributor>),
     /// Turn-local observation of direct calls without Domain authority.
@@ -95,9 +97,9 @@ impl ContributionRegistration {
     pub const fn stage(&self) -> ContributionStage {
         match self.kind {
             ContributionKind::GenerationValidation(_) => ContributionStage::GenerationValidation,
-            ContributionKind::Context(_) | ContributionKind::BeforeStep(_) => {
-                ContributionStage::BeforeStep
-            }
+            ContributionKind::Context(_)
+            | ContributionKind::BeforeStep(_)
+            | ContributionKind::ToolInstructions(_) => ContributionStage::BeforeStep,
             ContributionKind::PostTool(..) | ContributionKind::ToolAdvice(_) => {
                 ContributionStage::AfterTools
             }

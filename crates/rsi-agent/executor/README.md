@@ -37,8 +37,10 @@ and capacity failures interrupt the Turn; invalid durable state remains fatal.
 Only candidate content or Context reconstruction errors reject the candidate while
 continuing with the previous pin.
 
-Native prompt assembly follows ordinary BeforeStep callbacks and their Tool
-intersection, but precedes final input preparation. It includes Header/persona once,
+After intersecting the BeforeStep filters, Executor runs the
+[Tool instruction contributors](../composition-protocol/README.md#staged-beforestep-contributions)
+under the same deadline and instruction limits. They see the same selection
+as native prompt assembly, which precedes final input preparation. It includes Header/persona once,
 merges native and opted-in external `NamedPromptSection` entries, records
 `StepPrompt::Assembled` together with per-contributor SHA-256 `attributed_digests`
 (at most 64 entries), and contributes runtime context to the same complete

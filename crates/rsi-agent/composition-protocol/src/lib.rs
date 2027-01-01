@@ -58,9 +58,9 @@ pub use contribution::{
     DraftPublicationReceipt, ForkTransform, ForkTransformContext, MAXIMUM_AGENT_CONTRIBUTIONS,
     MAXIMUM_CONTRIBUTION_INPUT_BYTES, MAXIMUM_CONTRIBUTION_INPUTS, PostToolContributor,
     PostToolScope, Publication, PublicationObserver, PublicationReceipt, SettledToolCall,
-    StepToolFilter, ToolAdvice, ToolAdvisor, ToolPolicy, ToolPolicyDecision, ToolPolicyRequest,
-    ToolPolicyScope, ToolSettlement, ToolSettlementContext, ToolSettlementContributor,
-    ToolSettlementScope,
+    StepToolFilter, ToolAdvice, ToolAdvisor, ToolInstructions, ToolPolicy, ToolPolicyDecision,
+    ToolPolicyRequest, ToolPolicyScope, ToolSettlement, ToolSettlementContext,
+    ToolSettlementContributor, ToolSettlementScope,
 };
 pub use domain::{
     DomainBaseline, DomainBinding, DomainCatalog, DomainCatalogBuilder, DomainDefinition,

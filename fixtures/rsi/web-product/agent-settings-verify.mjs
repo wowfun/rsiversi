@@ -39,8 +39,9 @@ try {
     async onRequest(body, turn) {
       const tools = (body.tools ?? []).map(t => t.function);
       const program = tools.find(tool => tool.name === 'run_code');
-      const guidance = body.messages.filter(m => m.role === 'system').flatMap(m => m.content)
-        .find(block => block.text?.includes('For run_code,'))?.text;
+      const system = body.messages.filter(m => m.role === 'system').flatMap(m => m.content);
+      const has = text => system.some(block => block.text?.includes(text));
+      const guidance = system.find(block => block.text?.includes('For run_code,'))?.text;
       assert.equal(!!guidance, !!program);
       if (program) {
         assert.equal(guidance.includes('content[0].text'), !!program.parameters.$defs?.read);
@@ -50,7 +51,9 @@ try {
       }
       const direct = name => tools.some(tool => tool.name === name);
       const history = direct('history_search') || !!program?.parameters?.$defs?.history_search;
-      catalog.push({prompt:turn.prompt, history, program:!!program, read:direct('read'), write:direct('write')});
+      catalog.push({prompt:turn.prompt, history, program:!!program, read:direct('read'), write:direct('write'),
+        depth:has('Delegation depth'), role:has('Check data assumptions'),
+        emptyRoles:has('No definitions listed.')});
       if (!turn.completedTool && ['Enable search', 'Disable search'].includes(turn.prompt)) {
         await settings('rsi.history', {agent_search_enabled:turn.prompt === 'Enable search'});
       }
@@ -99,11 +102,22 @@ try {
     assert.deepEqual(rows.map(r => r.history), expected);
   }
   const model = {deployment:'fixture', model:'fixture-model'};
-  await settings('rsi.subagent', {enabled:true, allow_parent_model:true});
+  assert(!catalog.some(row => row.emptyRoles), 'empty role catalog should not add prompt text');
+  const roles = join(service.workspace,'.agents','agents');
+  await mkdir(roles,{recursive:true});
+  await writeFile(join(roles,'review.md'),'---\ndescription: Check data assumptions\n---\nRead the evidence.');
+  await settings('rsi.subagent',{max_depth:0});
+  await turn('Depth disabled');
+  const disabled = catalog.filter(r => r.prompt === 'Depth disabled');
+  assert(disabled.length && disabled.every(r => r.depth && !r.role));
+  await settings('rsi.subagent', {enabled:true, allow_parent_model:true, max_depth:1});
   const models = await turn('Authorized routes', {name:'list_subagent_models', input:{}});
   assert.deepEqual(models.find(e => e.type === 'tool_result').result.value.models, [model]);
   const child = await turn('Explicit model', {name:'subagent', input:{model,task_name:'sample',message:'Check the sample'}});
   assert(child.some(e => e.type === 'tool_result' && e.result.value.session_id));
+  assert(catalog.some(r=>r.prompt==='Explicit model' && r.role && !r.depth));
+  await waitUntil(()=>catalog.some(r=>r.prompt==='Check the sample'),'child provider request');
+  assert(catalog.filter(r=>r.prompt==='Check the sample').every(r=>r.depth && !r.role));
   await settings('rsi.subagent', {enabled:false});
   await page.reload();
   await waitForWorkbench(page);
@@ -116,7 +130,8 @@ try {
   await page.getByRole('button', {name:'Leave plan mode'}).waitFor();
   const plan = await turn('Read during plan');
   assert(plan.some(e => e.type === 'tool_result' && e.result.content[0].text.includes('L1: verified')));
-  assert(catalog.filter(r => r.prompt === 'Read during plan').every(r => !r.program && r.read && !r.write));
+  const planned = catalog.filter(r => r.prompt === 'Read during plan');
+  assert(planned.length && planned.every(r => !r.program && r.read && !r.write && !r.role && !r.depth));
   await turn('Denied writer', read, {name:'write', input:{file_path:'forbidden',content:'no'}});
   await turn('Denied program', read, {name:'run_code', input:{description:'test',code:'await tools.write({file_path:"forbidden",content:"no"})'}});
   assert(!existsSync(join(service.workspace,'forbidden')));

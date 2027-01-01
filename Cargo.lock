@@ -5507,6 +5507,7 @@ dependencies = [
  "rsi-ai-protocol",
  "rsi-execution",
  "rsi-meta",
+ "rsi-settings-protocol",
  "rsi-tools-protocol",
  "rsi-user-questions-protocol",
  "serde",

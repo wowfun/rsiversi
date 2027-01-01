@@ -84,8 +84,15 @@ contracts. Model delegations return ordinary child Completions.
 
 The [workspace definition source](../workspace-context/README.md#agent-definition-files)
 owns file discovery, precedence and syntax. Inline/file name conflicts are errors. File edits affect the next fresh spawn, including in existing Sessions.
-Each new model request series receives a current bounded catalog through
-`BeforeStep.instructions`. Its successful observation, Human mention guidance or
+Only a final Step selection containing `subagent` or `subagent_fork` needs role
+guidance. At the [delegation depth limit](../kernel/README.md), the guidance
+asks the Agent to complete the task directly. Neither case of unavailable
+delegation needs workspace discovery or a mention scan. Otherwise each
+new model request series receives the current nonempty catalog through
+[Tool instructions](../composition-protocol/README.md#staged-beforestep-contributions).
+An empty listing contributes nothing. The
+Kernel still decides fresh spawn admission against live Settings.
+The catalog, Human mention guidance or
 catalog-unavailable diagnostic replaces the preceding Step's guidance instead of
 appending a historical context input. The prepared instruction retains its
 producer identity, participates in existing Step bounds and checkpoint recovery,

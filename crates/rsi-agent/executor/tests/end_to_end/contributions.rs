@@ -131,6 +131,22 @@ async fn filtered_or_delegated_steps_without_the_coordinator_call_remaining_tool
     }
 }
 
+#[derive(Debug)]
+struct SelectedGuidance;
+#[async_trait]
+impl rsi_agent_composition_protocol::ToolInstructions for SelectedGuidance {
+    async fn instructions(
+        &self,
+        _: &ContributionContext,
+        _: &[rsi_agent_session_protocol::SessionFact],
+        selected: &[rsi_agent_session_protocol::StepToolName],
+        _: CancellationToken,
+    ) -> ContributionResult<String> {
+        assert!(selected.is_empty(), "both Tool filters should apply");
+        Ok("Answer without Tools.".into())
+    }
+}
+
 #[tokio::test]
 async fn before_step_subset_is_durable_and_excludes_provider_hallucinated_tools() {
     for (names, valid) in [
@@ -151,6 +167,11 @@ async fn before_step_subset_is_durable_and_excludes_provider_hallucinated_tools(
         let callbacks = install(
             &stack,
             vec![
+                ContributionRegistration::new(
+                    ContributionId::new("fixture.guidance").unwrap(),
+                    -1,
+                    ContributionKind::ToolInstructions(Arc::new(SelectedGuidance)),
+                ),
                 ContributionRegistration::new(
                     ContributionId::new("fixture.subset").unwrap(),
                     0,
@@ -220,6 +241,10 @@ async fn before_step_subset_is_durable_and_excludes_provider_hallucinated_tools(
         )));
         if valid {
             assert_eq!(exclude.sampled.load(Ordering::Acquire), 1);
+            assert!(facts.iter().any(|fact| matches!(fact.body(),
+                SessionFactBody::StepPrepared { prompt: Some(prompt), names, .. }
+                if names.is_empty() && prompt.sections().iter().any(|section| section.producer.as_str() == "fixture.guidance" && section.text == "Answer without Tools.")
+            )));
             assert!(language.requests.lock().unwrap()[0].tools().is_empty());
         } else {
             assert_eq!(language.starts.load(Ordering::Acquire), 0);

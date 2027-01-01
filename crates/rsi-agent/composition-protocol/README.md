@@ -695,6 +695,12 @@ preset. Executor applies all filters to the original list by intersection.
 No filter can introduce an absent Tool. An empty positive selection
 disables every Tool. Retries reuse the admitted set.
 
+Native `ToolInstructions` contributors render guidance for that final set.
+They receive the captured context, pending input and sorted selected names
+after all filters. Their only output is current Step text. Empty text omits
+the section. Their priority orders them among these contributors. An input
+rejection skips this work.
+
 Executor commits the complete stage, including `StepPrepared`, atomically
 with domain proposals before acknowledging staged process state. Observers share
 the same exact publication contract as Tool settlement: canonical Facts and

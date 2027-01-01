@@ -227,6 +227,19 @@ pub trait BeforeStepContributor: fmt::Debug + Send + Sync + 'static {
     ) -> ContributionResult<BeforeStepOutput>;
 }
 
+/// Current Step guidance derived from the final Tool selection.
+#[async_trait]
+pub trait ToolInstructions: fmt::Debug + Send + Sync + 'static {
+    /// Runs after all filters. Empty text contributes no section.
+    async fn instructions(
+        &self,
+        context: &ContributionContext,
+        pending: &[SessionFact],
+        selected: &[StepToolName],
+        cancellation: CancellationToken,
+    ) -> ContributionResult<String>;
+}
+
 /// The Executor transfers the exact published Facts in model or program order.
 #[derive(Debug)]
 pub enum SettledToolCall {

@@ -18,6 +18,7 @@ async-trait.workspace = true
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-turn-protocol = { path = "../turn-protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
+rsi-settings-protocol = { path = "../../rsi-settings/protocol" }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 serde.workspace = true
 serde_json.workspace = true

@@ -1,9 +1,8 @@
 //! A single definition source for model discovery, human previews and named spawn.
 use super::*;
 use rsi_agent_composition_protocol::{
-    BeforeStepContext, BeforeStepContributor, BeforeStepOutput, ContributionContext,
-    ContributionError, ContributionKind, ContributionRegistrarContract, ContributionRegistration,
-    ContributionResult, SessionResourceReader,
+    ContributionContext, ContributionError, ContributionKind, ContributionRegistrarContract,
+    ContributionRegistration, ContributionResult, SessionResourceReader, ToolInstructions,
 };
 use rsi_agent_session_protocol::{
     ContributionId, ModelSelection, SessionFact, SessionHeader, SessionResourceDescriptor,
@@ -21,6 +20,7 @@ pub(super) struct Definitions {
     source: Arc<dyn WorkspaceContext>,
     inline: Arc<[DelegationRole]>,
     mentions: MentionHistory,
+    subagents: Option<Arc<dyn rsi_settings_protocol::SettingsScope>>,
 }
 const INLINE_SOURCE: &str = "inline role configuration";
 
@@ -51,6 +51,10 @@ impl Definitions {
         let source = Arc::new(Self {
             source: plan.local::<WorkspaceContextContract>()?,
             inline,
+            subagents: plan
+                .context()
+                .lookup_local::<rsi_settings_protocol::SettingsContract>()
+                .and_then(|registry| registry.scope("rsi.subagent").ok()),
             mentions: MentionHistory::default(),
         });
         let registrar = plan.local::<ContributionRegistrarContract>()?;
@@ -61,7 +65,7 @@ impl Definitions {
                 ContributionRegistration::new(
                     ContributionId::new("rsi.available-agents").expect("static ID"),
                     10,
-                    ContributionKind::BeforeStep(source.clone()),
+                    ContributionKind::ToolInstructions(source.clone()),
                 ),
             )
             .map_err(|e| MetaError::Activation(e.to_string()))?;
@@ -318,14 +322,32 @@ impl SessionResourceReader for Definitions {
     }
 }
 #[async_trait]
-impl BeforeStepContributor for Definitions {
-    async fn prepare(
+impl ToolInstructions for Definitions {
+    async fn instructions(
         &self,
-        context: &BeforeStepContext<'_>,
+        context: &ContributionContext,
+        pending: &[SessionFact],
+        selected: &[rsi_agent_session_protocol::StepToolName],
         cancellation: CancellationToken,
-    ) -> ContributionResult<BeforeStepOutput> {
-        let pending = context.pending;
-        let context = context.captured;
+    ) -> ContributionResult<String> {
+        if !["subagent", "subagent_fork"]
+            .iter()
+            .any(|name| rsi_agent_session_protocol::step_tool_index(selected, name).is_some())
+        {
+            return Ok(String::new());
+        }
+        let depth = context.header.agent_path().depth();
+        let limit = self
+            .subagents
+            .as_ref()
+            .and_then(|scope| scope.get().ok())
+            .and_then(|settings| settings.value["max_depth"].as_u64())
+            .unwrap_or(rsi_agent_turn_protocol::SubagentModelPolicy::DEFAULT.max_depth as u64);
+        if depth as u64 >= limit {
+            return Ok(format!(
+                "Delegation depth {depth} has reached the limit of {limit}. Do the work directly without spawning another agent."
+            ));
+        }
         let entries = match self
             .load(
                 context.working_coordinates(),
@@ -340,20 +362,17 @@ impl BeforeStepContributor for Definitions {
                 return Err(error);
             }
             Err(error) => {
-                return Ok(BeforeStepOutput {
-                    instructions: format!(
-                        "Agent catalog unavailable: {error}. Fresh spawn must validate its selected definition."
-                    ),
-                    ..BeforeStepOutput::default()
-                });
+                return Ok(format!(
+                    "Agent catalog unavailable: {error}. Fresh spawn must validate its selected definition."
+                ));
             }
         };
+        if entries.is_empty() {
+            return Ok(String::new());
+        }
         let mut text = String::from(
             "Available subagents (bounded listing; exact names outside the listing can also resolve):\n",
         );
-        if entries.is_empty() {
-            text.push_str("No definitions listed.\n");
-        }
         let names = if entries.iter().any(|entry| entry.available) {
             Some(self.mentions.read(context, pending, cancellation).await?)
         } else {
@@ -390,7 +409,7 @@ impl BeforeStepContributor for Definitions {
                 }
             }
         }
-        text.push_str("\nDelegate with subagent or subagent_fork and set role to the exact name. The definition is resolved when a new child is admitted. Human @name requests should be delegated by you; orchestrate and summarize the child's result.\n");
+        text.push_str("\nWhen delegation is allowed, use the exact role name. For a human @name request, delegate the requested work and summarize the result.\n");
         if !mentions.is_empty() {
             let _ = writeln!(
                 text,
@@ -398,10 +417,7 @@ impl BeforeStepContributor for Definitions {
                 serde_json::to_string(&mentions).map_err(error)?
             );
         }
-        Ok(BeforeStepOutput {
-            instructions: text,
-            ..BeforeStepOutput::default()
-        })
+        Ok(text)
     }
 }
 
@@ -412,42 +428,34 @@ mod tests {
         definitions: &Definitions,
         context: &ContributionContext,
         pending: &[SessionFact],
-    ) -> ContributionResult<BeforeStepOutput> {
-        let selection = ModelSelection {
-            model: context.header.settings().default_model().clone(),
-            reasoning_effort: None,
-        };
+    ) -> ContributionResult<String> {
+        offer(
+            definitions,
+            context,
+            pending,
+            &[rsi_agent_session_protocol::StepToolName::new("subagent").unwrap()],
+        )
+        .await
+    }
+
+    async fn offer(
+        definitions: &Definitions,
+        context: &ContributionContext,
+        pending: &[SessionFact],
+        tools: &[rsi_agent_session_protocol::StepToolName],
+    ) -> ContributionResult<String> {
         let output = definitions
-            .prepare(
-                &BeforeStepContext {
-                    selection: &selection,
-                    producer: &ContributionId::new("rsi.available-agents").unwrap(),
-                    previous_input_at_ms: None,
-                    captured: context,
-                    pending,
-                    previous: None,
-                    request_id: &rsi_agent_session_protocol::DomainRequestId::new("catalog")
-                        .unwrap(),
-                    tools: &[],
-                },
-                CancellationToken::new(),
-            )
+            .instructions(context, pending, tools, CancellationToken::new())
             .await?;
-        assert!(
-            output.contribution.inputs.is_empty(),
-            "current catalog must not append history"
-        );
-        assert!(output.contribution.domains.is_empty());
-        assert!(output.publications.is_empty());
-        assert!(output.decision.is_none());
-        assert!(output.tools.is_none());
-        rsi_agent_session_protocol::validate_step_instructions(&[
-            rsi_agent_session_protocol::StepInstruction {
-                producer: ContributionId::new("rsi.available-agents").unwrap(),
-                text: output.instructions.clone(),
-            },
-        ])
-        .expect("the full supported catalog fits the current instruction budget");
+        if !output.is_empty() {
+            rsi_agent_session_protocol::validate_step_instructions(&[
+                rsi_agent_session_protocol::StepInstruction {
+                    producer: ContributionId::new("rsi.available-agents").unwrap(),
+                    text: output.clone(),
+                },
+            ])
+            .expect("the full supported catalog fits the current instruction budget");
+        }
         Ok(output)
     }
     #[derive(Debug)]
@@ -552,6 +560,7 @@ mod tests {
                 .unwrap(),
             ),
             inline: Arc::default(),
+            subagents: None,
             mentions: MentionHistory::default(),
         };
         let fact = rsi_agent_session_protocol::SessionFact::new(
@@ -597,7 +606,7 @@ mod tests {
         .unwrap();
         let initial = std::slice::from_ref(facts.1[0].as_ref());
         let output = prepare(&definitions, &context, initial).await.unwrap();
-        assert!(output.instructions.contains("Human input: [\"review\"]"));
+        assert!(output.contains("Human input: [\"review\"]"));
         assert!(
             facts.0.lock().unwrap().is_empty(),
             "current inputs need no I/O"
@@ -606,8 +615,8 @@ mod tests {
         for horizon in [3, 3, 4, 2] {
             context.horizon.fact_seq = horizon;
             let output = prepare(&definitions, &context, &[]).await.unwrap();
-            assert!(output.instructions.contains("first review description"));
-            assert!(output.instructions.contains("Human input: [\"review\"]"));
+            assert!(output.contains("first review description"));
+            assert!(output.contains("Human input: [\"review\"]"));
             assert_eq!(
                 *definitions.mentions.0.lock().unwrap().back().unwrap().names,
                 BTreeSet::from(["later".into(), "review".into()])
@@ -688,21 +697,16 @@ mod tests {
         )
         .unwrap();
         let output = prepare(&definitions, &context, &[]).await.unwrap();
-        assert!(output.instructions.contains("changed review description"));
-        assert!(!output.instructions.contains("first review description"));
-        assert!(
-            output
-                .instructions
-                .contains("Human input: [\"later\",\"review\"]")
-        );
+        assert!(output.contains("changed review description"));
+        assert!(!output.contains("first review description"));
+        assert!(output.contains("Human input: [\"later\",\"review\"]"));
         std::fs::remove_file(&review).unwrap();
         let output = prepare(&definitions, &context, &[]).await.unwrap();
-        assert!(!output.instructions.contains("review description"));
-        assert!(output.instructions.contains("Human input: [\"later\"]"));
+        assert!(!output.contains("review description"));
+        assert!(output.contains("Human input: [\"later\"]"));
         std::fs::remove_file(&later).unwrap();
         let output = prepare(&definitions, &context, &[]).await.unwrap();
-        assert!(output.instructions.contains("No definitions listed."));
-        assert!(!output.instructions.contains("Explicit Agent mentions"));
+        assert!(output.is_empty());
         definitions.mentions.0.lock().unwrap().clear();
         facts.0.lock().unwrap().clear();
         prepare(&definitions, &context, &[]).await.unwrap();
@@ -710,7 +714,7 @@ mod tests {
         assert!(facts.0.lock().unwrap().is_empty());
         std::fs::write(&review, "---\ndescription: restored\n---\nPersona").unwrap();
         let restored = prepare(&definitions, &context, &[]).await.unwrap();
-        assert!(restored.instructions.contains("Human input: [\"review\"]"));
+        assert!(restored.contains("Human input: [\"review\"]"));
         assert_eq!(*facts.0.lock().unwrap(), [0]);
         for index in 0..40 {
             context.turn_id = TurnId::new(format!("turn-{index}")).unwrap();
@@ -769,6 +773,7 @@ mod tests {
             fault: std::sync::Mutex::new(None),
         });
         let definitions = Definitions {
+            subagents: None,
             mentions: MentionHistory::default(),
             source: source.clone(),
             inline: (0..32)
@@ -844,6 +849,30 @@ mod tests {
             domains: Arc::new([]),
             facts: Arc::new(MentionFacts::default()),
         };
+        let before = source.calls.load(std::sync::atomic::Ordering::SeqCst);
+        let restricted = offer(
+            &definitions,
+            &context,
+            &[],
+            &[rsi_agent_session_protocol::StepToolName::new("read").unwrap()],
+        )
+        .await
+        .unwrap();
+        assert!(restricted.is_empty());
+        assert_eq!(
+            source.calls.load(std::sync::atomic::Ordering::SeqCst),
+            before
+        );
+        let fork = offer(
+            &definitions,
+            &context,
+            &[],
+            &[rsi_agent_session_protocol::StepToolName::new("subagent_fork").unwrap()],
+        )
+        .await
+        .unwrap();
+        assert!(fork.contains("inline-0"));
+        assert!(!fork.contains("with subagent or"));
         for fault in [
             rsi_agent_workspace_context::WorkspaceContextError::Capacity,
             rsi_agent_workspace_context::WorkspaceContextError::Closed,
@@ -873,25 +902,19 @@ mod tests {
                 assert!(matches!(spawn, Err(TurnError::ShuttingDown)));
             } else {
                 let output = result.unwrap();
-                assert!(
-                    output
-                        .instructions
-                        .starts_with("Agent catalog unavailable:")
-                );
-                assert!(!output.instructions.contains("Available subagents"));
+                assert!(output.starts_with("Agent catalog unavailable:"));
+                assert!(!output.contains("Available subagents"));
                 assert!(matches!(spawn, Err(TurnError::Invalid(_))));
             }
         }
         *source.fault.lock().unwrap() = None;
         let output = prepare(&definitions, &context, &[]).await.unwrap();
-        assert!(output.instructions.contains("Available subagents"));
-        assert!(!output.instructions.contains("Agent catalog unavailable:"));
-        assert_eq!(
-            output.instructions.matches(&maximum_description).count(),
-            32
-        );
+        assert!(output.contains("Available subagents"));
+        assert!(!output.contains("Agent catalog unavailable:"));
+        assert_eq!(output.matches(&maximum_description).count(), 32);
         std::fs::write(root.join("role-32.md"), "not YAML frontmatter").unwrap();
         let collision = Definitions {
+            subagents: None,
             mentions: MentionHistory::default(),
             source: definitions.source,
             inline: [DelegationRole {

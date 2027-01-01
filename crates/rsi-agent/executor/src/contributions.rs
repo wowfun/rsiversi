@@ -442,6 +442,9 @@ impl Driver {
         let record_tools = native_prompt.is_some()
             || merges_external_prompt
             || prepares_tools
+            || entries
+                .iter()
+                .any(|entry| matches!(entry.kind(), ContributionKind::ToolInstructions(_)))
             || composition.request_tool_view().is_some();
         let mut offered = Vec::<StepToolName>::new();
         if record_tools {
@@ -463,6 +466,18 @@ impl Driver {
             .cloned()
             .into_iter()
             .collect::<Vec<_>>();
+        let mut instruct = |producer: &ContributionId, text: String| -> ContributionResult<()> {
+            if text.is_empty() {
+                return Ok(());
+            }
+            instructions.push(rsi_agent_session_protocol::StepInstruction {
+                producer: producer.clone(),
+                text,
+            });
+            rsi_agent_session_protocol::validate_step_instructions(&instructions).map_err(|error| {
+                rsi_agent_composition_protocol::ContributionError::Invalid(error.to_string())
+            })
+        };
         let mut previous: Option<rsi_agent_session_protocol::StepInputDecision> = None;
         if !matches!(&snapshot, StepSnapshot::Callbacks(context) if context.horizon.fact_seq == fold.through_seq())
         {
@@ -478,6 +493,7 @@ impl Driver {
                     break;
                 }
                 let previous_input_at_ms = match entry.kind() {
+                    ContributionKind::ToolInstructions(_) => continue,
                     ContributionKind::BeforeStep(_) => {
                         fold.previous_context_input_at_ms(entry.id())
                     }
@@ -523,22 +539,7 @@ impl Driver {
                                     }
                                     previous = Some(decision);
                                 }
-                                if !output.instructions.is_empty() {
-                                    instructions.push(
-                                        rsi_agent_session_protocol::StepInstruction {
-                                            producer: entry.id().clone(),
-                                            text: output.instructions,
-                                        },
-                                    );
-                                    rsi_agent_session_protocol::validate_step_instructions(
-                                        &instructions,
-                                    )
-                                    .map_err(|error| {
-                                        rsi_agent_composition_protocol::ContributionError::Invalid(
-                                            error.to_string(),
-                                        )
-                                    })?;
-                                }
+                                instruct(entry.id(), output.instructions)?;
                                 if let Some(filter) = output.tools {
                                     filters.push(filter);
                                 }
@@ -547,7 +548,8 @@ impl Driver {
                             ContributionKind::Context(callback) => {
                                 callback.contribute(context, claims, run.token.clone()).await
                             }
-                            ContributionKind::PostTool(..)
+                            ContributionKind::ToolInstructions(_)
+                            | ContributionKind::PostTool(..)
                             | ContributionKind::ToolAdvice(_)
                             | ContributionKind::GenerationValidation(_)
                             | ContributionKind::ToolPolicy(..)
@@ -584,14 +586,35 @@ impl Driver {
         if !filters.is_empty() {
             offered.retain(|name| filters.iter().all(|filter| filter.admits(name.as_str())));
         }
+        let accepted = previous
+            .as_ref()
+            .is_none_or(|decision| decision.messages().is_some());
+        if accepted && let StepSnapshot::Callbacks(context) = &snapshot {
+            for entry in entries {
+                let ContributionKind::ToolInstructions(render) = entry.kind() else {
+                    continue;
+                };
+                let producer = entry.id();
+                let result = run
+                    .callback(producer, async {
+                        let text = render
+                            .instructions(context, claims, &offered, run.token.clone())
+                            .await?;
+                        instruct(producer, text)
+                    })
+                    .await;
+                if let Err(error) = result {
+                    super::tool_settlement::notify_publications(&mut publications, None).await?;
+                    return Err(error);
+                }
+            }
+        }
         let mut prompt = rsi_agent_session_protocol::StepPrompt::AppendToHeader {
             sections: instructions,
         };
         let mut order = ToolOrder::Registered;
         if let Some((assembler, scope)) = native_prompt
-            && previous
-                .as_ref()
-                .is_none_or(|decision| decision.messages().is_some())
+            && accepted
         {
             let producer = ContributionId::new("rsi.prompt-assembly").expect("static producer");
             let previous_runtime = fold.runtime_context();
@@ -627,11 +650,7 @@ impl Driver {
                     return Err(error);
                 }
             }
-        } else if merges_external_prompt
-            && previous
-                .as_ref()
-                .is_none_or(|decision| decision.messages().is_some())
-        {
+        } else if merges_external_prompt && accepted {
             let producer = ContributionId::new("rsi.prompt-assembly").expect("static producer");
             let result = run
                 .callback(&producer, async {
