@@ -15,6 +15,7 @@ rsi-counters.workspace = true
 rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-ui = { path = "../ui" }
 rsi-meta = { path = "../../rsi-meta/core" }
+async-stream.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
 serde.workspace = true

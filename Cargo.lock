@@ -8787,6 +8787,7 @@ name = "rsi-ui-api"
 version = "0.0.1"
 dependencies = [
  "arrayvec",
+ "async-stream",
  "async-trait",
  "futures-util",
  "rsi-api",

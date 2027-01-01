@@ -1,20 +1,16 @@
 use crate::{
     Item, Observe, UiBinding,
-    state::{Displayed, Presentation, Session, State, key, name, scope},
+    state::{Presentation, Session, State, Ticket, key, name, scope},
     ui_error,
 };
-use futures_util::{FutureExt as _, Stream, StreamExt as _, stream::FuturesUnordered};
+use futures_util::{StreamExt as _, stream::FuturesUnordered};
 use rsi_api_protocol::{
-    ApiContext, ApiError, ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream, Result,
+    ApiContext, ApiError, ApiMessage, ApiOutput, ApiResponseCapacity, ApiStream, ByteBudget, Result,
 };
-use std::{
-    collections::BTreeSet,
-    pin::Pin,
-    sync::{Arc, Mutex},
-    task::{Context, Poll},
-};
-use tokio::sync::{OwnedSemaphorePermit, mpsc, oneshot};
-use tokio_util::sync::CancellationToken;
+use rsi_counters::Mutex;
+use std::sync::{Arc, OnceLock, atomic::Ordering};
+use tokio::sync::{Notify, OwnedSemaphorePermit, watch};
+use tokio_util::task::task_tracker::TaskTrackerToken;
 
 impl State {
     pub fn observe(
@@ -32,7 +28,7 @@ impl State {
             name(&selection.bundle)?;
             name(&selection.surface)?;
         }
-        let ApiResponseCapacity::Subscription { .. } = &capacity else {
+        let ApiResponseCapacity::Subscription { budget, maximum } = capacity else {
             return Err(ApiError::Unavailable);
         };
         let slot = self
@@ -41,8 +37,7 @@ impl State {
             .try_acquire_owned()
             .map_err(|_| ApiError::Capacity)?;
         let session = Arc::new(Session {
-            presentations: Mutex::new(Vec::new()),
-            changed: tokio::sync::Notify::new(),
+            selections: request.selections.iter().map(|_| OnceLock::new()).collect(),
             stop: self.stop.child_token(),
         });
         let key = key(&context.origin, &request.application)?;
@@ -60,78 +55,108 @@ impl State {
             }
             sessions.insert(key.clone(), Arc::downgrade(&session));
         }
-        let (sender, receiver) = mpsc::channel(1);
-        let (terminal, end) = oneshot::channel();
-        let stream = Forwarded {
-            receiver: Some(receiver),
-            terminal: Some(end),
-            stop: session.stop.clone(),
-        };
-        let state = self.clone();
-        let token = self.tasks.token();
-        self.execution.spawn_detached(async move {
-            let (_slot, _token): (OwnedSemaphorePermit, _) = (slot, token);
-            let mut bindings = Vec::new();
-            let revoked = context.origin.revoked_token().cloned().unwrap_or_default();
-            let mut result = tokio::select! {
-                biased;
-                () = session.stop.cancelled() => Ok(()),
-                () = context.retiring.cancelled() => Err(ApiError::ShuttingDown),
-                () = revoked.cancelled() => Err(ApiError::Unauthorized),
-                result = std::panic::AssertUnwindSafe(state.produce(&session, &context, request, &sender, capacity, &mut bindings)).catch_unwind() => result.unwrap_or(Err(ApiError::Backend("UI target or observation panicked".into()))),
-            };
-            session.stop.cancel();
-            let presentations = std::mem::take(&mut *session.presentations.lock().expect("UI presentations poisoned"));
-            for presentation in presentations { if let Err(error) = presentation.lease.close().await { state.failed.store(true, std::sync::atomic::Ordering::Release); result = Err(ui_error(&error)); } }
-            for binding in bindings { if let Err(error) = binding.close().await { state.failed.store(true, std::sync::atomic::Ordering::Release); result = Err(error); } }
-            state.sessions.lock().expect("UI applications poisoned").remove(&key);
-            drop(sender);
-            let _ = terminal.send(result);
-        });
-        Ok(ApiOutput::Stream(ApiStream::new(stream)))
+        let owner = Owner(Some(Observation {
+            state: self.clone(),
+            session,
+            key,
+            bindings: Vec::with_capacity(request.selections.len()),
+            _slot: slot,
+            _token: self.tasks.token(),
+        }));
+        Ok(ApiOutput::Stream(ApiStream::new(
+            owner.stream(context, request, budget, maximum),
+        )))
     }
-    async fn bind_selections(
-        &self,
-        session: &Session,
-        context: &ApiContext,
-        request: Observe,
-        bindings: &mut Vec<UiBinding>,
-    ) -> Result<()> {
-        for selection in request.selections {
+}
+
+struct Selection<'a> {
+    index: usize,
+    presentation: &'a Presentation,
+    status: watch::Receiver<rsi_ui::PresentationStatus>,
+}
+impl Selection<'_> {
+    async fn changed(mut self) -> Result<Self> {
+        tokio::select! {
+            biased;
+            () = self.presentation.settled.notified() => {}
+            result = self.status.changed() => result.map_err(|_| ApiError::Unavailable)?,
+        }
+        // Settlement and publication can be pending together.
+        if self.status.borrow_and_update().stopped {
+            return Err(ApiError::Unavailable);
+        }
+        Ok(self)
+    }
+
+    fn delivery(&self, budget: &ByteBudget, maximum: usize) -> Result<Option<ApiMessage>> {
+        let snapshot = self
+            .presentation
+            .lease
+            .snapshot()
+            .map_err(|error| ui_error(&error))?
+            .ok_or(ApiError::Unavailable)?;
+        let mut shown = self
+            .presentation
+            .displayed
+            .lock()
+            .expect("UI ticket poisoned");
+        if shown.revision == snapshot.revision()
+            && matches!(
+                shown.ticket,
+                Ticket::Available(_) | Ticket::Busy { announced: true }
+            )
+        {
+            return Ok(None);
+        }
+        let revision = snapshot.revision();
+        let ticket = match shown.ticket {
+            Ticket::Busy { .. } => Ticket::Busy { announced: true },
+            _ => Ticket::Available(rsi_ui::fresh_identity("input").map_err(ApiError::Backend)?),
+        };
+        let json = Item::encode(budget, maximum, self.index, snapshot, ticket.value())?;
+        shown.revision = revision;
+        shown.ticket = ticket;
+        Ok(Some(ApiMessage { json, binary: None }))
+    }
+}
+
+// The API driver polls this source only after reserving its one handoff slot.
+// Target cleanup must outlive cancellation even during partial binding.
+struct Observation {
+    state: Arc<State>,
+    session: Arc<Session>,
+    key: crate::state::Key,
+    bindings: Vec<UiBinding>,
+    _slot: OwnedSemaphorePermit,
+    _token: TaskTrackerToken,
+}
+impl Observation {
+    async fn bind(&mut self, context: ApiContext, request: Observe) -> Result<()> {
+        for (slot, selection) in self.session.selections.iter().zip(request.selections) {
             let binding = self
+                .state
                 .binder
                 .bind(
                     context.origin.clone(),
                     selection.scope,
                     &selection.bundle,
                     &selection.surface,
-                    session.stop.clone(),
+                    self.session.stop.clone(),
                 )
                 .await?;
             // Retain each acquired owner before the next fallible operation.
-            bindings.push(binding);
-            let binding = bindings.last().expect("binding just inserted");
-            let lease = Arc::new(
-                binding
-                    .ui
-                    .present_named(&binding.target, &selection.bundle, &selection.surface)
-                    .map_err(|error| ui_error(&error))?,
-            );
-            let presentation = Arc::new(Presentation {
-                identity: lease.identity().clone(),
-                lease,
-                displayed: Mutex::new(Displayed {
-                    revision: 0,
-                    ticket: None,
-                    busy: false,
-                }),
-            });
+            self.bindings.push(binding);
+            let binding = self.bindings.last().expect("binding just inserted");
+            let lease = binding
+                .ui
+                .present_named(&binding.target, &selection.bundle, &selection.surface)
+                .map_err(|error| ui_error(&error))?;
             // Store the lease before awaiting its source, so cancellation joins it.
-            session
-                .presentations
-                .lock()
-                .expect("UI presentations poisoned")
-                .push(presentation.clone());
+            let presentation = slot.get_or_init(|| Presentation {
+                lease,
+                displayed: Mutex::default(),
+                settled: Notify::new(),
+            });
             presentation
                 .lease
                 .ready()
@@ -140,134 +165,85 @@ impl State {
         }
         Ok(())
     }
-    async fn produce(
-        &self,
-        session: &Session,
-        context: &ApiContext,
-        request: Observe,
-        sender: &mpsc::Sender<ApiMessage>,
-        capacity: ApiResponseCapacity,
-        bindings: &mut Vec<UiBinding>,
-    ) -> Result<()> {
-        let ApiResponseCapacity::Subscription { budget, maximum } = capacity else {
-            return Err(ApiError::Unavailable);
-        };
-        self.bind_selections(session, context, request, bindings)
-            .await?;
-        let presentations = session
-            .presentations
+
+    async fn close(self) -> Result<()> {
+        let mut result = Ok(());
+        for presentation in self.session.presentations() {
+            if let Err(error) = presentation.lease.close().await {
+                result = Err(ui_error(&error));
+            }
+        }
+        for binding in self.bindings {
+            if let Err(error) = binding.close().await {
+                result = Err(error);
+            }
+        }
+        if result.is_err() {
+            self.state.failed.store(true, Ordering::Release);
+        }
+        self.state
+            .sessions
             .lock()
-            .expect("UI presentations poisoned")
-            .clone();
-        let mut pending: BTreeSet<usize> = (0..presentations.len()).collect();
-        let mut sent = vec![None; presentations.len()];
-        let mut changes = FuturesUnordered::new();
-        for (index, presentation) in presentations.iter().enumerate() {
-            changes.push(changed(index, presentation.lease.changes()));
-        }
-        loop {
-            if let Some(index) = pending.pop_first() {
-                let permit = sender.reserve().await.map_err(|_| ApiError::Unavailable)?;
-                let presentation = &presentations[index];
-                let snapshot = presentation
-                    .lease
-                    .snapshot()
-                    .map_err(|error| ui_error(&error))?
-                    .ok_or(ApiError::Unavailable)?;
-                let ticket = {
-                    let mut shown = presentation.displayed.lock().expect("UI ticket poisoned");
-                    if shown.revision != snapshot.revision() {
-                        shown.revision = snapshot.revision();
-                        shown.ticket = None;
-                    }
-                    if !shown.busy && shown.ticket.is_none() {
-                        shown.ticket =
-                            Some(rsi_ui::fresh_identity("input").map_err(ApiError::Backend)?);
-                    }
-                    shown.ticket.clone()
-                };
-                let delivery = (snapshot.revision(), ticket.clone());
-                if sent[index].as_ref() == Some(&delivery) {
-                    continue;
-                }
-                let json = Item::encode(&budget, maximum, index, snapshot, ticket.as_deref())?;
-                sent[index] = Some(delivery);
-                permit.send(ApiMessage { json, binary: None });
-                continue;
-            }
-            tokio::select! {
-                () = sender.closed() => return Ok(()),
-                () = session.changed.notified() => { pending.extend(0..presentations.len()); },
-                change = changes.next() => {
-                    let Some((index, receiver, result)) = change else { return Ok(()); };
-                    result?;
-                    pending.insert(index);
-                    changes.push(changed(index, receiver));
-                }
-            }
-        }
+            .expect("UI applications poisoned")
+            .remove(&self.key);
+        result
     }
 }
-async fn changed(
-    index: usize,
-    mut receiver: tokio::sync::watch::Receiver<rsi_ui::PresentationStatus>,
-) -> (
-    usize,
-    tokio::sync::watch::Receiver<rsi_ui::PresentationStatus>,
-    Result<()>,
-) {
-    let result = receiver
-        .changed()
-        .await
-        .map_err(|_| ApiError::Unavailable)
-        .and_then(|()| {
-            if receiver.borrow_and_update().stopped {
-                Err(ApiError::Unavailable)
+
+struct Owner(Option<Observation>);
+impl Owner {
+    fn stream(
+        mut self,
+        context: ApiContext,
+        request: Observe,
+        budget: ByteBudget,
+        maximum: usize,
+    ) -> impl futures_util::Stream<Item = Result<ApiMessage>> {
+        async_stream::stream! {
+            let owner = self.0.as_mut().expect("live observation");
+            let error = if let Err(error) = owner.bind(context, request).await {
+                error
             } else {
-                Ok(())
-            }
-        });
-    (index, receiver, result)
-}
-struct Forwarded {
-    receiver: Option<mpsc::Receiver<ApiMessage>>,
-    terminal: Option<oneshot::Receiver<Result<()>>>,
-    stop: CancellationToken,
-}
-impl Stream for Forwarded {
-    type Item = Result<ApiMessage>;
-    fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        if self.receiver.is_none() {
-            return Poll::Ready(None);
-        }
-        if let Some(terminal) = &mut self.terminal
-            && let Poll::Ready(end) = Pin::new(terminal).poll(cx)
-        {
-            self.terminal = None;
-            if let Err(error) = end.unwrap_or(Err(ApiError::Backend(
-                "UI observation stopped without terminal result".into(),
-            ))) {
-                self.receiver = None;
-                return Poll::Ready(Some(Err(error)));
-            }
-        }
-        match self
-            .receiver
-            .as_mut()
-            .expect("receiver checked")
-            .poll_recv(cx)
-        {
-            Poll::Ready(None) if self.terminal.is_some() => Poll::Pending,
-            Poll::Ready(None) => {
-                self.receiver = None;
-                Poll::Ready(None)
-            }
-            value => value.map(|item| item.map(Ok)),
+                let mut initial = owner.session.presentations().enumerate().map(|(index, presentation)| Selection {
+                    index,
+                    presentation,
+                    status: presentation.lease.changes(),
+                });
+                let mut changes = FuturesUnordered::new();
+                loop {
+                    let selection = match initial.next() {
+                        Some(selection) => selection,
+                        None => match changes.next().await.expect("at least one bound selection") {
+                            Ok(selection) => selection,
+                            Err(error) => break error,
+                        },
+                    };
+                    match selection.delivery(&budget, maximum) {
+                        Ok(Some(message)) => yield Ok(message),
+                        Ok(None) => {}
+                        Err(error) => break error,
+                    }
+                    changes.push(selection.changed());
+                }
+            };
+            let owner = self.0.take().expect("live observation");
+            owner.session.stop.cancel();
+            let execution = owner.state.execution.clone();
+            let result = execution.spawn(owner.close()).await.unwrap_or_else(|_| {
+                Err(ApiError::Backend("UI target cleanup stopped".into()))
+            });
+            yield Err(result.err().unwrap_or(error));
         }
     }
 }
-impl Drop for Forwarded {
+impl Drop for Owner {
     fn drop(&mut self) {
-        self.stop.cancel();
+        if let Some(owner) = self.0.take() {
+            owner.session.stop.cancel();
+            let execution = owner.state.execution.clone();
+            execution.spawn_detached(async move {
+                let _ = owner.close().await;
+            });
+        }
     }
 }

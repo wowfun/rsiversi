@@ -206,6 +206,12 @@ async fn capacity_failure_consumes_ticket_before_ui_admission() {
         Err(ApiError::OutcomeUnknown)
     ));
     assert_eq!(fixture.source.entered.load(Ordering::SeqCst), 8);
+    // Only the rejected selection settled. The other eight actions are still running.
+    let retry = item(&mut stream).await;
+    assert_eq!(retry.selection, shown[8].selection);
+    assert_eq!(retry.snapshot.revision, shown[8].snapshot.revision);
+    assert!(retry.ticket.is_some());
+    assert_ne!(retry.ticket, shown[8].ticket);
     fixture.source.gate.add_permits(8);
     for waiter in waiters {
         waiter.await.unwrap();
@@ -287,6 +293,33 @@ async fn transport_bytes_keep_snapshot_count_and_budget_after_observer_retiremen
     assert!(usage.2 > 0);
     drop(escaped);
     assert_eq!(fixture.ui.presentation_usage(), (0, 0, 0));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn a_slow_observer_receives_the_latest_revision_after_the_queued_item() {
+    let fixture = Fixture::new().await;
+    let ApiOutput::Stream(mut stream) = fixture
+        .call("observe", CallOrigin::Local, &observe("slow", 1))
+        .await
+        .unwrap()
+    else {
+        panic!("observe")
+    };
+    assert_eq!(item(&mut stream).await.snapshot.revision, 1);
+    for revision in 2..=6 {
+        fixture.source.invalidate();
+        until(|| fixture.source.refreshes.load(Ordering::SeqCst) == revision).await;
+    }
+    // Only an already queued snapshot and the live one may remain pinned.
+    assert_eq!(fixture.ui.presentation_usage().1, 2);
+    let queued = item(&mut stream).await;
+    let latest = item(&mut stream).await;
+    assert!(queued.snapshot.revision < latest.snapshot.revision);
+    assert_eq!(latest.snapshot.revision, 6);
+    assert_ne!(queued.ticket, latest.ticket);
+    assert_eq!(fixture.ui.presentation_usage().1, 1);
+    drop(stream);
     fixture.close().await;
 }
 

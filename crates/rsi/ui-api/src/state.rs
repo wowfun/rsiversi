@@ -1,10 +1,11 @@
 use crate::{CatalogPage, CatalogRequest, ExportScope, Invoke, Source, UiTargetBinder, ui_error};
 use rsi_api_protocol::{ApiContext, ApiError, CallOrigin, DeviceId, Result, RetainedBytes};
+use rsi_counters::Mutex;
 use rsi_meta::Execution;
 use rsi_ui::{PresentationIdentity, PresentationLease};
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, OnceLock, Weak},
 };
 use tokio::sync::{Notify, Semaphore};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
@@ -29,23 +30,49 @@ pub(crate) fn scope(value: &ExportScope) -> Result<()> {
         .validate()
         .map_err(|_| ApiError::Invalid("invalid UI scope".into()))
 }
-#[derive(Debug)]
+#[derive(Debug, Default)]
+pub(crate) enum Ticket {
+    #[default]
+    Pending,
+    Available(String),
+    Busy {
+        announced: bool,
+    },
+}
+impl Ticket {
+    pub fn value(&self) -> Option<&str> {
+        match self {
+            Self::Available(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+#[derive(Debug, Default)]
 pub(crate) struct Displayed {
     pub revision: u64,
-    pub ticket: Option<String>,
-    pub busy: bool,
+    pub ticket: Ticket,
 }
 #[derive(Debug)]
 pub(crate) struct Presentation {
-    pub identity: PresentationIdentity,
-    pub lease: Arc<PresentationLease>,
+    pub lease: PresentationLease,
     pub displayed: Mutex<Displayed>,
+    pub settled: Notify,
 }
 #[derive(Debug)]
 pub(crate) struct Session {
-    pub presentations: Mutex<Vec<Arc<Presentation>>>,
-    pub changed: Notify,
+    pub selections: Vec<OnceLock<Presentation>>,
     pub stop: CancellationToken,
+}
+impl Session {
+    pub fn presentations(&self) -> impl Iterator<Item = &Presentation> {
+        self.selections.iter().filter_map(OnceLock::get)
+    }
+
+    fn presentation(&self, identity: &PresentationIdentity) -> Result<&Presentation> {
+        self.presentations()
+            .find(|p| p.lease.identity() == identity)
+            .ok_or(ApiError::Unavailable)
+    }
 }
 #[derive(Debug)]
 pub(crate) struct State {
@@ -107,52 +134,32 @@ impl State {
         }
         Ok(session)
     }
-    fn presentation(
-        session: &Session,
-        identity: &PresentationIdentity,
-    ) -> Result<Arc<Presentation>> {
-        session
-            .presentations
-            .lock()
-            .expect("UI presentations poisoned")
-            .iter()
-            .find(|p| p.identity == *identity)
-            .cloned()
-            .ok_or(ApiError::Unavailable)
-    }
     pub async fn invoke(&self, context: ApiContext, request: Invoke) -> Result<()> {
         let session = self.session(&context, &request.application)?;
-        let presentation = Self::presentation(&session, &request.action.presentation)?;
+        let presentation = session.presentation(&request.action.presentation)?;
         {
             let mut shown = presentation.displayed.lock().expect("UI ticket poisoned");
-            if shown.busy
-                || shown.revision != request.action.revision
-                || shown.ticket.as_deref() != Some(&request.ticket)
+            if shown.revision != request.action.revision
+                || shown.ticket.value() != Some(request.ticket.as_str())
             {
                 return Err(ApiError::OutcomeUnknown);
             }
             // Consumption precedes both form validation and every UI admission check.
-            shown.ticket.take();
-            shown.busy = true;
+            shown.ticket = Ticket::Busy { announced: false };
         }
-        let busy = Busy {
-            presentation: presentation.clone(),
-            session,
-        };
+        let _busy = Busy(presentation);
         // The API registry owns this mutation task; PresentationLease independently
         // owns admitted business work if even this waiter is cancelled or panics.
-        let result = presentation
+        presentation
             .lease
             .invoke(&request.action, request.input)
             .await
             .map(|_| ())
-            .map_err(|error| ui_error(&error));
-        drop(busy);
-        result
+            .map_err(|error| ui_error(&error))
     }
     pub async fn source(&self, context: ApiContext, request: Source) -> Result<RetainedBytes> {
         let session = self.session(&context, &request.application)?;
-        let presentation = Self::presentation(&session, &request.presentation)?;
+        let presentation = session.presentation(&request.presentation)?;
         if presentation
             .displayed
             .lock()
@@ -174,17 +181,10 @@ impl State {
             .map_err(|error| ui_error(&error))
     }
 }
-struct Busy {
-    presentation: Arc<Presentation>,
-    session: Arc<Session>,
-}
-impl Drop for Busy {
+struct Busy<'a>(&'a Presentation);
+impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        self.presentation
-            .displayed
-            .lock()
-            .expect("UI ticket poisoned")
-            .busy = false;
-        self.session.changed.notify_one();
+        self.0.displayed.lock().expect("UI ticket poisoned").ticket = Ticket::Pending;
+        self.0.settled.notify_one();
     }
 }
