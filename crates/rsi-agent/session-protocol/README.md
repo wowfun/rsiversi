@@ -515,7 +515,10 @@ and are independent of the execution lease.
 Children that inherit the parent's Agent preset use its active selection at
 creation. A Tool-owned child also inherits the invoking Turn's file-access
 ceiling. Subsequent selection changes leave the child's creation evidence intact.
-The Header freezes optional `DelegationPolicy` in child Headers: selected role,
+Child admission binds the effective delegation policy, named spawn receipt
+and initial output contract together. The complete binding must fit the
+Header limit and any named role must match the effective policy's role digest.
+The Header freezes an optional `DelegationPolicy` with the selected role,
 persona, normalized role digest and at most 1,024 ordered effective Tool names.
 The root-only `ask_user` is absent from every delegated catalog. Role selection
 cannot grant it and a persisted policy containing it is invalid.
@@ -891,8 +894,10 @@ and the finite, object-root JSON Schema subset. Schemas are at most 64 KiB, valu
 refs and unrecognized keywords are rejected. Missing valid output at natural
 completion fails with `structured_output.missing`, without a synthetic retry.
 
-`DelegationPolicy::role_sha256` identifies normalized requested role configuration
-for exact spawn retries; it is not a digest of the effective Tool intersection.
+`DelegationPolicy::role_sha256` identifies the normalized requested role for
+exact spawn retries. It covers compact JSON for the requested role or
+`null` when no role was selected. Each configured and effective Tool name
+uses the model-visible Tool name grammar.
 The immutable Header fingerprint covers the effective policy, including its Tool
 set. Durable Store ownership/integrity is required; this is not a signature against
 a party capable of rewriting both Header and fingerprint. Current catalogs and

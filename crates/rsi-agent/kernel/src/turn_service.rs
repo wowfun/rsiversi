@@ -2332,16 +2332,16 @@ impl AgentKernel {
         )
         .map_err(|error| TurnError::Invalid(error.to_string()))?;
         let child_header = child_header
-            .with_delegation_policy(Some(policy))
-            .and_then(|header| header.with_spawn_role(record))
-            .and_then(|header| {
-                header.with_initial_output(request.output_contract.map(|contract| {
+            .with_spawn_bindings(
+                Some(policy),
+                record,
+                request.output_contract.map(|contract| {
                     rsi_agent_session_protocol::InitialOutputContract {
                         message_id: request.message_id.clone(),
                         contract,
                     }
-                }))
-            })
+                }),
+            )
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         if shadows_output {
             return Err(TurnError::Invalid(
@@ -2427,12 +2427,10 @@ impl AgentKernel {
             }
             (Some(rsi_agent_turn_protocol::SpawnRoleSelection::Reference { .. }), None)
             | (_, Some(_)) => false,
-            (role, None) => policy
-                .matches_role(
-                    role.as_ref()
-                        .and_then(rsi_agent_turn_protocol::SpawnRoleSelection::inline),
-                )
-                .map_err(|error| TurnError::Invalid(error.to_string()))?,
+            (role, None) => policy.matches_role(
+                role.as_ref()
+                    .and_then(rsi_agent_turn_protocol::SpawnRoleSelection::inline),
+            ),
         };
         if !matches {
             return Err(TurnError::Invalid(
@@ -2459,15 +2457,17 @@ impl AgentKernel {
                         .is_some_and(SessionPermission::is_auto),
                 )
             })
-            .and_then(|header| header.with_delegation_policy(Some(policy.clone())))
-            .and_then(|header| header.with_spawn_role(saved.cloned()))
             .and_then(|header| {
-                header.with_initial_output(request.output_contract.clone().map(|contract| {
-                    rsi_agent_session_protocol::InitialOutputContract {
-                        message_id: request.message_id.clone(),
-                        contract,
-                    }
-                }))
+                header.with_spawn_bindings(
+                    Some(policy.clone()),
+                    saved.cloned(),
+                    request.output_contract.clone().map(|contract| {
+                        rsi_agent_session_protocol::InitialOutputContract {
+                            message_id: request.message_id.clone(),
+                            contract,
+                        }
+                    }),
+                )
             })
             .map_err(|error| TurnError::Invalid(error.to_string()))?;
         if expected != header || origin.parent.fingerprint() != parent.fingerprint() {

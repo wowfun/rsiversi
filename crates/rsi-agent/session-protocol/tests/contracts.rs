@@ -1057,12 +1057,12 @@ fn escaped_header_respects_its_framing_bound_after_preset_changes() {
         DelegationPolicy::freeze(Some(&role), std::collections::BTreeSet::new(), None).unwrap()
     };
     let header = header
-        .with_delegation_policy(Some(policy("x".into())))
+        .with_spawn_bindings(Some(policy("x".into())), None, None)
         .unwrap();
     let persona_bytes = MAXIMUM_SESSION_HEADER_BYTES - compact_json_len(&header).unwrap() + 1;
     let persona = "\u{1}".repeat(persona_bytes / 6) + &"x".repeat(persona_bytes % 6);
     let header = header
-        .with_delegation_policy(Some(policy(persona)))
+        .with_spawn_bindings(Some(policy(persona)), None, None)
         .unwrap();
     assert_eq!(
         compact_json_len(&header).unwrap(),
@@ -1957,23 +1957,26 @@ fn assert_named_spawn_header(child: &SessionHeader) {
     };
     let named = child
         .clone()
-        .with_delegation_policy(Some(
-            DelegationPolicy::freeze(Some(&role), std::collections::BTreeSet::new(), None).unwrap(),
-        ))
-        .unwrap()
-        .with_spawn_role(Some(SpawnRoleRecord {
-            seed: SpawnRoleSeed {
-                reference: SpawnRoleReference {
-                    provider: "rsi.agents".into(),
-                    name: role.name.clone(),
+        .with_spawn_bindings(
+            Some(
+                DelegationPolicy::freeze(Some(&role), std::collections::BTreeSet::new(), None)
+                    .unwrap(),
+            ),
+            Some(SpawnRoleRecord {
+                seed: SpawnRoleSeed {
+                    reference: SpawnRoleReference {
+                        provider: "rsi.agents".into(),
+                        name: role.name.clone(),
+                    },
+                    role,
+                    model: None,
+                    source: ".agents/agents/reviewer.md".into(),
+                    sha256: "d".repeat(64),
                 },
-                role,
-                model: None,
-                source: ".agents/agents/reviewer.md".into(),
-                sha256: "d".repeat(64),
-            },
-            request_sha256: "e".repeat(64),
-        }))
+                request_sha256: "e".repeat(64),
+            }),
+            None,
+        )
         .unwrap();
     let named = serde_json::to_value(named).unwrap();
     assert!(serde_json::from_value::<SessionHeader>(named.clone()).is_ok());

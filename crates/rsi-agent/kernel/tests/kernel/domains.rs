@@ -2115,10 +2115,14 @@ async fn ending_waits_for_the_admitted_structured_conclusion() {
     let contract = OutputContract::new(serde_json::json!({"type":"object"})).unwrap();
     let message = mailbox_message("structured-race-input");
     let header = header("structured-race")
-        .with_initial_output(Some(InitialOutputContract {
-            message_id: message.message_id.clone(),
-            contract: contract.clone(),
-        }))
+        .with_spawn_bindings(
+            None,
+            None,
+            Some(InitialOutputContract {
+                message_id: message.message_id.clone(),
+                contract: contract.clone(),
+            }),
+        )
         .unwrap();
     let initial = PreparedFreshSession::new(header, composition.pin.clone()).unwrap();
     let kernel = AgentKernel::recover_with_clock(store.clone(), composition, Arc::new(FixedClock))

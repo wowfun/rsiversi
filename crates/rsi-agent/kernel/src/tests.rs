@@ -1791,7 +1791,7 @@ async fn claimed_model_with_output(
 ) -> (AgentKernel, TurnClaim, EffectId) {
     use rsi_agent_session_protocol::{ModelEventPurpose, StepId};
     let (kernel, header, pin) = session_fixture("live-fence-session").await;
-    let header = header.with_initial_output(output).unwrap();
+    let header = header.with_spawn_bindings(None, None, output).unwrap();
     let session_id = header.session_id().clone();
     let turn_id = TurnId::new("turn-live").unwrap();
     let effect_id = EffectId::new("effect-live").unwrap();

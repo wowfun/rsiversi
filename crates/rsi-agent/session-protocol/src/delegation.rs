@@ -37,6 +37,11 @@ impl DelegationRole {
         }
         validate_names(&self.deny)
     }
+
+    /// Digest of this normalized inline definition, independent of inherited restrictions.
+    pub fn sha256(&self) -> String {
+        role_digest(Some(self))
+    }
 }
 
 /// Durable effective restriction, independent of future configuration changes.
@@ -113,7 +118,7 @@ impl DelegationPolicy {
         Ok(Self {
             role: role.map(|role| role.name.clone()),
             persona: role.and_then(|role| role.persona.clone()),
-            role_sha256: role_digest(role)?,
+            role_sha256: role_digest(role),
             tools: current,
         })
     }
@@ -126,14 +131,7 @@ impl DelegationPolicy {
             }
         }
         validate_persona(self.persona.as_deref())?;
-        if self.role_sha256.len() != 64
-            || !self
-                .role_sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        {
-            return Err(invalid("invalid delegation role digest"));
-        }
+        crate::validate_sha256("delegation role digest", &self.role_sha256)?;
         if self.role.is_none() && self.persona.is_some() {
             return Err(invalid("persona requires a selected role"));
         }
@@ -142,12 +140,9 @@ impl DelegationPolicy {
         }
         validate_names(&self.tools)
     }
-    /// Checks exact retry configuration without consulting a changed Tool catalog.
-    pub fn matches_role(&self, role: Option<&DelegationRole>) -> Result<bool> {
-        if let Some(role) = role {
-            role.validate()?;
-        }
-        Ok(self.role_sha256 == role_digest(role)?)
+    /// Checks a validated request against the frozen role without consulting a changed catalog.
+    pub fn matches_role(&self, role: Option<&DelegationRole>) -> bool {
+        self.role_sha256 == role_digest(role)
     }
     /// Returns the selected role name.
     pub fn role(&self) -> Option<&str> {
@@ -166,12 +161,14 @@ impl DelegationPolicy {
         &self.role_sha256
     }
 }
-fn role_digest(role: Option<&DelegationRole>) -> Result<String> {
+fn role_digest(role: Option<&DelegationRole>) -> String {
     rsi_counters::observe!(Fingerprinting);
     rsi_counters::observe!(Serialization);
-    serde_json::to_vec(&role)
-        .map(|bytes| hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(bytes))))
-        .map_err(|e| SessionError::Encoding(e.to_string()))
+    rsi_counters::observe!(Hashing);
+    let mut hash = Sha256::new();
+    serde_json::to_writer(&mut hash, &role)
+        .expect("role strings and sets serialize to an infallible SHA-256 writer");
+    hex::encode(hash.finalize())
 }
 fn validate_persona(persona: Option<&str>) -> Result<()> {
     if persona
@@ -183,10 +180,9 @@ fn validate_persona(persona: Option<&str>) -> Result<()> {
 }
 fn validate_names(names: &BTreeSet<String>) -> Result<()> {
     if names.len() > MAXIMUM_DELEGATION_TOOLS
-        || names.iter().any(|name| {
-            rsi_tools_protocol::ToolCall::validate_fields("role", name, &serde_json::json!({}))
-                .is_err()
-        })
+        || names
+            .iter()
+            .any(|name| rsi_tools_protocol::validate_model_tool_name(name).is_err())
     {
         return Err(invalid("invalid delegation Tool set"));
     }
@@ -202,6 +198,24 @@ mod tests {
     fn names(values: &[&str]) -> BTreeSet<String> {
         values.iter().map(|name| (*name).into()).collect()
     }
+    #[test]
+    fn role_identity_matches_compact_json_and_checks_real_tool_names() {
+        let mut role = DelegationRole {
+            name: "reviewer".into(),
+            persona: Some("quote \"\n界".into()),
+            allow: Some(names(&["a.b", "a-b", "a_b"])),
+            deny: names(&["write"]),
+        };
+        for selected in [Some(&role), None] {
+            let bytes = serde_json::to_vec(&selected).unwrap();
+            assert_eq!(role_digest(selected), hex::encode(Sha256::digest(bytes)));
+        }
+        role.validate().unwrap();
+        role.deny.insert("not:a-tool".into());
+        assert!(role.validate().is_err());
+        assert!(DelegationPolicy::freeze(None, role.deny, None).is_err());
+    }
+
     #[test]
     fn root_questions_never_enter_a_child_catalog_or_reopen_through_a_role() {
         let tools = names(&["ask_user", "read"]);
@@ -239,13 +253,13 @@ mod tests {
         inherited.restrict_to(&["read".into(), "new_tool".into()]);
         assert_eq!(inherited.tools(), &names(&["read"]));
         assert_eq!(inherited.persona(), parent.persona());
-        assert!(inherited.matches_role(Some(&role)).unwrap());
-        assert!(parent.matches_role(Some(&role)).unwrap());
+        assert!(inherited.matches_role(Some(&role)));
+        assert!(parent.matches_role(Some(&role)));
         let changed = DelegationRole {
             persona: Some("changed".into()),
             ..role.clone()
         };
-        assert!(!parent.matches_role(Some(&changed)).unwrap());
+        assert!(!parent.matches_role(Some(&changed)));
         assert_eq!(
             serde_json::from_slice::<DelegationPolicy>(&serde_json::to_vec(&parent).unwrap())
                 .unwrap(),

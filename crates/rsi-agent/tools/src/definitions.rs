@@ -274,15 +274,12 @@ impl SpawnRoleResolver for Definitions {
                     reference.name
                 ))
             })?;
-        let mut hash = Sha256::new();
-        serde_json::to_writer(&mut hash, role)
-            .expect("a validated inline role serializes to an infallible digest writer");
         Ok(SpawnRoleSeed {
             reference: reference.clone(),
             role: role.clone(),
             model: None,
             source: INLINE_SOURCE.into(),
-            sha256: format!("{:x}", hash.finalize()),
+            sha256: role.sha256(),
         })
     }
 }

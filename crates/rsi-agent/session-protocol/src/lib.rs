@@ -1954,18 +1954,13 @@ impl HeaderData {
                 ));
             }
         }
-        if let Some(policy) = &self.delegation_policy {
-            policy.validate()?;
-        }
         if let Some(record) = &self.spawn_role {
             record.validate()?;
             if !agent_child
                 || !self
                     .delegation_policy
                     .as_ref()
-                    .map(|policy| policy.matches_role(Some(&record.seed.role)))
-                    .transpose()?
-                    .unwrap_or(false)
+                    .is_some_and(|policy| policy.matches_role(Some(&record.seed.role)))
             {
                 return Err(SessionError::Invalid(
                     "spawn definition disagrees with child policy".into(),
@@ -2356,34 +2351,28 @@ impl SessionHeader {
     pub fn spawn_role(&self) -> Option<&SpawnRoleRecord> {
         self.data.spawn_role.as_ref()
     }
-    /// Records a validated definition after installing its effective policy.
-    pub fn with_spawn_role(mut self, role: Option<SpawnRoleRecord>) -> Result<Self> {
-        let data = self.edit();
-        data.spawn_role = role;
-        data.validate()?;
-        Ok(self)
-    }
 
     /// Initial spawn output binding, absent from follow-up and descendant contracts.
     pub fn initial_output(&self) -> Option<&InitialOutputContract> {
         self.data.initial_output.as_ref()
     }
-    /// Binds an already validated contract to the initial spawn input.
-    pub fn with_initial_output(mut self, output: Option<InitialOutputContract>) -> Result<Self> {
-        let data = self.edit();
-        data.initial_output = output;
-        data.validate()?;
-        Ok(self)
-    }
+
     /// Frozen exact Tool names and persona for a delegated child.
     pub fn delegation_policy(&self) -> Option<&DelegationPolicy> {
         self.data.delegation_policy.as_ref()
     }
 
-    /// Binds a validated restriction before the child Header is first admitted.
-    pub fn with_delegation_policy(mut self, policy: Option<DelegationPolicy>) -> Result<Self> {
+    /// Sets the complete spawn binding before admission or exact retry comparison.
+    pub fn with_spawn_bindings(
+        mut self,
+        policy: Option<DelegationPolicy>,
+        role: Option<SpawnRoleRecord>,
+        output: Option<InitialOutputContract>,
+    ) -> Result<Self> {
         let data = self.edit();
         data.delegation_policy = policy;
+        data.spawn_role = role;
+        data.initial_output = output;
         data.validate()?;
         Ok(self)
     }

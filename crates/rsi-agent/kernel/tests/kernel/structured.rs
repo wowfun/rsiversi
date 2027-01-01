@@ -21,14 +21,16 @@ async fn step_fork_output_scope(delegated: bool) {
     let message = mailbox_message("parent-input");
     let parent_contract = OutputContract::new(serde_json::json!({"type":"object"})).unwrap();
     let parent = header("structured-parent")
-        .with_delegation_policy(delegated.then(|| {
-            DelegationPolicy::freeze(None, ["fixture_control".into()].into(), None).unwrap()
-        }))
-        .unwrap()
-        .with_initial_output(Some(InitialOutputContract {
-            message_id: message.message_id.clone(),
-            contract: parent_contract.clone(),
-        }))
+        .with_spawn_bindings(
+            delegated.then(|| {
+                DelegationPolicy::freeze(None, ["fixture_control".into()].into(), None).unwrap()
+            }),
+            None,
+            Some(InitialOutputContract {
+                message_id: message.message_id.clone(),
+                contract: parent_contract.clone(),
+            }),
+        )
         .unwrap();
     kernel
         .submit_message(SubmitMessage {

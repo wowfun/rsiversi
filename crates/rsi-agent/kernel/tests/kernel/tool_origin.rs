@@ -516,14 +516,18 @@ async fn frozen_tool_policy_is_enforced_before_kernel_publication() {
     let kernel = kernel(store.clone()).await;
     let worker = kernel.start_workers();
     let header = header("restricted-root")
-        .with_delegation_policy(Some(
-            rsi_agent_session_protocol::DelegationPolicy::freeze(
-                None,
-                std::collections::BTreeSet::new(),
-                None,
-            )
-            .unwrap(),
-        ))
+        .with_spawn_bindings(
+            Some(
+                rsi_agent_session_protocol::DelegationPolicy::freeze(
+                    None,
+                    std::collections::BTreeSet::new(),
+                    None,
+                )
+                .unwrap(),
+            ),
+            None,
+            None,
+        )
         .unwrap();
     kernel
         .submit_message(SubmitMessage {

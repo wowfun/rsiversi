@@ -59,7 +59,9 @@ async fn filtered_or_delegated_steps_without_the_coordinator_call_remaining_tool
                 None,
             )
             .unwrap();
-            header = header.with_delegation_policy(Some(policy)).unwrap();
+            header = header
+                .with_spawn_bindings(Some(policy), None, None)
+                .unwrap();
             None
         } else {
             Some(

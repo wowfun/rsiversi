@@ -954,7 +954,7 @@ async fn frozen_role_hides_tools_before_any_intent_and_does_not_mutate_other_cla
     let policy =
         DelegationPolicy::freeze(Some(&role), ["echo".into()].into_iter().collect(), None).unwrap();
     let restricted = header_for_session("restricted")
-        .with_delegation_policy(Some(policy))
+        .with_spawn_bindings(Some(policy), None, None)
         .unwrap();
     let (submitted, outcome) = stack
         .submit_and_wait_with_header("try echo", None, restricted)

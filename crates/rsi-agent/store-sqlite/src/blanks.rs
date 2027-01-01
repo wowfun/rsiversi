@@ -1056,8 +1056,13 @@ mod tests {
         };
         for candidate in [
             header.clone().with_protection(protection).unwrap(),
-            header.clone().with_delegation_policy(Some(policy)).unwrap(),
-            header.with_initial_output(Some(output)).unwrap(),
+            header
+                .clone()
+                .with_spawn_bindings(Some(policy), None, None)
+                .unwrap(),
+            header
+                .with_spawn_bindings(None, None, Some(output))
+                .unwrap(),
         ] {
             assert!(!is_eligible_ordinary_root(&candidate));
         }
