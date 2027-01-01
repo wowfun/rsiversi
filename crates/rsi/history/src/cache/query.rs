@@ -518,32 +518,40 @@ mod tests {
 
     #[tokio::test]
     async fn first_registration_and_schema_are_one_commit() {
-        use std::io::Read as _;
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("cache");
         let cache = Cache::open(path.clone()).await.unwrap();
         let scope = external("first");
         let stop = CancellationToken::new();
-        let (created, limited) = cache
-            .catalog(
-                QueryScope::AccessibleHost,
-                vec![scope.clone(), scope],
-                stop.clone(),
-            )
+        cache
+            .run_initial(stop.clone(), move |db, schema| {
+                let commits = Arc::new(AtomicUsize::new(0));
+                let count = commits.clone();
+                db.connection
+                    .commit_hook(Some(move || {
+                        count.fetch_add(1, Ordering::Relaxed);
+                        false
+                    }))
+                    .unwrap();
+                register(
+                    db,
+                    schema,
+                    [scope.clone(), scope].into_iter().map(|s| (key(&s), s)),
+                )?;
+                assert_eq!(commits.load(Ordering::Relaxed), 1);
+                Ok(())
+            })
             .await
             .unwrap();
-        assert!(!limited);
-        assert_eq!(created.len(), 1);
-        cache.close().await;
-
-        // In rollback mode SQLite increments the file change counter once per commit.
-        let mut header = [0; 28];
-        File::open(path.join("history.sqlite3"))
-            .unwrap()
-            .read_exact(&mut header)
+        let created = cache
+            .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
+            .await
             .unwrap();
-        assert_eq!(u32::from_be_bytes(header[24..].try_into().unwrap()), 1);
+        assert_eq!(created.len(), 1);
+        assert_eq!(*created[0].1, external("first"));
+        cache.close().await;
 
         let reopened = Cache::open(path).await.unwrap();
         assert_eq!(
@@ -554,6 +562,75 @@ mod tests {
             created
         );
         reopened.close().await;
+    }
+
+    #[tokio::test]
+    async fn committed_registration_reopens_from_the_wal_without_shared_memory() {
+        use rusqlite::config::DbConfig;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cache");
+        let cache = Cache::open(path.clone()).await.unwrap();
+        let stop = CancellationToken::new();
+        let scope = external("registered");
+        let (expected, limited) = cache
+            .catalog(
+                QueryScope::AccessibleHost,
+                vec![scope.clone(), scope],
+                stop.clone(),
+            )
+            .await
+            .unwrap();
+        assert!(!limited);
+        assert_eq!(expected.len(), 1);
+        let generation = cache
+            .run(stop.clone(), |db| {
+                db.connection
+                    .set_db_config(DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, true)
+                    .map_err(sql)?;
+                Ok(db.meta.generation.clone())
+            })
+            .await
+            .unwrap();
+        let shm = path.join("history.sqlite3-shm");
+        let wal = path.join("history.sqlite3-wal");
+        assert!(!shm.exists());
+        cache.close().await;
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        let reopened = Cache::open(path.clone()).await.unwrap();
+        assert_eq!(
+            reopened
+                .known_and_coverages(QueryScope::AccessibleHost, stop.clone())
+                .await
+                .unwrap(),
+            expected
+        );
+        assert_eq!(
+            reopened
+                .run(stop, |db| Ok(db.meta.generation.clone()))
+                .await
+                .unwrap(),
+            generation
+        );
+        assert!(!shm.exists());
+        reopened.close().await;
+        assert!(!wal.exists());
+
+        let inspection = Connection::open_with_flags(
+            path.join("history.sqlite3"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .unwrap();
+        assert_eq!(valid(&inspection).unwrap().generation, generation);
+        drop(inspection);
+        let cache = Cache::open(path).await.unwrap();
+        assert_eq!(
+            cache
+                .known_and_coverages(QueryScope::AccessibleHost, CancellationToken::new())
+                .await
+                .unwrap(),
+            expected
+        );
+        cache.close().await;
     }
 
     #[tokio::test]
@@ -604,12 +681,24 @@ mod tests {
             .await;
         assert!(matches!(result, Err(ApiError::ShuttingDown)));
         cache.close().await;
+        // WAL can persist page one before the first application transaction.
+        let file = path.join("history.sqlite3");
+        assert!(std::fs::metadata(&file).unwrap().len() <= 4096);
+        let empty = Connection::open(file).unwrap();
         assert_eq!(
-            std::fs::metadata(path.join("history.sqlite3"))
-                .unwrap()
-                .len(),
+            empty
+                .query_row("SELECT count(*) FROM sqlite_schema", [], |row| row
+                    .get::<_, u32>(0))
+                .unwrap(),
             0
         );
+        assert_eq!(
+            empty
+                .pragma_query_value(None, "user_version", |row| row.get::<_, u32>(0))
+                .unwrap(),
+            0
+        );
+        drop(empty);
         let cache = Cache::open(path).await.unwrap();
         let (created, limited) = cache
             .catalog(

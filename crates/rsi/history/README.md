@@ -6,8 +6,7 @@ absolute path component may be a platform root alias; every suffix component is
 acquired without following links. On Windows the [native filesystem](../../rsi-files/native-fs/README.md)
 creates missing private directories. An existing cache directory must already
 be private, as must an existing database. Hold the directory pin and the
-single-link writer lock through the last
-database operation. The writer lock itself keeps the directory nonempty.
+single-link writer lock through the last database operation. The writer lock itself keeps the directory nonempty.
 Reject linked database files before opening or rebuilding the index.
 
 History consumes the public Store,
@@ -65,12 +64,16 @@ Malformed source bodies instead leave that source unavailable without advancing
 its confirmed horizon; repairing durable truth belongs to the source owner.
 
 The index has a 1 GiB page ceiling and bounded SQLite VM work. Its single
-connection requests a 1 MiB SQLite page cache. It uses DELETE
-journaling with `PRAGMA synchronous = NORMAL` (rebuildable derived cache) and a compact two-table layout (`state(key, value)` STRICT WITHOUT
+connection requests a 1 MiB SQLite page cache. It acquires exclusive locking
+before opening the WAL and uses NORMAL synchronization. SQLite keeps the
+WAL index in memory. Automatic checkpoints start at 1,024 pages of 4 KiB.
+The 4 MiB journal size limit applies to reuse. An active transaction can
+exceed it. A clean close checkpoints the remaining changes.
+The compact two-table layout (`state(key, value)` STRICT WITHOUT
 ROWID for generation/revision, catalog scopes and source coverage alongside the
 `documents` FTS5 table, `user_version = 8`, 20 total SQLite columns including
-FTS5 hidden and shadow tables); no second writer or database is permitted in its
-dedicated directory.
+FTS5 hidden and shadow tables) belongs to one writer. The directory admits no
+other database.
 The index stores each field once in the FTS body. Coverage and field metadata
 share the same versioned source prefix. The writer appends each field's
 record coordinate, observed cutoff, UTF-8 byte length and encoded original
@@ -201,7 +204,9 @@ committed scope byte total. The 4,096-scope and 1 MiB compact JSON limits
 apply to new registrations across the catalog. Registration extends it in
 key order, consulting SQLite for any pre-existing position of a new scope.
 When registration creates the database, the schema and first page of scopes
-commit together. That transaction starts with no scopes or positions to read.
+commit together. An aborted first page may leave the empty SQLite header,
+with no schema, generation or registrations. The initial transaction starts
+with no scopes or positions to read.
 An oversized first page leaves a usable empty catalog. Later oversized pages
 leave the committed catalog unchanged.
 Duplicate scopes consume no extra space. Existing scopes and positions
@@ -280,8 +285,11 @@ inside the Tools output bound; subsequent reads retain exact source coordinates.
 
 Opening a fresh cache retains its directory lease. The first admitted cache
 operation opens SQLite and creates the FTS database, schema and generation.
-Closing an unused fresh cache leaves only the writer lock. A pre-existing populated cache or
-rollback journal goes through SQLite recovery and validation at startup.
+Closing an unused fresh cache leaves only the writer lock. Recovery at startup
+admits the database and any SQLite rollback journal, WAL or shared-memory
+file left by inspection under the same lease. Check their file identities
+before SQLite opens the database. Rebuilding removes the derived database
+and its side files together.
 Routine cache opening validates the exact schema and bounded generation metadata;
 it never scans document contents or runs FTS integrity checks. Only an obsolete
 schema or confirmed malformed database triggers reconstruction. Resource limits,

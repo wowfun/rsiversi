@@ -31,6 +31,13 @@ the path stays valid without a second guard file. Refuse an unprotected
 pre-existing parent before touching its contents. A configured directory may
 belong to another application.
 
+Use WAL with NORMAL synchronization for the derived search index. The single
+owner can keep SQLite's WAL index in memory. A 4 MiB checkpoint interval
+amortizes syncs across bounded cleanup batches and coverage publications.
+This introduces a live journal and can move some work to close. A power
+failure can lose recent index updates. Each lost position is recoverable from
+the authoritative source. Scope checks and original reads remain mandatory.
+
 A native message hit can be older than the loaded sidebar directory.
 Storing its title in FTS would require updating that cache on every rename.
 Waiting for a second client request rendered a raw ID until another network
