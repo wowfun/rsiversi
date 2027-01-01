@@ -281,6 +281,8 @@ fn flags<const N: usize>(
 }
 
 fn subagent_settings() -> SettingsSpec {
+    const DEFAULT_DEPTH: u64 = 1;
+    const DEFAULT_LIVE: u64 = 8;
     let model_ref_schema = json!({
         "type": "object",
         "additionalProperties": false,
@@ -294,8 +296,8 @@ fn subagent_settings() -> SettingsSpec {
         namespace: "rsi.subagent".into(),
         defaults: json!({
             "enabled": false,
-            "max_depth": DEPTH as u64,
-            "max_live": (NODES - 1) as u64,
+            "max_depth": DEFAULT_DEPTH,
+            "max_live": DEFAULT_LIVE,
         }),
         base: json!({}),
         metadata: rsi_settings_protocol::SettingsMetadata {
@@ -306,8 +308,8 @@ fn subagent_settings() -> SettingsSpec {
                 "additionalProperties": false,
                 "required": ["max_depth", "max_live"],
                 "properties": {
-                    "max_depth": {"type": "integer", "minimum": 0, "maximum": DEPTH as u64, "default": DEPTH as u64},
-                    "max_live": {"type": "integer", "minimum": 1, "maximum": (NODES - 1) as u64, "default": (NODES - 1) as u64},
+                    "max_depth": {"type": "integer", "minimum": 0, "maximum": DEPTH as u64, "default": DEFAULT_DEPTH},
+                    "max_live": {"type": "integer", "minimum": 1, "maximum": (NODES - 1) as u64, "default": DEFAULT_LIVE},
                     "enabled": {"type":"boolean","default":false},
                     "allow_parent_model": {"type":"boolean"},
                     "default_model": model_ref_schema,
@@ -504,7 +506,12 @@ mod tests {
     }
 
     async fn check_subagent_defaults(child: &dyn rsi_settings_protocol::SettingsScope) {
-        assert_eq!(child.get().unwrap().value["enabled"], false);
+        let defaults = json!({"enabled": false, "max_depth": 1, "max_live": 8});
+        assert_eq!(*child.get().unwrap().value, defaults);
+        let schema = super::subagent_settings().metadata.schema;
+        for field in ["max_depth", "max_live"] {
+            assert_eq!(schema["properties"][field]["default"], defaults[field]);
+        }
         assert!(child.replace(0, json!({"enabled":true})).await.is_err());
         assert!(
             child
@@ -557,12 +564,18 @@ mod tests {
             child_with_models.value["allowed_models"][0]["model"],
             "fast"
         );
-        assert!(
-            child
-                .replace(2, json!({"allowed_models": []}))
-                .await
-                .is_ok()
-        );
+        let explicit = child
+            .replace(
+                2,
+                json!({
+                    "allowed_models": [], "max_depth": 8, "max_live": 4095
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(explicit.value["max_depth"], 8);
+        assert_eq!(explicit.value["max_live"], 4095);
+        assert_eq!(*child.replace(3, json!({})).await.unwrap().value, defaults);
     }
 
     #[tokio::test]

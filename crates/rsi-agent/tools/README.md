@@ -8,7 +8,8 @@ and scheduling belong to the [Turn service](../turn-protocol/README.md).
 - `subagent` creates a child with fresh history. Give it a self-contained task.
 - `subagent_fork` includes entered context through the [producing Step's cut](../session-protocol/README.md).
   Both Tools require `task_name` and `message`. Optional `role`, `model` and
-  `reasoning_effort` select existing delegation settings.
+  `reasoning_effort` follow the [child model selection order](../turn-protocol/README.md#child-model-selection).
+  The shared model field explains how omission selects a route.
 - `list_subagent_models` reports the producing selection and one ordered
   page of configured routes authorized by the [child model policy](../turn-protocol/README.md#child-model-selection).
   Apply the policy before pagination, including when a whole provider page
@@ -104,9 +105,7 @@ admission the Kernel checks for an existing accepted spawn before resolving a
 fresh definition. The child Header records the complete normalized seed and
 original request digest. Exact retries and cold child resume use those saved
 values, even after the file changes or disappears. Inline role retries retain
-exact configuration equality. Explicit model overrides definition defaults;
-definition defaults override the actual producing model request. Effort requires
-a model, and explicitly switching models clears inherited effort.
+exact configuration equality. Supplying an effort requires an explicit model.
 
 Ordinary child replies follow the bounded public Completion contract in the
 [Kernel](../kernel/README.md). Returning a final answer requires no extra Tool permission.

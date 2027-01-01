@@ -200,12 +200,16 @@ fn model_schema() -> Value {
 }
 
 fn spawn_schema(role: Option<Value>) -> Value {
+    let mut model = model_schema();
+    model["description"] = json!(
+        "Choose a route from list_subagent_models. If omitted, use the role model, then the configured default, then the parent model and effort."
+    );
     let mut schema = json!({
         "type":"object",
         "properties":{
             "task_name":{"type":"string","minLength":1,"maxLength":MAXIMUM_AGENT_IDENTIFIER_BYTES},
             "message":{"type":"string","minLength":1},
-            "model":model_schema(),
+            "model":model,
             "reasoning_effort":{"type":"string","minLength":1,"maxLength":32,"description":"Requires an explicit model. Omit to use that route's default."}
         },
         "required":["task_name","message"],"additionalProperties":false
@@ -234,14 +238,14 @@ fn registrations(
                 roles: roles.clone(),
             },
             "subagent",
-            "Start a child with fresh history. Provide a self-contained task. Omit model to inherit your route and reasoning effort.",
+            "Start a child with fresh history. Provide a self-contained task.",
             schema.clone(),
             60_000,
         ),
         (
             NativeTool::Spawn { fork: true, roles },
             "subagent_fork",
-            "Start a child with your history up to this Step, excluding this Step's calls and results. Omit model to inherit your route and reasoning effort.",
+            "Start a child with your history up to this Step, excluding this Step's calls and results.",
             schema,
             60_000,
         ),
@@ -742,6 +746,14 @@ mod tests {
     #[test]
     fn model_delegation_selects_history_by_tool_name() {
         assert!(parse_config(&json!({"read_structured_results":true})).is_err());
+        let schema = spawn_schema(role_schema(&[], true));
+        let selection = schema["properties"]["model"]["description"]
+            .as_str()
+            .unwrap();
+        let role = selection.find("role").unwrap();
+        let default = selection.find("default").unwrap();
+        let parent = selection.find("parent").unwrap();
+        assert!(role < default && default < parent);
         let mut request = json!({"task_name":"test","message":"inspect logs"});
         assert!(parse::<SpawnArguments>(request.clone()).is_ok());
         for field in ["fork_turns", "output_schema"] {

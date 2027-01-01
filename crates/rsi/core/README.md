@@ -1314,6 +1314,8 @@ uses at most workspace write in place of a saved Auto default. A narrower
 sandbox and the prompt policy are preserved. This leaves the saved choice
 intact and does not reopen a previously frozen Auto Session.
 Both namespaces and
-`rsi.subagent` are Local owner settings. Defaults are resolved in memory,
-without a required user document. [Child selection](../../rsi-agent/turn-protocol/README.md#child-model-selection)
+`rsi.subagent` are Local owner settings. The shipped Profile defaults to one
+level of delegation and eight live descendants per root. Owners can change
+either limit up to its [protocol ceiling](../../rsi-agent/kernel/README.md).
+Defaults are resolved in memory, without a required user document. [Child selection](../../rsi-agent/turn-protocol/README.md#child-model-selection)
 and [history](../history/README.md) own their effects.

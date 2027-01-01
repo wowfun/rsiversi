@@ -15,8 +15,9 @@ governs discovery and new spawn admission at one Settings revision per call. A p
 or active activation counts once for that child. Idle retained
 sessions still count toward the separate durable tree bound. Roster reads use
 this same live-work rule while projecting descendants. The count can exceed
-the current limit after a settings change. Defaults are the
-protocol depth and maximum descendant count. Lowering limits or tightening
+the current limit after a settings change. Embeddings without the namespace
+use the protocol depth and maximum descendant count. The Host owns its
+Settings defaults. Lowering limits or tightening
 `allowed_models` leaves existing work and idempotent retries intact.
 Agent and plugin children share the smallest free positive path segment and
 unique task name rules under their direct parent. Agent spawns use the

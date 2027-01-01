@@ -122,6 +122,9 @@ async function exercise(locale, owner) {
     await page.locator('[data-action=open-plugins]').click();
     const route = {deployment:'fixture',model:'fixture-model'};
     await open('subagent');
+    assert.equal(await input('max_depth').inputValue(), '1');
+    assert.equal(await input('max_live').inputValue(), '8');
+    await capture('subagent-defaults');
     await fieldTargets();
     assert.match(await fieldHint('default_model'), zh ? /父智能体未指定.*角色模型优先/ : /agent.*without choosing.*role.*keeps that model/i);
     await input('max_depth').fill(zh ? '2' : '0');
@@ -218,6 +221,8 @@ async function exercise(locale, owner) {
     assert.equal((await read('rsi.subagent')).value.allowed_models,undefined);
     await detail.locator('[data-action="reset-field-max_depth"]').click();
     await detail.getByText(zh ? '已恢复继承值。' : 'Restored inherited value.', {exact:true}).waitFor();
+    assert.equal(await input('max_depth').inputValue(), '1');
+    assert.equal(await input('max_live').inputValue(), String(limits.max_live));
     for (const expanded of [false, true]) {
       if (expanded) await help.click();
       const depth = await input('max_depth').boundingBox();
