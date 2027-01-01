@@ -532,6 +532,8 @@ whole list paragraph spacing. Earlier items keep the focused link and
 selected text as their inline content moves into or out of paragraphs.
 Settlement updates spacing and numbering to match the final source.
 An unchanged task checkbox stays with its label through either transition.
+The checkbox has a localized task status label. Its checked state comes
+from the control.
 Resolving a reference elsewhere leaves unchanged list markers and selection
 alone.
 Within an unfinished paragraph, heading or bullet,
@@ -5356,7 +5358,8 @@ never substitute a resolved absolute path for the visible code.
 
 A phrase within a heading, a list item or a blockquote keeps its inline
 formatting. Include the marker when quoting the entire block. Selected
-list items retain their starting ordinal, nesting and task state. A fence
+list items retain their starting ordinal, nesting, task state and the blank
+line between items with paragraph spacing. A fence
 uses its actual info string, including an empty one. Quoting a short
 excerpt from a long message reads the selected blocks without walking
 unchosen siblings or copying the transcript.

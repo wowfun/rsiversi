@@ -135,9 +135,10 @@ export function rangeToMarkdown(range: Range): string {
         const list = el.parentElement!;
         const marker = list.tagName === "OL"
           ? (ordinal ?? listNumber(list, el)) + ". " : "- ";
-        const box = el.classList.contains("rsi-task-item") && el.querySelector<HTMLInputElement>(":scope > input[type=checkbox]");
+        const box = el.classList.contains("rsi-task-item") && el.querySelector<HTMLInputElement>("input[type=checkbox]");
         const task = box ? box.checked ? "[x] " : "[ ] " : "";
-        return marker + task + body.trim().replace(/\n(?=.)/g, "\n" + " ".repeat(marker.length)) + "\n";
+        const end = list.hasAttribute("data-loose") ? "\n\n" : "\n";
+        return marker + task + body.trim().replace(/\n(?=.)/g, "\n" + " ".repeat(marker.length)) + end;
       }
     }
     // The transcript reserves h1 for the conversation title.

@@ -395,12 +395,12 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
     case "link": return link(doc, token, view, previous);
     case "image": return image(doc, token, linked);
     case "checkbox": {
-      if (previous?.tagName === "INPUT" && previous.getAttribute("aria-label") === token.raw) return previous;
+      if (previous?.tagName === "INPUT" && (previous as HTMLInputElement).checked === token.checked) return previous;
       const box = doc.createElement("input");
       box.type = "checkbox";
       box.disabled = true;
       box.checked = token.checked;
-      box.setAttribute("aria-label", token.raw);
+      box.setAttribute("aria-label", t("message.taskStatus"));
       return box;
     }
     case "table": {

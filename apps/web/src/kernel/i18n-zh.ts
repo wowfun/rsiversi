@@ -668,6 +668,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "history.read": "继续阅读",
     "message.reasoning": "思考",
     "message.copyCode": "复制代码",
+    "message.taskStatus": "任务状态",
     "nav.newSession": "新会话",
     "nav.untitled": "未命名",
     "nav.settings": "设置",

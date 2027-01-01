@@ -673,6 +673,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "history.read": "Read more",
     "message.reasoning": "Think",
     "message.copyCode": "Copy code",
+    "message.taskStatus": "Task status",
     "nav.newSession": "New Session",
     "nav.untitled": "Untitled",
     "nav.settings": "Settings",

@@ -4157,7 +4157,7 @@ Object.assign(window.__E2E__, {
     await checkInlineDraftEditor(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
-    await checkQuoteBlocks(page);
+    await checkQuoteBlocks(page, locale);
     await checkLiveReasoning(page, locale, false);
     await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
@@ -16274,7 +16274,7 @@ async function checkSelectionActions(context, origin, locale) {
   } finally { await page.close(); }
 }
 
-async function checkQuoteBlocks(page) {
+async function checkQuoteBlocks(page, locale) {
   const result=await page.evaluate(async()=>{
     const {loadMarkdownGrammar,renderSafeMarkdown}=await import("/document/assets/plugins/markdown.js");
     const {rangeToMarkdown}=await import("/document/assets/features/composer/range-to-markdown.js");
@@ -16301,6 +16301,9 @@ async function checkQuoteBlocks(page) {
       quote("blockquote strong"),quote("blockquote"),quote(":scope > ul"),
       quote("pre code",1,4),
     ];
+    renderSafeMarkdown(body,"4. [ ] Open\n\n   - [x] Nested\n\n5. [x] Done");
+    selections.push(quote("ol"), quote("ol > li:last-child"), quote("ol ul"));
+    const task = body.querySelector("input").getAttribute("aria-label");
     renderSafeMarkdown(body,[
       "| Key | Align | Value |",
       "| :--- | :---: | ---: |",
@@ -16330,11 +16333,13 @@ async function checkQuoteBlocks(page) {
       if (node===first||node===last) neighbors.push(node.textContent);
       return intersects.call(this,node);
     };
-    return {selections,roundTrip,selected:rangeToMarkdown(range),neighbors};
+    return {selections,roundTrip,selected:rangeToMarkdown(range),neighbors,task};
   });
   assert.deepEqual(result,{
+    task:locale === "zh-CN" ? "任务状态" : "Task status",
     selections:["ion **one**","### Section **one**","item","4. Fourth item\n   - Nested bullet",
       "**this**","> Read **this** first.\n>\n> Next line.","- [x] Done\n- [ ] Pending","```\namp\n```",
+      "4. [ ] Open\n\n   - [x] Nested\n\n5. [x] Done", "5. [x] Done", "- [x] Nested",
       "**center**",
       "| Key | Align | Value |\n| :- | :-: | -: |\n| `a` | **center** | 10 \\| 20 |\n| `b` | plain | 30 |",
       "| Align | Value |\n| :-: | -: |\n| **center** | 10 \\| 20 |",
