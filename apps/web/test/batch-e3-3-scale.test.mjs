@@ -791,6 +791,46 @@ test("workspace groups keep pending actions, focus and row identity across selec
   browser.dispose();
 });
 
+test("workspace moves use registered siblings and skip unchanged drops", () => {
+  const {doc} = createFakeEnv();
+  const workspaces = ["a","a/child","b"].map(id => ({id,name:id,path:"/"+id,location:{kind:"local"}}));
+  const store = createStore({workspaces, sessions:[{sessionId:"other",title:"Loose",cwd:"/other"}],
+    activeSessionId:null, activeWorkspaceId:null});
+  const moves = [];
+  const browser = createWorkspaceBrowser(doc, {
+    store, attention:new AttentionStore(), hasRetainedWorkspaceDraft:()=>false,
+    moveWorkspace:async (id,before) => { moves.push([id,before]); },
+  }, ()=>{},()=>{},()=>true,new SlotRegistry());
+  doc.body.append(browser.root);
+  browser.setViewOptions({groupBy:"workspace-tree"});
+  browser.render();
+  const row = id => browser.root.querySelector(`[data-action="select-workspace"][data-workspace-id="${id}"]`);
+  const down = id => row(id).onkeydown({altKey:true,key:"ArrowDown",preventDefault(){}});
+  const drop = (id, over, clientY) => {
+    row(id).parentElement.ondragstart({dataTransfer:{setData(){}}});
+    row(over).parentElement.ondrop({clientY,preventDefault(){}});
+    row(id).parentElement.ondragend();
+  };
+  assert(browser.root.querySelector('[data-session-id="other"]'));
+  down("a/child");
+  down("b");
+  drop("a","b",-1);
+  drop("b","a",9999);
+  drop("a/child","b",9999);
+  assert.deepEqual(moves, []);
+  down("a");
+  drop("a","b",9999);
+  assert.deepEqual(moves, [["a",null],["a",null]]);
+  browser.setViewOptions({groupBy:"workspace"});
+  down("a");
+  assert.deepEqual(moves.at(-1),["a","b"]);
+  store.setState(s => ({...s,workspaces:workspaces.slice(0,2)}));
+  browser.render();
+  down("a");
+  assert.deepEqual(moves.at(-1),["a",null]);
+  browser.dispose();
+});
+
 test("a grouped refresh drops removed rows without losing the paging action or a renamed workspace", () => {
   const {doc} = createFakeEnv();
   const sessions = Array.from({length:14}, (_,i) => ({

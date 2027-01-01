@@ -2135,7 +2135,10 @@ uses its existing authorized title pages. When the complete order is too
 large it explains why it is showing the latest activity instead.
 
 The live `navigation/observe/2`
-page updates the sidebar across windows and devices. A shared blank appears
+page updates the sidebar across windows and devices. Session activity alone
+leaves unchanged workspace headings, disclosure state and accessible labels
+in place. Tree grouping uses the current catalog of visible workspaces, including
+the smaller set when showing only archived sessions. A shared blank appears
 after its first Turn even when automatic titles are off. A recycled row's labels,
 attention badge, selection and actions follow the displayed conversation.
 A directory refresh releases the previous list and any unused controls for
@@ -2148,8 +2151,9 @@ unpinned row actions appear on hover or keyboard focus. Touch users always
 have access to those actions.
 
 Workspace rows accept drag reordering within their visible siblings. Alt+Up
-and Alt+Down give the same actions to keyboard users. Each move publishes
-the shared Host order. A focusable folder heading exposes its path and
+and Alt+Down give the same actions to keyboard users. Only registered
+workspaces are reorder targets. Other sessions remain last. An unchanged
+position makes no request. Each move publishes the shared Host order. A focusable folder heading exposes its path and
 additional folders in a hover card. A collapsed tree branch hides its
 sessions and nested groups together.
 

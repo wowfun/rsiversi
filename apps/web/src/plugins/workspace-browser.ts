@@ -94,7 +94,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   let flatVirtual: VirtualListController<SessionSummaryItem, "flat"> | null = null;
   let flatContainer: HTMLDivElement | null = null;
   let catalog: WorkspaceItem[] | undefined;
-  let defaultName: string;
+  let catalogLocale: string;
   let names: Map<string, WorkspaceLabel>;
 
   interface OrderPage {
@@ -244,11 +244,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   }
 
   function labels(workspaces: WorkspaceItem[]) {
-    const localized = t("workspace.default");
-    if (catalog !== workspaces || defaultName !== localized) {
+    const locale = localeStore.getSnapshot();
+    if (catalog !== workspaces || catalogLocale !== locale) {
       catalog = workspaces;
-      defaultName = localized;
-      names = workspaceLabels(workspaces, localized);
+      catalogLocale = locale;
+      names = workspaceLabels(workspaces);
     }
     return names;
   }
@@ -495,6 +495,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     wsContextMenu?.close();
     if (hasEffects()) for (const view of sections.values()) view.release();
     sections.clear();
+    groupedWorkspaces = undefined;
+    parentOf = undefined;
+    workspaceSiblings.clear();
   }
 
   function releaseFlatPool() {
@@ -630,6 +633,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
 
   function markCurrent(row: HTMLElement) {
     const visible = conversationVisible();
+    if (visible === (row.getAttribute("aria-current") === "page")) return;
     if (visible) row.setAttribute("aria-current", "page");
     else row.removeAttribute("aria-current");
     if (row.dataset.sessionId) row.classList.toggle("is-active", visible);
@@ -1106,12 +1110,27 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   });
 
   let dragged: string | undefined;
-  let parentOf = new Map<string, string>();
+  let groupedWorkspaces: WorkspaceItem[] | undefined;
+  let parentOf: Map<string, string> | undefined;
   const workspaceSiblings = new Map<string, string[]>();
-  async function moveWorkspace(id: string, before: string | null) {
-    if (id === before) return;
+
+  function groupWorkspaces(workspaces: WorkspaceItem[], nested: boolean) {
+    if (groupedWorkspaces === workspaces && nested === !!parentOf) return;
+    groupedWorkspaces = workspaces;
+    parentOf = nested ? workspaceParents(workspaces) : undefined;
+    workspaceSiblings.clear();
+    for (const {id} of workspaces) {
+      const parent = parentOf?.get(id) ?? "";
+      const siblings = workspaceSiblings.get(parent);
+      if (siblings) siblings.push(id);
+      else workspaceSiblings.set(parent, [id]);
+    }
+  }
+
+  async function moveWorkspace(id: string, order: string[], index: number) {
+    if (order[index] === id || order[index - 1] === id) return;
     try {
-      await controller.moveWorkspace(id, before);
+      await controller.moveWorkspace(id, order[index] ?? null);
     } catch (error) {
       controller.store.setState(s => ({...s, lastError:error instanceof Error ? error.message : String(error)}));
     }
@@ -1237,15 +1256,15 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       select.append(label);
       select.dataset.workspaceId = key;
       select.onclick = toggleExpanded;
-      const siblings = () => workspaceSiblings.get(parentOf.get(key) ?? "")!;
+      const siblings = () => workspaceSiblings.get(parentOf?.get(key) ?? "")!;
       select.setAttribute("aria-keyshortcuts", "Alt+ArrowUp Alt+ArrowDown");
       select.onkeydown = event => {
         if (!event.altKey || (event.key !== "ArrowUp" && event.key !== "ArrowDown")) return;
         event.preventDefault();
         const order = siblings();
         const i = order.indexOf(key);
-        if (event.key === "ArrowUp" && i > 0) void moveWorkspace(key, order[i - 1]!);
-        if (event.key === "ArrowDown" && i < order.length - 1) void moveWorkspace(key, order[i + 2] ?? null);
+        if (event.key === "ArrowUp" && i > 0) void moveWorkspace(key, order, i - 1);
+        if (event.key === "ArrowDown" && i < order.length - 1) void moveWorkspace(key, order, i + 2);
       };
       heading.draggable = true;
       heading.ondragstart = event => {
@@ -1258,7 +1277,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         dragged = undefined;
         delete heading.dataset.dropAt;
       };
-      const canDrop = () => dragged && dragged !== key && parentOf.get(dragged) === parentOf.get(key);
+      const canDrop = () => dragged && dragged !== key && parentOf?.get(dragged) === parentOf?.get(key);
       const afterRow = (event: DragEvent) => {
         const bounds = heading.getBoundingClientRect();
         return event.clientY > bounds.top + bounds.height / 2;
@@ -1274,7 +1293,7 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         if (!canDrop()) return;
         event.preventDefault();
         const order = siblings();
-        void moveWorkspace(dragged!, afterRow(event) ? order[order.indexOf(key) + 1] ?? null : key);
+        void moveWorkspace(dragged!, order, order.indexOf(key) + (afterRow(event) ? 1 : 0));
         dragged = undefined;
       };
       const actions = doc.createElement("span");
@@ -1319,18 +1338,19 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
         control.setAttribute("aria-label", title);
       }
 
-      return (ws: WorkspaceLabel, active: boolean, currentDraft: boolean) => {
-        if (label.textContent !== ws.name) label.textContent = ws.name;
-        select.setAttribute("aria-description", [ws.path, ...(group.record?.extraPaths ?? []), t("workspace.reorderHint")].join("\n"));
-        heading.classList.toggle("is-active-workspace", active);
-        if (active) select.setAttribute("aria-current", "true");
-        else select.removeAttribute("aria-current");
-        const menuLabel = t("workspace.actions", { name: ws.name });
-        if (moreBtn.title !== menuLabel) {
-          moreBtn.title = menuLabel;
-          moreBtn.setAttribute("aria-label", menuLabel);
+      return (ws: WorkspaceLabel, refresh: boolean, active: boolean, currentDraft: boolean) => {
+        if (refresh) {
+          if (label.textContent !== ws.name) label.textContent = ws.name;
+          select.setAttribute("aria-description", [ws.path, ...(group.record?.extraPaths ?? []), t("workspace.reorderHint")].join("\n"));
+          moreBtn.title = t("workspace.actions", { name: ws.name });
+          moreBtn.setAttribute("aria-label", moreBtn.title);
+          nameAction(add, t("nav.newSession"), ws.name);
         }
-        nameAction(add, t("nav.newSession"), ws.name);
+        if (heading.classList.contains("is-active-workspace") !== active) {
+          heading.classList.toggle("is-active-workspace", active);
+          if (active) select.setAttribute("aria-current", "true");
+          else select.removeAttribute("aria-current");
+        }
         if (currentDraft || controller.hasRetainedWorkspaceDraft(key)) {
           if (!draftRow) {
             draftRow = doc.createElement("li");
@@ -1361,10 +1381,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       const {activeWorkspaceId} = controller.store.getSnapshot();
       const limit = rowsShown.get(key) ?? (key === activeWorkspaceId || !key || !!branch || group.hasPin ||
         (viewOptions.archivedFilter === "only" && group.rows.length > 0) ? pageSize : 0);
-      toggle.setAttribute("aria-expanded", String(limit > 0));
-      if (branch) branch.hidden = !limit;
+      if (branch && branch.hidden !== !limit) branch.hidden = !limit;
       const desired = limit > 0 ? "folder-open" : "folder";
       if (folderGlyph?.getAttribute("data-icon") !== desired) {
+        toggle.setAttribute("aria-expanded", String(limit > 0));
         folderGlyph?.remove();
         folderGlyph = icon(doc, desired);
         folderSlot.append(folderGlyph);
@@ -1457,6 +1477,13 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       if (preview.active === select && (group.record !== next.record || group.workspace?.name !== next.workspace?.name)) {
         preview.retire(select);
       }
+      const name = next.workspace?.name ?? t("nav.otherSessions");
+      const refresh = next.workspace ? group?.workspace !== next.workspace : select.textContent !== name;
+      if (refresh) {
+        section.setAttribute("aria-label", name);
+        toggle.setAttribute("aria-label", t("nav.toggleWorkspace", {workspace:name}));
+        if (!next.workspace) select.textContent = name;
+      }
       group = next;
       if (nested && !branch) {
         branch = doc.createElement("div");
@@ -1468,14 +1495,10 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       }
       const {activeWorkspaceId, activeSessionId} = controller.store.getSnapshot();
       const active = key === activeWorkspaceId;
-      const name = group.workspace?.name ?? t("nav.otherSessions");
-      section.setAttribute("aria-label", name);
-      toggle.setAttribute("aria-label", t("nav.toggleWorkspace", {workspace:name}));
       if (group.workspace) {
         const draft = active && !activeSessionId && viewOptions.archivedFilter !== "only";
-        updateHeader!(group.workspace, active, draft);
+        updateHeader!(group.workspace, refresh, active, draft);
       }
-      else select.textContent = name;
       draw();
       return branch;
     }};
@@ -1489,8 +1512,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
     const {groupBy, archivedFilter} = viewOptions;
     const sessions = mergeSessionsForFilter(rawSessions);
     const order = currentOrder(rawSessions);
-    root.setAttribute("aria-label", t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList"));
-    root.dataset.groupMode = groupBy;
+    const label = t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList");
+    if (root.getAttribute("aria-label") !== label) root.setAttribute("aria-label", label);
+    if (root.dataset.groupMode !== groupBy) root.dataset.groupMode = groupBy;
 
     // Virtualized flat mode (`O(visible)` DOM nodes for 3,000+ sessions).
     if (groupBy === "flat") {
@@ -1553,9 +1577,9 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       releaseFlatPool();
     }
     const groups = new Map<string, Group>();
-    const byId = new Map(workspaces.map(ws => [ws.id, ws]));
-    for (const [id, workspace] of labels(workspaces)) {
-      groups.set(id, {workspace, record: byId.get(id), rows:[], required:[], hasPin:false});
+    const workspaceNames = labels(workspaces);
+    for (const record of workspaces) {
+      groups.set(record.id, {workspace:workspaceNames.get(record.id), record, rows:[], required:[], hasPin:false});
     }
     const workspaceId = sessionWorkspaceIds(workspaces);
     let currentListed = false;
@@ -1615,17 +1639,11 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
       view.section.remove();
       sections.delete(key);
     }
-    parentOf = groupBy === "workspace-tree"
-      ? workspaceParents(workspaces.filter(ws => groups.has(ws.id)))
-      : new Map();
-    workspaceSiblings.clear();
-    for (const key of groups.keys()) {
-      const parent = parentOf.get(key) ?? "";
-      const siblings = workspaceSiblings.get(parent);
-      if (siblings) siblings.push(key);
-      else workspaceSiblings.set(parent, [key]);
-    }
-    const branches: [HTMLElement, string[]][] = [[root, workspaceSiblings.get("") ?? []]];
+    groupWorkspaces(archivedFilter === "only" ? workspaces.filter(ws => groups.has(ws.id)) : workspaces,
+      groupBy === "workspace-tree");
+    const roots = workspaceSiblings.get("") ?? [];
+    // Other sessions is a display group, never a workspace move anchor.
+    const branches: [HTMLElement, string[]][] = [[root, groups.has("") ? [...roots, ""] : roots]];
     while (branches.length) {
       const [parent, siblings] = branches.pop()!;
       let cursor = parent.firstChild;

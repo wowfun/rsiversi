@@ -18345,11 +18345,18 @@ async function checkDirectoryOwner(browser, origin, locale, userAgent) {
       ['unread',6,6,0,true], ['running',14,14,0,true], ['waiting',6,6,0,true],
       ['failed',6,6,0,true], ['unknown',8,8,0,true],
     ]);
-    await row.evaluate(() => {
+    const headingWrites = await row.evaluate(row => {
       const {controller} = window.__E2E__;
+      const observer = new MutationObserver(() => {});
+      const heading = row.closest('[role="group"]').querySelector(".rsi-workspace-row");
+      observer.observe(heading, {subtree:true, attributes:true, childList:true, characterData:true});
       controller.store.setState(s => ({...s,sessions:s.sessions.map(item => item.sessionId === "sess_a" ?
         {...item,title:"A long Session title with distinguishing text at its very end"} : item)}));
+      const writes = observer.takeRecords().map(record => record.attributeName ?? record.type);
+      observer.disconnect();
+      return writes;
     });
+    assert.deepEqual(headingWrites, [], "a Session rename must leave its workspace heading alone");
     const edges = () => title.evaluate(el => {
       const range = document.createRange();
       range.selectNodeContents(el);
