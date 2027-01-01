@@ -738,11 +738,15 @@ impl TurnExecution for AgentKernel {
             }
             Arc::clone(&session.submission_key)
         };
-        let mut admission = self
-            .inner
-            .submission_admission
-            .acquire_resident(key)
-            .await?;
+        let submissions = &self.inner.submission_admission;
+        if rsi_counters::observe!(Locking, key.mutex.try_lock()).is_ok_and(|drained| *drained) {
+            return if submissions.closed.is_cancelled() {
+                Err(TurnError::ShuttingDown)
+            } else {
+                Ok(0)
+            };
+        }
+        let mut admission = submissions.acquire_resident(key).await?;
         let drained = admission.steps_drained(claim.session_id());
         if *drained {
             return Ok(0);

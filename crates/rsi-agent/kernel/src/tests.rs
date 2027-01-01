@@ -1225,6 +1225,39 @@ async fn resident_turn_reuses_its_admission_key_without_holding_a_slot() {
 }
 
 #[tokio::test]
+async fn drained_step_does_not_queue_behind_unrelated_submissions() {
+    let (kernel, claim, _) = claimed_model_effect().await;
+    let id = claim.session_id();
+    lock_state(&kernel.inner)
+        .sessions
+        .get_mut(id)
+        .unwrap()
+        .turns
+        .get_mut(claim.turn_id())
+        .unwrap()
+        .activation_id = Some(rsi_agent_session_protocol::ActivationId::message(1));
+
+    let submissions = &kernel.inner.submission_admission;
+    let mut owner = submissions.acquire(id).await.unwrap();
+    *owner.steps_drained(id) = true;
+    drop(owner);
+
+    let _full = submissions
+        .slots
+        .try_acquire_many(u32::try_from(MAXIMUM_ACTIVE_SESSIONS).unwrap())
+        .unwrap();
+    assert!(matches!(
+        futures_util::poll!(kernel.claim_pending_step_messages(&claim)),
+        std::task::Poll::Ready(Ok(0))
+    ));
+    submissions.close();
+    assert!(matches!(
+        kernel.claim_pending_step_messages(&claim).await,
+        Err(TurnError::ShuttingDown)
+    ));
+}
+
+#[tokio::test]
 async fn queued_step_check_waits_for_input_to_either_session_in_a_pair() {
     let admission = SubmissionAdmission::new();
     let child = SessionId::new("child").unwrap();

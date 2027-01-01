@@ -1059,7 +1059,10 @@ messages remain non-waking for a future Step.
 A successful wake or Step claim consumes every pending NextStep message.
 The existing Session admission mutex records that the Step queue was drained.
 Step checks, contribution reads and Fact or domain publications can reuse
-this result after acquiring the same mutex in FIFO order. Every admission
+this result after acquiring the same mutex in FIFO order. A Step check
+that immediately acquires this mutex and sees a complete drain needs no
+pending or active submission slot. Shutdown still takes precedence. Busy
+or unknown queues use normal submission admission. Every admission
 that can add input clears it before handing out the guard, including
 parent, command and retained work.
 New keys start unknown. A failed or cancelled claim never certifies a drain.
