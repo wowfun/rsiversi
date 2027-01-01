@@ -81,7 +81,7 @@ export function createTeamMode(
     }
     if (!team) return;
     const owner = session?.owner.getSnapshot();
-    const hint = t(owner === false ? "team.readonly" : "team.explanation");
+    const hint = t(owner === false ? "common.ownerOnly" : "team.explanation");
     if (note.textContent !== hint) note.textContent = hint;
     const disabled = owner !== true || !!pending;
     if (toggle.disabled !== disabled) toggle.disabled = disabled;

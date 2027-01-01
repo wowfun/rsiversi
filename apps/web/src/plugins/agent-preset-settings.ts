@@ -3,7 +3,7 @@ import { icon } from "../primitives/icon.ts";
 import { systemPresetGuide, t } from "../kernel/i18n.ts";
 import { MuxCallError } from "../kernel/mux-client.ts";
 import type { WorkbenchController } from "../models/session-store.ts";
-import { visibleModes, type AgentPresetRow, type PresetRoster } from "../models/setup-store.ts";
+import { modeLabel, visibleModes, type AgentPresetRow, type PresetRoster } from "../models/setup-store.ts";
 import { openPresetGuide, presetDialog } from "./agent-preset-reader.ts";
 
 function saveError(error: unknown) {
@@ -59,20 +59,23 @@ export function mountPresetSettingsSection(
   let catalog: PresetRoster | null = null;
   let chatEnabled: boolean | undefined;
 
-  const hint = doc.createElement("small");
-  const chat = preferenceSwitch(panel, "preset.enableChat", undefined, hint);
-  const legacy = preferenceSwitch(panel, "preset.enableLegacy");
+  const chatHint = doc.createElement("small");
+  const ownerHint = doc.createElement("small");
+  const chat = preferenceSwitch(panel, "preset.enableChat", undefined, chatHint);
+  const legacy = preferenceSwitch(panel, "preset.enableLegacy", undefined, ownerHint);
   const chatRow = chat.closest("label")!;
   const legacyRow = legacy.closest("label")!;
 
   function switches(catalog: PresetRoster) {
     const profile = preferences.store.getSnapshot();
     const isChat = !chatRow.hidden && catalog.default === "chat";
-    hint.textContent = isChat ? t("preset.chatDefaultHint") : "";
+    chatHint.textContent = isChat ? t("preset.chatDefaultHint") : "";
     chat.checked = isChat || profile.chat_enabled === true;
     chat.disabled = !!selection || isChat || !profile.version;
+    const owner = hostOwner.getSnapshot();
+    ownerHint.textContent = owner === false ? t("common.ownerOnly") : "";
     legacy.checked = catalog.legacy_enabled;
-    legacy.disabled = !!selection || !hostOwner.getSnapshot();
+    legacy.disabled = !!selection || !owner;
   }
   chat.onchange = async () => {
     chat.disabled = true;
@@ -204,7 +207,7 @@ export function mountPresetSettingsSection(
     const selected = roster.querySelector<HTMLInputElement>("input:checked");
     const current = catalog.default;
     const hidden = !selected && catalog.presets.find(row => row.id === current);
-    message(feedback ?? (selected ? "" : hidden ? t("preset.hiddenDefault", {id:hidden.name ?? hidden.id})
+    message(feedback ?? (selected ? "" : hidden ? t("preset.hiddenDefault", {id:modeLabel(hidden).name ?? hidden.id})
       : catalog.presets.length ? t("preset.notInstalled", {id:current}) : t("preset.empty")));
     if (trigger) {
       trigger.focus();

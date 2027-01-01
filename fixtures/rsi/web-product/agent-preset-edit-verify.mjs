@@ -52,7 +52,7 @@ async function editor(locale, width, colorScheme) {
   };
   return {page, choice, dialog, open, capture, toggle:dialog.getByRole('checkbox', {name:/^todo /}),
     save:dialog.getByRole('button', {name:/Save changes|保存更改/}),
-    remove:dialog.getByRole('button', {name:/Delete preset|删除预设/})};
+    remove:dialog.getByRole('button', {name:/Delete mode|删除模式/})};
 }
 
 try {
@@ -115,7 +115,7 @@ try {
   await first.page.keyboard.press('Enter');
   assert.equal(await done.count(), 0);
   assert(await close.isVisible());
-  const id = first.dialog.getByRole('textbox', {name:'New preset ID'});
+  const id = first.dialog.getByRole('textbox', {name:'New mode ID'});
   await id.fill('../bad');
   assert.equal(await id.evaluate(input => input.validity.valid), false);
   await id.fill(target);

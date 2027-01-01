@@ -1020,6 +1020,9 @@ Update its language in place.
 Changing their visibility does not count as a dismissal.
 
 Devices with configuration access can browse Session modes in Settings.
+Use “mode” consistently for choices, status messages and configuration
+actions, including copy and delete. Show the localized built-in name
+when a default is hidden. Preserve names supplied by the user.
 The initial roster includes the current selection, revision and Legacy switch.
 Keep one shared roster when the user reopens Settings during a save.
 A catalog read may refresh the rows independently of the Settings version.
@@ -1037,9 +1040,10 @@ controls a built-in mode in this roster. A custom mode that shadows
 one of those IDs stays independent. With no switches, omit Advanced
 settings. Otherwise keep its popover and focus target mounted while the
 choices change. A hidden
-default stays selected until explicitly changed. Only while built-in Chat
-is the default, its disabled switch explains how to unlock it. Keep that
-instruction readable at full contrast and include it in the accessible
+default stays selected until explicitly changed. When built-in Chat
+is the default, its disabled switch explains how to unlock it. On a
+non-owner device, explain who can change Legacy. Keep both instructions
+readable at full contrast and include each in its switch's accessible
 description.
 The [Chat preference](../../../crates/rsi/client-preferences/README.md)
 distinguishes a first use from an explicit opt-out. The custom group can

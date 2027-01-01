@@ -18827,8 +18827,8 @@ async function checkSessionModes(context, origin, locale) {
     await panel.waitFor();
     assert(!await legacy.isChecked());
     assert(!await chat.isChecked());
-    const chatHint = () => chat.evaluate(el => document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
-    assert.equal(await chatHint(), "");
+    const hint = input => input.evaluate(el => document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
+    assert.equal(await hint(chat), "");
     await capture("advanced");
     const shadow = ids => page.evaluate(ids => {
       const {setup} = window.__E2E__.controller;
@@ -18865,13 +18865,17 @@ async function checkSessionModes(context, origin, locale) {
     await panel.waitFor();
     assert(await chat.isChecked());
     assert(await chat.isDisabled());
-    assert(await panel.locator("small").isVisible());
+    assert(await panel.locator("small:visible").isVisible());
     assert.equal(await chat.evaluate(el => getComputedStyle(el.closest("label")).opacity), "1");
-    assert.equal(await chatHint(), await panel.locator("small").innerText());
+    assert.equal(await hint(chat), await panel.locator("small:visible").innerText());
     await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(false));
     assert(await legacy.isDisabled());
+    await capture("registered-device");
+    assert.match(await hint(legacy), locale === "en" ? /host owner/i : /主机所有者/);
+    assert.equal(await panel.locator("small:visible").count(), 2);
     await page.evaluate(() => window.__E2E__.controller.hostOwner.setState(true));
     assert(await legacy.isEnabled());
+    assert.equal(await panel.locator("small:visible").count(), 1);
     await capture("chat-default");
     assert(await panel.evaluate(el => {
       const rect = el.getBoundingClientRect();
@@ -18879,6 +18883,12 @@ async function checkSessionModes(context, origin, locale) {
     }));
     await legacy.uncheck();
     await roster.locator("input[value=standard]").waitFor({state:"detached"});
+    const changeDefault = id => page.evaluate(id => window.__E2E__.controller.setup.presetRoster.setState(roster =>
+      ({...roster,default:id})),id);
+    await changeDefault("standard");
+    const status = page.getByRole("status").filter({hasText:locale === "en" ? "New conversations still use" : "新会话仍将使用"});
+    assert.match(await status.innerText(), locale === "en" ? /Legacy mode/ : /传统模式/);
+    await changeDefault("chat");
     await page.keyboard.press("Escape");
     await page.locator('[data-action=close-settings]').click();
     await page.setViewportSize({width:1366,height:840});
