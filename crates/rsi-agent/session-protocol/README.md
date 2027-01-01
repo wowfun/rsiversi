@@ -424,10 +424,12 @@ the AI grammar by reference. Consumers can borrow the validated records for
 block-level projections without expanding or copying each original event.
 Only a completed `ToolCalls` attempt exposes the ordered calls for admission
 and execution. The stream grammar assigns contiguous block indices in source
-order. Argument runs join their call by that index under the Tool input bound.
+order. Argument runs join their call by that index. For each run, check the
+call's cumulative UTF-8 bytes against the Tool input bound before allocating
+or appending that run. An oversized call rejects the whole projection.
 Names, IDs and single-fragment arguments borrow the settlement. Multi-fragment
-arguments join once per projection. The executor borrows the view until
-Tool preparation consumes it.
+runs reserve their joined size once. The executor borrows the view until Tool
+preparation consumes it.
 This projection alone grants no authority to execute a call. Recovery can
 check for a Tool start directly in the admitted records, including a call
 whose arguments never finished.

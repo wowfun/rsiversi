@@ -490,6 +490,43 @@ pub struct RequestedToolCall<'a> {
     pub arguments: Cow<'a, str>,
 }
 
+impl<'a> RequestedToolCall<'a> {
+    fn append_arguments(&mut self, run: &'a [SmolStr]) -> Result<()> {
+        use rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES;
+
+        let bytes = if let [one] = run {
+            one.len()
+        } else {
+            rsi_counters::observe!(Counting, run.iter().map(SmolStr::len).sum())
+        };
+        let actual = self.arguments.len() + bytes;
+        if rsi_counters::observe!(Budgets, actual > MAXIMUM_TOOL_JSON_BYTES) {
+            return Err(SessionError::TooLarge {
+                kind: "model Tool arguments",
+                actual,
+                maximum: MAXIMUM_TOOL_JSON_BYTES,
+            });
+        }
+        if let [one] = run {
+            self.arguments += one.as_str();
+            return Ok(());
+        }
+        match &mut self.arguments {
+            Cow::Owned(text) => text.reserve(bytes),
+            Cow::Borrowed(prefix) => {
+                let mut text = String::with_capacity(actual);
+                text.push_str(prefix);
+                self.arguments = Cow::Owned(text);
+            }
+        }
+        let text = self.arguments.to_mut();
+        for fragment in run {
+            text.push_str(fragment);
+        }
+        Ok(())
+    }
+}
+
 impl ModelAttemptLog {
     fn validate_data(data: StreamData) -> Result<Self> {
         if data.v != 2 {
@@ -613,7 +650,6 @@ impl ModelAttemptLog {
     /// Projects requested calls in source order. Interrupted attempts yield no calls.
     pub fn tool_calls(&self) -> Result<impl ExactSizeIterator<Item = RequestedToolCall<'_>>> {
         use rsi_ai_protocol::ContentStart;
-        let mut calls = Vec::new();
         if !matches!(
             self.terminal(),
             LanguageEvent::Finished {
@@ -621,43 +657,31 @@ impl ModelAttemptLog {
                 ..
             }
         ) {
-            return Ok(calls.into_iter());
+            return Ok(Vec::new().into_iter());
         }
-        let mut positions = Vec::new();
+        let mut calls = Vec::with_capacity(2);
+        // Admission bounds the block index and routes arguments only to open calls.
+        let mut positions = [0; rsi_ai_protocol::MAX_CONTENT_BLOCKS];
         for record in self.records() {
             match record {
                 ModelStreamRecord::Event {
-                    e: LanguageEvent::ContentStarted { content, .. },
+                    e:
+                        LanguageEvent::ContentStarted {
+                            index,
+                            content: ContentStart::ToolCall { id, name, kind },
+                        },
                     ..
                 } => {
-                    // Only tool blocks can receive ToolArgs. Their indices are contiguous
-                    // with text and reasoning blocks, even when runs are interleaved.
-                    positions.push(calls.len());
-                    if let ContentStart::ToolCall { id, name, kind } = content {
-                        calls.push(RequestedToolCall {
-                            id,
-                            name,
-                            kind: *kind,
-                            arguments: Cow::Borrowed(""),
-                        });
-                    }
+                    positions[*index as usize] = calls.len();
+                    calls.push(RequestedToolCall {
+                        id,
+                        name,
+                        kind: *kind,
+                        arguments: Cow::Borrowed(""),
+                    });
                 }
                 ModelStreamRecord::ToolArgs { i, s, .. } => {
-                    let call = &mut calls[positions[*i as usize]];
-                    for fragment in s {
-                        let actual = call.arguments.len() + fragment.len();
-                        if rsi_counters::observe!(
-                            Budgets,
-                            actual > rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES
-                        ) {
-                            return Err(SessionError::TooLarge {
-                                kind: "model Tool arguments",
-                                actual,
-                                maximum: rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES,
-                            });
-                        }
-                        call.arguments += fragment.as_str();
-                    }
+                    calls[positions[*i as usize]].append_arguments(s)?;
                 }
                 _ => {}
             }
@@ -1850,21 +1874,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tool_calls_follow_start_order_and_only_complete_attempts_authorize_projection() {
-        use rsi_ai_protocol::ToolCallKind;
-        let call = |index: u32, id: &str| LanguageEvent::ContentStarted {
+    fn call(index: u32, id: &str) -> LanguageEvent {
+        LanguageEvent::ContentStarted {
             index,
             content: ContentStart::ToolCall {
                 id: id.into(),
                 name: "read".into(),
-                kind: ToolCallKind::Function,
+                kind: rsi_ai_protocol::ToolCallKind::Function,
             },
-        };
-        let arguments = |index, s: &str| LanguageEvent::ContentDelta {
+        }
+    }
+
+    fn arguments(index: u32, text: &str) -> LanguageEvent {
+        LanguageEvent::ContentDelta {
             index,
-            delta: ContentDelta::ToolArguments(s.into()),
-        };
+            delta: ContentDelta::ToolArguments(text.into()),
+        }
+    }
+
+    #[test]
+    fn tool_calls_follow_start_order_and_only_complete_attempts_authorize_projection() {
         for reason in [
             FinishReason::ToolCalls,
             FinishReason::Cancelled,
@@ -1880,8 +1909,11 @@ mod tests {
                 call(2, "a"),
                 arguments(2, "{}"),
                 LanguageEvent::ContentFinished { index: 2 },
-                arguments(0, "}"),
+                arguments(0, r#""x":"#),
+                arguments(0, r#""水""#),
                 LanguageEvent::ContentFinished { index: 1 },
+                arguments(0, " "),
+                arguments(0, "}"),
                 LanguageEvent::ContentFinished { index: 0 },
                 LanguageEvent::Finished {
                     reason: reason.clone(),
@@ -1895,7 +1927,7 @@ mod tests {
                 assert_eq!(calls.len(), 2);
                 let first = calls.next().unwrap();
                 assert_eq!(first.id, "z");
-                assert_eq!(first.arguments, "{}");
+                assert_eq!(first.arguments, r#"{"x":"水" }"#);
                 assert!(matches!(first.arguments, Cow::Owned(_)));
                 let single = calls.next().unwrap();
                 assert_eq!(single.id, "a");
@@ -1903,6 +1935,44 @@ mod tests {
                 assert_eq!(single.name, "read");
             } else {
                 assert_eq!(calls.len(), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn tool_arguments_bound_each_call_in_bytes_across_packed_runs_after_replay() {
+        use rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES as LIMIT;
+
+        let prefix = "a".repeat(LIMIT - 4);
+        for (last, overflow) in [("!", false), ("é", true)] {
+            let events = [
+                call(0, "other"),
+                call(1, "large"),
+                arguments(1, &prefix),
+                arguments(0, "{}"),
+                arguments(1, "界"),
+                arguments(1, last),
+                LanguageEvent::ContentFinished { index: 0 },
+                LanguageEvent::ContentFinished { index: 1 },
+                LanguageEvent::Finished {
+                    reason: FinishReason::ToolCalls,
+                    replay: None,
+                },
+            ];
+            let original =
+                ModelAttemptLog::from_events(events.into_iter().map(|e| (1, e)), true).unwrap();
+            let log: ModelAttemptLog =
+                serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
+            if overflow {
+                assert!(matches!(log.tool_calls(), Err(SessionError::TooLarge {
+                    kind: "model Tool arguments", actual, maximum: LIMIT,
+                }) if actual == LIMIT + 1));
+            } else {
+                let mut calls = log.tool_calls().unwrap();
+                assert_eq!(calls.next().unwrap().arguments, "{}");
+                let joined = calls.next().unwrap().arguments;
+                assert_eq!(joined.len(), LIMIT);
+                assert!(joined.ends_with("界!"));
             }
         }
     }
