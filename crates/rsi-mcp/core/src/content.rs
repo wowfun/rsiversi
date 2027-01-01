@@ -4,37 +4,110 @@ use rsi_media_protocol::{ImageImportOptions, MAXIMUM_IMAGE_DESCRIPTOR_BYTES, Med
 use rsi_tools_protocol::{ToolContent, ToolResult};
 use serde_json::{Value, json};
 
+pub(crate) enum Source<'a> {
+    Tool(&'a str),
+    Resource { id: &'a str, uri: &'a str },
+}
+
+enum Block<'a> {
+    Text(&'a str),
+    Image {
+        data: Option<&'a str>,
+        mime: Option<&'a str>,
+    },
+    Retained(&'a str),
+}
+
+fn resource_content(resource: &Value) -> Block<'_> {
+    if let Some(text) = resource.get("text").and_then(Value::as_str) {
+        return Block::Text(text);
+    }
+    let mime = resource.get("mimeType").and_then(Value::as_str);
+    if mime.is_some_and(|mime| mime.starts_with("image/")) {
+        return Block::Image {
+            data: resource.get("blob").and_then(Value::as_str),
+            mime,
+        };
+    }
+    Block::Retained("resource")
+}
+
+fn tool_content(item: &Value) -> Option<Block<'_>> {
+    Some(match item.get("type")?.as_str()? {
+        "text" => Block::Text(item.get("text")?.as_str()?),
+        "image" => Block::Image {
+            data: item.get("data").and_then(Value::as_str),
+            mime: item.get("mimeType").and_then(Value::as_str),
+        },
+        "resource" => item
+            .get("resource")
+            .map_or(Block::Retained("resource"), resource_content),
+        kind @ ("audio" | "resource_link") => Block::Retained(kind),
+        _ => return None,
+    })
+}
+
 // Rich durable content is independent of the model used for any particular Step.
-pub(crate) async fn result(
+pub(crate) async fn project(
     media: &dyn Media,
     server: &str,
+    source: Source<'_>,
     raw: Value,
-    mut metadata: Value,
-    items: Vec<Value>,
-    is_error: bool,
 ) -> rsi_tools_protocol::Result<ToolResult> {
-    metadata["result"] = raw;
-    if items.len() > 256 {
-        return crate::contribution::unavailable(server, McpError::Capacity);
-    }
+    let field = match source {
+        Source::Tool(_) => "content",
+        Source::Resource { .. } => "contents",
+    };
+    let Some(items) = raw
+        .get(field)
+        .and_then(Value::as_array)
+        .filter(|v| v.len() <= rsi_tools_protocol::MAXIMUM_TOOL_CONTENT_ITEMS)
+    else {
+        return crate::contribution::unavailable(server, McpError::Protocol);
+    };
+    let (mut metadata, is_error) = match source {
+        Source::Tool(tool) => {
+            let is_error = match raw.get("isError") {
+                None => false,
+                Some(Value::Bool(value)) => *value,
+                _ => return crate::contribution::unavailable(server, McpError::Protocol),
+            };
+            (json!({"version":1,"server":server,"tool":tool}), is_error)
+        }
+        Source::Resource { id, uri } => {
+            if items
+                .iter()
+                .any(|item| item.get("uri").and_then(Value::as_str) != Some(uri))
+            {
+                return crate::contribution::unavailable(server, McpError::Protocol);
+            }
+            (
+                json!({"version":1,"server":server,"resource":{"id":id,"uri":uri}}),
+                false,
+            )
+        }
+    };
     let mut remaining = MAXIMUM_IMAGE_DESCRIPTOR_BYTES;
     let mut content = Vec::with_capacity(items.len());
     let mut projection_failed = false;
     for item in items {
-        match item.get("type").and_then(Value::as_str) {
-            Some("text") => {
-                let Some(text) = item.get("text").and_then(Value::as_str) else {
+        let block = match source {
+            Source::Tool(_) => {
+                let Some(block) = tool_content(item) else {
                     return crate::contribution::unavailable(server, McpError::Protocol);
                 };
-                content.push(ToolContent::Text { text: text.into() });
+                block
             }
-            Some("image") => {
+            Source::Resource { .. } => resource_content(item),
+        };
+        match block {
+            Block::Text(text) => content.push(ToolContent::Text { text: text.into() }),
+            Block::Image { data, mime } => {
                 let image = async {
-                    let data = item.get("data")?.as_str()?;
-                    let mime = item.get("mimeType")?.as_str()?;
-                    if remaining == 0 {
+                    if projection_failed || remaining == 0 {
                         return None;
                     }
+                    let (data, mime) = (data?, mime?);
                     let bytes = STANDARD.decode(data).ok()?;
                     media
                         .import_image_with_options(
@@ -56,15 +129,12 @@ pub(crate) async fn result(
                     content.push(image_failure());
                 }
             }
-            Some("audio" | "resource" | "resource_link") => content.push(ToolContent::Text {
-                text: format!(
-                    "MCP {server}: {} content is retained in the structured result",
-                    item["type"].as_str().expect("matched type")
-                ),
+            Block::Retained(kind) => content.push(ToolContent::Text {
+                text: format!("MCP {server}: {kind} content is retained in the structured result"),
             }),
-            _ => return crate::contribution::unavailable(server, McpError::Protocol),
         }
     }
+    metadata["result"] = raw;
     if projection_failed {
         // No partial image batch is emitted. Earlier immutable CAS imports may remain.
         for item in &mut content {
@@ -80,59 +150,6 @@ pub(crate) async fn result(
 
 fn image_failure() -> ToolContent {
     ToolContent::Text { text: "MCP image could not be validated or durably imported within the result's image budget; original content is retained in the structured result.".into() }
-}
-
-pub(crate) async fn tool_result(
-    media: &dyn Media,
-    server: &str,
-    tool: &str,
-    value: Value,
-) -> rsi_tools_protocol::Result<ToolResult> {
-    let Some(items) = value
-        .get("content")
-        .and_then(Value::as_array)
-        .filter(|items| items.len() <= 256)
-    else {
-        return crate::contribution::unavailable(server, McpError::Protocol);
-    };
-    let is_error = match value.get("isError") {
-        None => false,
-        Some(Value::Bool(value)) => *value,
-        _ => return crate::contribution::unavailable(server, McpError::Protocol),
-    };
-    let items = items.iter().map(expand_embedded_resource).collect();
-    result(
-        media,
-        server,
-        value,
-        json!({"version":1,"server":server,"tool":tool}),
-        items,
-        is_error,
-    )
-    .await
-}
-
-fn expand_embedded_resource(item: &Value) -> Value {
-    if item.get("type").and_then(Value::as_str) == Some("resource")
-        && let Some(resource) = item.get("resource")
-    {
-        return resource_content(resource);
-    }
-    item.clone()
-}
-
-pub(crate) fn resource_content(resource: &Value) -> Value {
-    if let Some(text) = resource.get("text").and_then(Value::as_str) {
-        json!({"type":"text","text":text})
-    } else if resource
-        .get("mimeType")
-        .and_then(Value::as_str)
-        .is_some_and(|mime| mime.starts_with("image/"))
-    {
-        json!({"type":"image","data":resource.get("blob"),"mimeType":resource.get("mimeType")})
-    } else {
-        json!({"type":"resource"})
-    }
 }
 
 #[cfg(test)]
@@ -180,11 +197,10 @@ mod tests {
         ))
         .write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png)
         .unwrap();
+        let project_image = |raw| project(media.as_ref(), "fixture", Source::Tool("image"), raw);
         let encoded = STANDARD.encode(&png);
         let value = json!({"content":[{"type":"text","text":"before"},{"type":"image","mimeType":"image/png","data":encoded},{"type":"text","text":"after"}],"structuredContent":{"exact":18_446_744_073_709_551_615_u64},"isError":true});
-        let result = tool_result(media.as_ref(), "fixture", "image", value.clone())
-            .await
-            .unwrap();
+        let result = project_image(value.clone()).await.unwrap();
         assert_eq!(result.value["result"], value);
         assert!(result.is_error);
         assert!(matches!(&result.content[0], ToolContent::Text { text } if text == "before"));
@@ -197,9 +213,7 @@ mod tests {
         assert_eq!(stored.bytes.len() as u64, reference.bytes());
 
         let embedded = json!({"content":[{"type":"resource","resource":{"uri":"fixture://picture","mimeType":"image/png","blob":encoded}}]});
-        let imported = tool_result(media.as_ref(), "fixture", "image", embedded.clone())
-            .await
-            .unwrap();
+        let imported = project_image(embedded.clone()).await.unwrap();
         assert_eq!(imported.value["result"], embedded);
         assert_eq!(
             imported.content,
@@ -214,9 +228,7 @@ mod tests {
             json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(b"not an image")}),
         ] {
             let raw = json!({"content":[value["content"][0],value["content"][1],invalid,value["content"][2]]});
-            let failed = tool_result(media.as_ref(), "fixture", "image", raw.clone())
-                .await
-                .unwrap();
+            let failed = project_image(raw.clone()).await.unwrap();
             assert!(failed.is_error);
             assert_eq!(failed.value["result"], raw);
             assert_eq!(failed.value["projection_error"], "image_import_failed");
@@ -267,13 +279,41 @@ mod tests {
         }
     }
     #[tokio::test]
+    async fn failed_image_batches_never_import_later_images_or_discard_text() {
+        let media = BudgetMedia::default();
+        let raw = json!({"content":[
+            {"type":"image","mimeType":"image/png","data":"!"},
+            {"type":"text","text":"保留"},
+            {"type":"resource","resource":{"uri":"fixture:image","mimeType":"image/png","blob":STANDARD.encode(b"fixture")}},
+            {"type":"image","mimeType":"image/png","data":STANDARD.encode(b"fixture")}
+        ]});
+        let result = project(&media, "fixture", Source::Tool("image"), raw.clone())
+            .await
+            .unwrap();
+        assert!(media.0.lock().unwrap().is_empty());
+        assert!(result.is_error);
+        assert_eq!(result.value["result"], raw);
+        assert_eq!(
+            result.content,
+            [
+                image_failure(),
+                ToolContent::Text {
+                    text: "保留".into()
+                },
+                image_failure(),
+                image_failure(),
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn second_image_receives_only_the_remaining_budget_and_failure_removes_all_image_positions()
      {
         let media = BudgetMedia::default();
         let image =
             json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(b"fixture")});
         let raw = json!({"content":[image.clone(),image]});
-        let result = tool_result(&media, "fixture", "image", raw.clone())
+        let result = project(&media, "fixture", Source::Tool("image"), raw.clone())
             .await
             .unwrap();
         assert!(result.is_error);
@@ -300,7 +340,7 @@ mod tests {
         let image =
             json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(b"fixture")});
         let raw = json!({"content":[image.clone(),image]});
-        let result = tool_result(&media, "fixture", "image", raw.clone())
+        let result = project(&media, "fixture", Source::Tool("image"), raw.clone())
             .await
             .unwrap();
         assert_eq!(media.0.lock().unwrap().len(), 2);

@@ -1,4 +1,4 @@
-use crate::content::tool_result;
+use crate::content::{self, Source};
 use crate::{FrozenServer, McpContract, McpError, McpService};
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
@@ -195,7 +195,15 @@ impl ToolExecutor for McpToolExecutor {
             )
             .await
         {
-            Ok(value) => tool_result(self.media.as_ref(), &self.server.id, &self.raw, value).await,
+            Ok(value) => {
+                content::project(
+                    self.media.as_ref(),
+                    &self.server.id,
+                    Source::Tool(&self.raw),
+                    value,
+                )
+                .await
+            }
             Err(McpError::OutcomeUnknown) => Err(rsi_tools_protocol::ToolError::OutcomeUnknown),
             Err(error) => unavailable(&self.server.id, error),
         }
@@ -443,27 +451,11 @@ impl Resources {
         };
         match remote {
             Ok((uri, value)) => {
-                let Some(items) = value
-                    .get("contents")
-                    .and_then(Value::as_array)
-                    .filter(|items| items.len() <= 256)
-                else {
-                    return unavailable(server, McpError::Protocol);
-                };
-                if items
-                    .iter()
-                    .any(|item| item.get("uri").and_then(Value::as_str) != Some(&uri))
-                {
-                    return unavailable(server, McpError::Protocol);
-                }
-                let items = items.iter().map(crate::content::resource_content).collect();
-                crate::content::result(
+                content::project(
                     self.media.as_ref(),
                     server,
+                    Source::Resource { id: &id, uri: &uri },
                     value,
-                    json!({"version":1,"server":server,"resource":{"id":id,"uri":uri}}),
-                    items,
-                    false,
                 )
                 .await
             }
@@ -542,7 +534,7 @@ mod result_tests {
             json!({"content":[{"type":"text","text":"fine"}],"extra":deep}),
             json!({"content":[{"type":"text","text":"fine"}],"extra":vec![0;100_001]}),
         ] {
-            let result = tool_result(&NoImages, "server", "tool", value)
+            let result = content::project(&NoImages, "server", Source::Tool("tool"), value)
                 .await
                 .unwrap();
             let wire = serde_json::to_vec(&result).unwrap();
@@ -554,7 +546,7 @@ mod result_tests {
             assert_eq!(result.value["error"], json!(McpError::Capacity));
         }
         let value = json!({"content":[{"type":"text","text":"中文\nline\tend"}],"isError":true});
-        let result = tool_result(&NoImages, "server", "tool", value.clone())
+        let result = content::project(&NoImages, "server", Source::Tool("tool"), value.clone())
             .await
             .unwrap();
         assert!(result.is_error);

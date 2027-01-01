@@ -102,12 +102,14 @@ source-MIME validation. All images share a 32 MiB canonical output budget per
 result; each import receives the remaining encoding allowance before publication.
 An import response exceeding that allowance rejects the image projection without
 underflowing the shared budget or publishing a partial image batch.
-Raw JSON remains unchanged in the structured result, including `isError` and
-server metadata. Image import does not depend on a model profile. The
+Projection borrows content blocks from one raw response. The structured
+result retains the original JSON, including `isError` and server metadata.
+Image import does not depend on a model profile. The
 [Context owner](../rsi-agent/context/README.md) chooses the model-visible projection
 for each request. A failed image batch emits diagnostics in all image positions,
-retains raw JSON and does not replay the RPC. Earlier successful immutable imports
-may remain; there is no batch rollback or garbage collector. The 16 MiB frame
+retains raw JSON and does not replay the RPC. Once a batch fails, later
+image positions need no decoding or import. Earlier successful immutable
+imports may remain. There is no batch rollback or garbage collector. The 16 MiB frame
 limit remains in force, while individual Tool results still obey the bounded
 output ceiling.
 
