@@ -22,8 +22,8 @@ use super::{
 use records::{FACT_LINE_OVERHEAD, FrameRecord, Selection, frame_records, frame_records_after};
 pub(super) use records::{LogRecord, claim_line};
 use rsi_agent_session_protocol::{
-    AgentMessageContent, EffectId, InputMessageSource, MessageDiscardReason, MessageTarget,
-    ModelAttemptLog, ModelEventPurpose, QueueSlot,
+    AgentControlRecordBody, AgentMessageContent, EffectId, InputMessageSource,
+    MessageDiscardReason, MessageTarget, ModelAttemptLog, ModelEventPurpose, QueueSlot,
 };
 use rsi_files_native_fs::{Directory, DirectoryCreationError, EntryKind, FileStamp, file_stamp};
 use serde::{Deserialize, Serialize};
@@ -3028,8 +3028,11 @@ impl Drop for AdmittedControlObserver {
 fn decode_body<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T> {
     rsi_counters::observe!(Verification);
     rsi_counters::observe!(Serialization);
-    serde_json::from_slice(body)
-        .map_err(|error| StoreError::Corrupt(format!("invalid session record body: {error}")))
+    serde_json::from_slice(body).map_err(|error| invalid_body(&error))
+}
+
+fn invalid_body(error: &serde_json::Error) -> StoreError {
+    StoreError::Corrupt(format!("invalid session record body: {error}"))
 }
 
 fn decode_control(record: FrameRecord<'_>, meta: ControlEntryMeta) -> Result<AgentControlRecord> {
@@ -3043,7 +3046,8 @@ fn decode_control(record: FrameRecord<'_>, meta: ControlEntryMeta) -> Result<Age
     AgentControlRecord::from_durable_parts(
         record.seq,
         record.ms,
-        rsi_agent_session_protocol::with_trusted_durable_digest(|| decode_body(record.body))?,
+        AgentControlRecordBody::from_indexed_json(record.body)
+            .map_err(|error| invalid_body(&error))?,
         meta.encoded_bytes(),
     )
     .map_err(|error| StoreError::Corrupt(error.to_string()))
@@ -3136,7 +3140,7 @@ fn decode_direct_fact(body: &[u8]) -> Result<SessionFactBody> {
     // Dispatch the writer's leading tag before Serde can buffer every model
     // fragment and timing gap in the internally tagged Fact enum.
     if !body.starts_with(br#"{"type":"model_attempt_settled""#) {
-        return decode_body(body);
+        return SessionFactBody::from_indexed_json(body).map_err(|error| invalid_body(&error));
     }
 
     let body: Settlement = decode_body(body)?;
@@ -3202,7 +3206,7 @@ fn decode_logical_fact(
         body
     } else {
         record.check_direct_length(length)?;
-        rsi_agent_session_protocol::with_trusted_durable_digest(|| decode_direct_fact(record.body))?
+        decode_direct_fact(record.body)?
     };
     if !cache.fact_turn_matches(
         connection,

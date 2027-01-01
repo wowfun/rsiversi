@@ -59,8 +59,10 @@ Transforms use an Agent-owned consuming continuation for awaited around executio
 they cannot mutate Tool definitions or create authority. Tool order has exactly one
 `<unlisted-tools>` marker, no duplicate names, and validates named entries against
 the pre-restriction universe through a borrowed [name lookup](../composition-protocol/README.md).
+The marker falls outside the [Step name grammar](../session-protocol/README.md#step-tool-selection).
 Only explicitly configured names require a lookup. Known restricted names may be absent. Remaining admitted
-names sort by UTF-16 code units at the marker. Omission uses that canonical name order.
+names sort at the marker. Their ASCII spelling has the same order in UTF-8
+and UTF-16. Omission uses that canonical name order.
 Preparation builds the name-to-position map while checking the configured
 order. Activation takes the map and typed declarations directly. The desired
 configuration stays with the Runtime. The prepared-state charge includes

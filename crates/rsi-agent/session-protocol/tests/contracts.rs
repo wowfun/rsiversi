@@ -91,6 +91,50 @@ fn automatic_compaction_installation_references_an_earlier_settlement() {
 }
 
 #[test]
+fn step_names_preserve_definition_spelling_and_check_untrusted_strings() {
+    for name in [
+        "Aa.0_-",
+        &"q".repeat(rsi_tools_protocol::MAXIMUM_TOOL_IDENTIFIER_BYTES),
+    ] {
+        let definition = rsi_tools_protocol::ToolDefinition::new(name, "", json!(true)).unwrap();
+        let offered = StepToolName::from(&definition);
+        assert_eq!(offered.as_str(), name);
+        assert_eq!(serde_json::to_value(&offered).unwrap(), name);
+        assert_eq!(
+            serde_json::from_value::<StepToolName>(json!(name)).unwrap(),
+            offered
+        );
+    }
+    for name in [
+        "",
+        "-cmd",
+        "a b",
+        "a:b",
+        &"q".repeat(rsi_tools_protocol::MAXIMUM_TOOL_IDENTIFIER_BYTES + 1),
+    ] {
+        assert!(StepToolName::new(name).is_err());
+        assert!(serde_json::from_value::<StepToolName>(json!(name)).is_err());
+    }
+}
+
+#[test]
+fn indexed_decoding_ends_before_the_next_ordinary_input() {
+    let step = SessionFactBody::StepPrepared {
+        turn_id: TurnId::new("turn").unwrap(),
+        step_id: StepId::new("step").unwrap(),
+        names: [StepToolName::new("read").unwrap()].into(),
+        application: None,
+        prompt: None,
+    };
+    let bytes = serde_json::to_vec(&step).unwrap();
+    assert_eq!(SessionFactBody::from_indexed_json(&bytes).unwrap(), step);
+    let reject = || assert!(serde_json::from_str::<StepToolName>(r#""-bad""#).is_err());
+    reject();
+    assert!(AgentControlRecordBody::from_indexed_json(b"{").is_err());
+    reject();
+}
+
+#[test]
 fn application_bindings_retain_only_selected_unambiguous_identities() {
     let fact = SessionFact::new(
         1,
@@ -98,7 +142,9 @@ fn application_bindings_retain_only_selected_unambiguous_identities() {
         SessionFactBody::StepPrepared {
             turn_id: TurnId::new("turn").unwrap(),
             step_id: StepId::new("step").unwrap(),
-            names: vec!["read".into(), "write".into()].into(),
+            names: ["read", "write"]
+                .map(|name| StepToolName::new(name).unwrap())
+                .into(),
             prompt: Some(rsi_agent_session_protocol::StepPrompt::AppendToHeader {
                 sections: vec![],
             }),

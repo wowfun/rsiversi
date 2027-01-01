@@ -686,7 +686,7 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
         SessionFactBody::StepPrepared {
             turn_id: turn_id.clone(),
             step_id: step_id.clone(),
-            names: vec!["ext_echo".into()].into(),
+            names: [rsi_agent_session_protocol::StepToolName::new("ext_echo").unwrap()].into(),
             application: Some(ApplicationToolView::Ready {
                 generation: "gen-1".into(),
                 tools: [ApplicationToolBinding {

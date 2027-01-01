@@ -505,7 +505,8 @@ mod tests {
 
     #[test]
     fn step_tool_filters_only_narrow_the_original_offer() {
-        let offered = ["create", "list", "read"].map(super::StepToolName::from);
+        let offered =
+            ["create", "list", "read"].map(|name| super::StepToolName::new(name).unwrap());
         let subset = StepToolFilter::only(&offered, vec!["read".into(), "create".into()]).unwrap();
         assert!(subset.admits("create"));
         assert!(subset.admits("read"));

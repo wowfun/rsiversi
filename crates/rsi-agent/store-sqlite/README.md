@@ -14,6 +14,9 @@ Page, Turn and suffix reads keep each admitted Fact's position from the
 index walk through materialization. One in-memory position identifies the
 sequence, metadata and frame within that reader snapshot. Both backward
 pages count scanned Facts before filtering the conversation projection.
+After the frame and index agree, decode direct bodies with the Session
+protocol's [indexed record decoders](../session-protocol/README.md#step-tool-selection).
+An indexed body reuses the spelling and digests checked at admission.
 
 [Review reads](../store-protocol/README.md) share the forward Fact page's
 position walk, frame bounds, claim reconstruction and snapshot. Check

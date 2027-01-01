@@ -421,7 +421,9 @@ mod tests {
                 .map(|name| ToolDefinition::new(*name, "", true.into()).unwrap())
                 .collect(),
         );
-        let admitted: Arc<[StepToolName]> = ["A", "a", "z"].map(StepToolName::from).into();
+        let admitted: Arc<[StepToolName]> = ["A", "a", "z"]
+            .map(|name| StepToolName::new(name).unwrap())
+            .into();
         let model = rsi_agent_session_protocol::ModelSelection {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
@@ -456,7 +458,7 @@ mod tests {
                     .map(ToolDefinition::name)
                     .eq(expected)
             );
-            assert!(admitted.iter().all(|name| catalog.admits(name)));
+            assert!(admitted.iter().all(|name| catalog.admits(name.as_str())));
             assert!(!catalog.admits("unlisted"));
         }
     }
@@ -478,7 +480,9 @@ mod tests {
             model: rsi_ai_protocol::ModelRef::new("fixture", "model").unwrap(),
             reasoning_effort: None,
         };
-        let selected: Arc<[StepToolName]> = ["a".into(), "b".into(), "c".into()].into();
+        let selected: Arc<[StepToolName]> = ["a", "b", "c"]
+            .map(|name| StepToolName::new(name).unwrap())
+            .into();
         let prepare = |budget: &ContextBudget| {
             admitted_options(
                 budget,

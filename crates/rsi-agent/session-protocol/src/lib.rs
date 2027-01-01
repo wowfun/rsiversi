@@ -40,9 +40,6 @@ mod feedback;
 mod history;
 mod permission;
 pub use application_tools::{ApplicationToolBinding, ApplicationToolView};
-/// Exact Tool spelling shared between Step preparation and dispatch.
-/// Fact admission checks the name and the selection that contains it.
-pub use compact_str::CompactString as StepToolName;
 pub use feedback::{
     FeedbackCategory, FeedbackDecision, FeedbackNote, FeedbackRating, MessageFeedback,
     MessageFeedbackChange, MessageFeedbackOutcome, SavedMessageFeedback,
@@ -136,7 +133,7 @@ pub use domain::{
     DomainFactSpan, DomainFactSpanBuilder, DomainIdentity, DomainMutationSource, DomainRevision,
     DomainSnapshot, DomainStateCommit, DomainStateUpdate, DomainStateValue, DomainStateView,
     MAXIMUM_DOMAIN_BASELINE_BYTES, MAXIMUM_DOMAIN_CONTROL_BYTES, MAXIMUM_DOMAIN_STATE_BYTES,
-    MAXIMUM_SESSION_DOMAINS, with_trusted_durable_digest,
+    MAXIMUM_SESSION_DOMAINS,
 };
 pub use projection::{
     MAXIMUM_PROJECTION_VALUE_BYTES, MAXIMUM_SESSION_PROJECTION_BYTES, MAXIMUM_SESSION_PROJECTIONS,
@@ -1100,7 +1097,37 @@ pub enum AgentControlRecordBody {
     },
 }
 
+std::thread_local! {
+    static INDEXED_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+// Admission remains local to the two closed record types. Never run a
+// caller-supplied closure or a user-supplied decoder in this scope.
+fn decode_indexed_body<'a, T: Deserialize<'a>>(body: &'a [u8]) -> serde_json::Result<T> {
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            INDEXED_BODY.with(|flag| flag.set(self.0));
+        }
+    }
+    let previous = INDEXED_BODY.with(|flag| flag.replace(true));
+    let _reset = Reset(previous);
+    rsi_counters::observe!(Verification);
+    rsi_counters::observe!(Serialization);
+    serde_json::from_slice(body)
+}
+
+fn decoding_indexed_body() -> bool {
+    INDEXED_BODY.with(std::cell::Cell::get)
+}
+
 impl AgentControlRecordBody {
+    /// Decode a previously admitted control body after the Store checks
+    /// its frame and index. Ordinary input must use normal deserialization.
+    pub fn from_indexed_json(body: &[u8]) -> serde_json::Result<Self> {
+        decode_indexed_body(body)
+    }
+
     /// Promote one pending item without retaining its old Turn binding.
     pub fn promoted(message_id: MessageId) -> Self {
         Self::MessagePromoted {
@@ -1839,6 +1866,44 @@ fn serialize_creation_cwd<S: serde::Serializer>(
         .serialize(serializer)
 }
 
+/// Exact model-visible Tool spelling shared between Step preparation and dispatch.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize)]
+#[serde(transparent)]
+pub struct StepToolName(compact_str::CompactString);
+
+impl StepToolName {
+    /// Checks a raw name against the Tool definition grammar.
+    pub fn new(name: impl Into<compact_str::CompactString>) -> Result<Self> {
+        let name = name.into();
+        rsi_tools_protocol::validate_model_tool_name(&name)
+            .map_err(|error| SessionError::Invalid(error.to_string()))?;
+        Ok(Self(name))
+    }
+
+    /// Borrows the original spelling.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&rsi_tools_protocol::ToolDefinition> for StepToolName {
+    fn from(definition: &rsi_tools_protocol::ToolDefinition) -> Self {
+        Self(definition.name().into())
+    }
+}
+
+impl<'de> Deserialize<'de> for StepToolName {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let name = compact_str::CompactString::deserialize(deserializer)?;
+        if decoding_indexed_body() {
+            return Ok(Self(name));
+        }
+        Self::new(name).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Exact position in a sorted Step offer or selection.
 pub fn step_tool_index(names: &[StepToolName], name: &str) -> Option<usize> {
     names.binary_search_by(|item| item.as_str().cmp(name)).ok()
@@ -2380,7 +2445,10 @@ impl SessionHeader {
             } else {
                 child.delegation_policy = Some(DelegationPolicy::freeze(
                     None,
-                    offered.iter().map(ToString::to_string).collect(),
+                    offered
+                        .iter()
+                        .map(|name| name.as_str().to_owned())
+                        .collect(),
                     None,
                 )?);
             }
@@ -3058,6 +3126,12 @@ pub enum SessionFactBody {
 }
 
 impl SessionFactBody {
+    /// Decode a previously admitted Fact body after the Store checks its
+    /// frame and index. Ordinary input must use normal deserialization.
+    pub fn from_indexed_json(body: &[u8]) -> serde_json::Result<Self> {
+        decode_indexed_body(body)
+    }
+
     /// Revalidates all bounded semantic fields.
     pub fn validate(&self) -> Result<()> {
         if let Some(limit) = self.validate_at(None)? {
@@ -3162,10 +3236,6 @@ impl SessionFactBody {
                     return Err(SessionError::Invalid(
                         "Step Tool names must be bounded, sorted and unique".into(),
                     ));
-                }
-                for name in names.iter() {
-                    rsi_tools_protocol::validate_model_tool_name(name)
-                        .map_err(|error| SessionError::Invalid(error.to_string()))?;
                 }
                 if let Some(view) = application {
                     view.validate_selected(names)?;

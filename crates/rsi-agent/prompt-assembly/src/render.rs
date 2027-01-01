@@ -88,11 +88,6 @@ pub(crate) fn ordered_tools(
     known: &dyn Fn(&str) -> bool,
     positions: &BTreeMap<String, usize>,
 ) -> ContributionResult<Option<Vec<usize>>> {
-    if admitted.iter().any(|name| name == TOOL_ORDER_REST) {
-        return Err(invalid(
-            "reserved Tool presentation marker used as a Tool name",
-        ));
-    }
     let Some(&rest) = positions.get(TOOL_ORDER_REST) else {
         return Ok(None);
     };
@@ -107,8 +102,8 @@ pub(crate) fn ordered_tools(
     let mut result: Vec<_> = (0..admitted.len()).collect();
     let rank = |name: &str| positions.get(name).copied().unwrap_or(rest);
     result.sort_unstable_by(|&i, &j| {
-        let (a, b) = (&admitted[i], &admitted[j]);
-        rank(a).cmp(&rank(b)).then_with(|| names(a, b))
+        let (a, b) = (admitted[i].as_str(), admitted[j].as_str());
+        rank(a).cmp(&rank(b)).then_with(|| a.cmp(b))
     });
     Ok(Some(result))
 }

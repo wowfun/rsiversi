@@ -106,7 +106,7 @@ struct Instructions;
 impl TextProvider for Instructions {
     fn resolve(&self, input: &PromptInput<'_>) -> ContributionResult<Option<String>> {
         let offered = |name: &str, role| {
-            input.tools.iter().any(|tool| tool == name)
+            input.tools.iter().any(|tool| tool.as_str() == name)
                 && (input.known_tool_role)(name) == Some(role)
         };
         if !offered("run_code", ToolProgramRole::Coordinator) {

@@ -579,7 +579,7 @@ fn turn_keeps_the_prepared_application_registration_until_the_next_selection() {
     let prepared = |application| SessionFactBody::StepPrepared {
         turn_id: TurnId::new("turn").unwrap(),
         step_id: step.clone(),
-        names: ["read".into()].into(),
+        names: [StepToolName::new("read").unwrap()].into(),
         application,
         prompt: None,
     };
@@ -631,7 +631,7 @@ fn producing_step_selection_fences_model_and_nested_program_intents() {
     )
     .unwrap();
     // Changing the live Step selection cannot enlarge the coordinator's captured set.
-    turn.selected_tools = Some(["tool_hidden".into()].into());
+    turn.selected_tools = Some([StepToolName::new("tool_hidden").unwrap()].into());
     let mut nested = hidden;
     let SessionFactBody::ToolIntent {
         origin,

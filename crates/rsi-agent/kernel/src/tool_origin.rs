@@ -318,7 +318,12 @@ pub(super) mod tests {
 
     pub(crate) fn selected_source(calls: &[(&str, &str)], names: &[&str]) -> ToolSource {
         let mut selected = source(calls);
-        selected.tools = Some(names.iter().map(|name| (*name).into()).collect());
+        selected.tools = Some(
+            names
+                .iter()
+                .map(|name| StepToolName::new(*name).unwrap())
+                .collect(),
+        );
         selected
     }
 

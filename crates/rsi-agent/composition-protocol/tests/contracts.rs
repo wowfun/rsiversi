@@ -637,20 +637,19 @@ fn request_catalog_binds_each_definition_once_and_shares_the_selected_view() {
         RequestToolRoute::Native(_)
     ));
     let view = requested.request_tool_view().unwrap();
-    let all = view.selected(&[
-        "alpha".into(),
-        "beta".into(),
-        "gamma".into(),
-        "other".into(),
-    ]);
+    let all = view.selected(&["alpha", "beta", "gamma", "other"].map(step_name));
     assert!(std::ptr::eq(view.bindings(), all.bindings()));
-    let some = view.selected(&["alpha".into(), "gamma".into()]);
+    let some = view.selected(&["alpha", "gamma"].map(step_name));
     let rows = some.bindings();
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0].registration, "one");
     assert_eq!(rows[1].registration, "three");
     assert!(view.selected(&[]).bindings().is_empty());
     assert_eq!(view.bindings().len(), 3);
+}
+
+fn step_name(name: &str) -> rsi_agent_session_protocol::StepToolName {
+    rsi_agent_session_protocol::StepToolName::new(name).unwrap()
 }
 
 #[test]
@@ -668,7 +667,7 @@ fn program_declaration_tracks_the_exact_callable_set() {
         tool("other", Unavailable),
     ]);
     let program = |pin: &AgentCompositionPin, names: &[&str]| {
-        let names = names.iter().map(|name| (*name).into()).collect();
+        let names = names.iter().copied().map(step_name).collect();
         let (tools, selection) = pin.model_tools(Some(names)).unwrap();
         assert!(selection.sdk_only && selection.admits("run_code"));
         tools.into_iter().find(|d| d.name() == "run_code").unwrap()
@@ -678,10 +677,10 @@ fn program_declaration_tracks_the_exact_callable_set() {
     let bindings = pin.program_bindings(None);
     assert!(Arc::ptr_eq(
         &bindings,
-        &pin.program_bindings(Some(&["echo".into(), "read".into(), "run_code".into()]))
+        &pin.program_bindings(Some(&["echo", "read", "run_code"].map(step_name)))
     ));
     assert_eq!(
-        pin.program_bindings(Some(&["echo".into(), "run_code".into()]))
+        pin.program_bindings(Some(&["echo", "run_code"].map(step_name)))
             .len(),
         1
     );
@@ -702,7 +701,7 @@ fn program_declaration_tracks_the_exact_callable_set() {
     assert_eq!(program(&reserved, &["echo", "other", "run_code"]), filtered);
     let again = program(&pin, &all);
     assert!(std::ptr::eq(complete.input_schema(), again.input_schema()));
-    let (direct, selection) = pin.model_tools(Some(["read".into()].into())).unwrap();
+    let (direct, selection) = pin.model_tools(Some([step_name("read")].into())).unwrap();
     assert!(!selection.sdk_only);
     assert!(selection.admits("read") && !selection.admits("echo"));
     assert_eq!(direct.len(), 1);
@@ -724,7 +723,7 @@ fn reserving_the_coordinator_for_an_application_does_not_promote_sdk_bindings() 
     assert_eq!(projected[0].input_schema()["allOf"][0], true);
     assert_eq!(projected[0].input_schema()["$defs"]["echo"], true);
     let restricted = pin.without_preset_tools(Some(Arc::new(["run_code".to_owned()].into())));
-    assert!(restricted.uses_sdk_bindings(Some(&["echo".into()])));
+    assert!(restricted.uses_sdk_bindings(Some(&[step_name("echo")])));
     assert!(restricted.model_tools(None).unwrap().0.is_empty());
     assert_eq!(restricted.tools().program_role("run_code"), None);
     assert_eq!(

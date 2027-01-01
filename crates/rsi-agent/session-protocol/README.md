@@ -951,11 +951,15 @@ together to the Kernel.
 
 `StepPrepared` records the bounded, sorted names admitted by the complete
 BeforeStep stage within one exact open Step. The encoded field is an array of
-strings. Fact admission checks count, order, uniqueness and name grammar once.
+strings. A Step takes names directly from [validated Tool definitions](../../rsi-tools/protocol/README.md).
+Raw names and ordinary JSON decoding use the same grammar. Fact admission
+checks count, order and uniqueness.
 The offered list stores short names inline. Filtering it in place preserves
 the original spelling, including names up to the Tool identifier limit.
 Consumers share the immutable selection through retries and Tool dispatch.
 [Indexed reads](../store-sqlite/README.md) reuse the Fact admission checks.
+Only the indexed Fact and control body decoders may reuse admitted name
+spelling and digests. Their scope covers one synchronous JSON decode.
 
 A durable Step may contain multiple model retry series. Each preparation replaces
 the previous one after its effects and Tool calls have settled. It precedes provider dispatch and is

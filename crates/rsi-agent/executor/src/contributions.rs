@@ -447,7 +447,7 @@ impl Driver {
         if record_tools {
             composition
                 .tools()
-                .visit_definitions(&mut |definition| offered.push(definition.name().into()));
+                .visit_definitions(&mut |definition| offered.push(definition.into()));
             offered.sort_unstable();
         }
         let mut batch = ContributionBatch::default();
@@ -582,7 +582,7 @@ impl Driver {
             }
         }
         if !filters.is_empty() {
-            offered.retain(|name| filters.iter().all(|filter| filter.admits(name)));
+            offered.retain(|name| filters.iter().all(|filter| filter.admits(name.as_str())));
         }
         let mut prompt = rsi_agent_session_protocol::StepPrompt::AppendToHeader {
             sections: instructions,

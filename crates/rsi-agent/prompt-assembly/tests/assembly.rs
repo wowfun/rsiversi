@@ -3,6 +3,7 @@ use rsi_agent_composition_protocol::{ContributionResult, PromptInput};
 use rsi_agent_prompt_assembly::*;
 use rsi_agent_session_protocol::{
     AgentPresetId, ContributionId, FrozenAgentSettings, ModelSelection, SessionHeader, SessionId,
+    StepToolName,
 };
 use rsi_ai_protocol::ModelRef;
 use rsi_meta::Runtime;
@@ -553,13 +554,17 @@ async fn literals_replace_defaults_and_reject_collisions_before_provider_resolut
     assert!(runtime.shutdown().await.is_clean());
 }
 
+fn step_name(name: &str) -> StepToolName {
+    StepToolName::new(name).unwrap()
+}
+
 #[tokio::test]
 async fn default_order_leaves_names_with_the_request() {
     let registry = PromptRegistry::new(ScopeRoot::new(16).unwrap(), 8, None).unwrap();
     let header = header();
     let model = ModelSelection::baseline(header.settings());
     let mut input = input(&header, &model, None);
-    let names = ["z", "a"].map(rsi_agent_session_protocol::StepToolName::from);
+    let names = ["z", "a"].map(step_name);
     input.tools = &names;
     input.known_tool_role = &|_| panic!("default order has no configured names");
     assert!(
@@ -570,14 +575,7 @@ async fn default_order_leaves_names_with_the_request() {
             .tool_order
             .is_none()
     );
-    let reserved = [TOOL_ORDER_REST.into()];
-    input.tools = &reserved;
-    assert!(
-        registry
-            .presentation(&input, &CancellationToken::new())
-            .await
-            .is_err()
-    );
+    assert!(StepToolName::new(TOOL_ORDER_REST).is_err());
 }
 
 async fn configured_names<'a>(registry: &PromptRegistry, input: &PromptInput<'a>) -> Vec<&'a str> {
@@ -609,15 +607,20 @@ async fn configured_positions_survive_request_changes_and_only_the_rest_sorts() 
     )
     .unwrap();
     let mut input = input(&header, &model, None);
-    let known = ["a", "b", "m", "z", "c"].map(rsi_agent_session_protocol::StepToolName::from);
-    let known_tool = |name: &str| known.iter().any(|n| n == name).then(Default::default);
+    let known = ["a", "b", "m", "z", "c"].map(step_name);
+    let known_tool = |name: &str| {
+        known
+            .iter()
+            .any(|n| n.as_str() == name)
+            .then(Default::default)
+    };
     input.known_tool_role = &known_tool;
     input.tools = &known;
     assert_eq!(
         configured_names(&registry, &input).await,
         ["z", "c", "m", "b", "a"]
     );
-    let subset = ["b", "c"].map(rsi_agent_session_protocol::StepToolName::from);
+    let subset = ["b", "c"].map(step_name);
     input.tools = &subset;
     assert_eq!(configured_names(&registry, &input).await, ["c", "b"]);
     input.tools = &[];
@@ -636,7 +639,7 @@ async fn order_uses_pre_restriction_names_without_granting_authority() {
     .unwrap();
     let header = header();
     let model = ModelSelection::baseline(header.settings());
-    let tools = vec!["z".into(), "a".into(), "m".into()];
+    let tools = ["z", "a", "m"].map(step_name);
     let known = ["a", "hidden", "m", "z"];
     let mut input = input(&header, &model, None);
     input.tools = &tools;

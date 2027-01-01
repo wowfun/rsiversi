@@ -260,7 +260,7 @@ pub(super) fn verify_facts(
             ..
         } = fact.body()
         {
-            if step_id != step || names.iter().any(|name| !tools.admits(name)) {
+            if step_id != step || names.iter().any(|name| !tools.admits(name.as_str())) {
                 return Err(invalid("Step selection differs from staged authority"));
             }
             if let Some(prompt) = prompt {
@@ -300,7 +300,7 @@ mod tests {
     fn unchanged_instructions_confirm_without_relaxing_step_or_tool_binding() {
         let producer = ContributionId::new("fixture.instructions").unwrap();
         let step = StepId::new("step").unwrap();
-        let tools: Arc<[StepToolName]> = ["echo".into()].into();
+        let tools: Arc<[StepToolName]> = [StepToolName::new("echo").unwrap()].into();
         let filter =
             rsi_agent_composition_protocol::StepToolFilter::only(&tools, vec!["echo".into()])
                 .unwrap();
@@ -326,7 +326,11 @@ mod tests {
         assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_ok());
         let facts = make(StepId::new("other-step").unwrap(), tools.clone(), None);
         assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
-        let facts = make(step.clone(), ["other-tool".into()].into(), None);
+        let facts = make(
+            step.clone(),
+            [StepToolName::new("other-tool").unwrap()].into(),
+            None,
+        );
         assert!(verify_facts(&producer, &step, "current guidance", &filter, &facts).is_err());
         let facts = make(
             step.clone(),

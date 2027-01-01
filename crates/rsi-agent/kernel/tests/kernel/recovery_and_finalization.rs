@@ -14,7 +14,7 @@ fn application_crash_facts(turn: &TurnId, started: bool) -> Vec<Arc<SessionFact>
         SessionFactBody::StepPrepared {
             turn_id: turn.clone(),
             step_id: step,
-            names: vec!["read".into()].into(),
+            names: [rsi_agent_session_protocol::StepToolName::new("read").unwrap()].into(),
             prompt: Some(rsi_agent_session_protocol::StepPrompt::AppendToHeader {
                 sections: vec![],
             }),

@@ -989,35 +989,12 @@ impl DomainStateCommit {
     }
 }
 
-std::thread_local! {
-    static TRUST_DURABLE_DIGEST: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-/// Evaluates `operation` trusting already-admitted, checksummed durable domain digests
-/// after structural SHA-256 format validation, avoiding redundant re-serialization on reads.
-pub fn with_trusted_durable_digest<R>(operation: impl FnOnce() -> R) -> R {
-    struct Reset(bool);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            TRUST_DURABLE_DIGEST.with(|flag| flag.set(self.0));
-        }
-    }
-    let previous = TRUST_DURABLE_DIGEST.with(|flag| flag.replace(true));
-    let _reset = Reset(previous);
-    operation()
-}
-
-pub(crate) fn is_trusted_durable_digest() -> bool {
-    TRUST_DURABLE_DIGEST.with(std::cell::Cell::get)
-}
-
 impl<'de> Deserialize<'de> for DomainStateCommit {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
         let wire = DomainRequest::deserialize(deserializer)?;
-        let trust = is_trusted_durable_digest();
-        if trust {
+        if crate::decoding_indexed_body() {
             return Self::assemble_with_digest(
                 wire.request_id,
                 wire.source,

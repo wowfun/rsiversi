@@ -57,7 +57,7 @@ impl<'de> Deserialize<'de> for InlineEvidence {
         if text.len() > MAXIMUM_REQUEST_EVIDENCE_BYTES {
             return Err(serde::de::Error::custom("inline evidence exceeds 16 MiB"));
         }
-        if crate::domain::is_trusted_durable_digest() {
+        if crate::decoding_indexed_body() {
             crate::validate_sha256("evidence inline digest", &sha256)
                 .map_err(serde::de::Error::custom)?;
         } else if sha256.len() != 64

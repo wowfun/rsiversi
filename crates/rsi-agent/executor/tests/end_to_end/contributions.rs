@@ -20,7 +20,7 @@ impl rsi_agent_composition_protocol::BeforeStepContributor for ToolSubset {
         context: &rsi_agent_composition_protocol::BeforeStepContext<'_>,
         _: CancellationToken,
     ) -> ContributionResult<rsi_agent_composition_protocol::BeforeStepOutput> {
-        assert!(context.tools.iter().any(|name| name == "echo"));
+        assert!(context.tools.iter().any(|name| name.as_str() == "echo"));
         self.sampled.fetch_add(1, Ordering::AcqRel);
         Ok(rsi_agent_composition_protocol::BeforeStepOutput {
             decision: None,
@@ -436,7 +436,7 @@ async fn before_step_receives_its_entered_input_time_after_tool_round_trip() {
                 names,
                 ..
             } => {
-                assert_eq!(&names[..], &["echo"]);
+                assert!(matches!(&names[..], [name] if name.as_str() == "echo"));
                 Some(instructions)
             }
             _ => None,

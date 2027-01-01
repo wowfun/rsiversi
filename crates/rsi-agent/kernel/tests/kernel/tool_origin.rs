@@ -292,9 +292,10 @@ async fn application_registration_binds_owner_without_forcing_approval() {
         Some(Callable)
     );
     let step = StepId::new("step").unwrap();
-    let names: Arc<[rsi_agent_session_protocol::StepToolName]> = ["alpha", "file_read", "other", "zeta"]
-        .map(Into::into)
-        .into();
+    let names: Arc<[rsi_agent_session_protocol::StepToolName]> =
+        ["alpha", "file_read", "other", "zeta"]
+            .map(|name| rsi_agent_session_protocol::StepToolName::new(name).unwrap())
+            .into();
     flush_bodies(
         &kernel,
         &claim,
