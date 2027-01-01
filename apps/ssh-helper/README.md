@@ -11,9 +11,11 @@ Diagnostics go to stderr and do not include policy environment or command conten
 Native prerequisites fail closed. The distribution owner supplies a same-CPU Linux
 musl image and binds its SHA-256 to the receipt used by the connection owner.
 
-The same immutable image exposes fixed apply-patch, project-context and directory-picker entries
-before mux argument dispatch. The application links their owning libraries; SSH
-transport does not interpret Agent state. The project-context entry uses the
+The same immutable image exposes fixed apply-patch, project-context and
+directory-picker entries. All three inspect the same argument slice and run
+synchronously. Only a validated install or serve invocation starts Tokio.
+The application links their owning libraries. SSH transport does not interpret
+Agent state. The project-context entry uses the
 [workspace source contract](../../crates/rsi-agent/workspace-context/README.md),
 with confined cwd and no Service user-source configuration.
 

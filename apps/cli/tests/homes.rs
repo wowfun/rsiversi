@@ -1,6 +1,29 @@
 use std::process::Command;
 
 #[test]
+fn information_and_usage_errors_do_not_start_the_async_runtime() {
+    for (args, code) in [
+        (vec!["--version"], 0),
+        (vec!["--help"], 0),
+        (vec!["agent-preset", "default", "--help"], 0),
+        (vec!["tui", "--help"], 0),
+        (vec!["agent-preset", "unknown"], 2),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_rsi"))
+            .env("TOKIO_WORKER_THREADS", "invalid")
+            .args(&args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
 fn import_dry_run_refuses_pending_reset_without_recovering_it() {
     use std::io::Write as _;
     use std::path::Path;
@@ -56,7 +79,7 @@ fn import_dry_run_refuses_pending_reset_without_recovering_it() {
     .unwrap()
     .write_all(&intent)
     .unwrap();
-    command.arg("import");
+    command.env("TOKIO_WORKER_THREADS", "invalid").arg("import");
     for name in ["config", "data", "state"] {
         let source = root.path().join("source").join(name);
         rsi_files_native_fs::create_absolute_directory_no_follow(&source).unwrap();
@@ -140,7 +163,11 @@ fn paths_is_read_only_and_resolves_all_explicit_relative_roots() {
             .arg(format!("--{name}-home"))
             .arg(format!("./chosen/{name}"));
     }
-    let output = command.args(["config", "paths"]).output().unwrap();
+    let output = command
+        .env("TOKIO_WORKER_THREADS", "invalid")
+        .args(["config", "paths"])
+        .output()
+        .unwrap();
     assert!(
         output.status.success(),
         "{}",

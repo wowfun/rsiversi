@@ -105,10 +105,8 @@ fn main() -> ExitCode {
         }
     }
     let _ = std::hint::black_box(CORE_ARTIFACT_METADATA);
-    if std::env::args_os()
-        .skip(1)
-        .eq([OsString::from("--installation-protocol")])
-    {
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    if matches!(arguments.as_slice(), [marker] if marker == "--installation-protocol") {
         println!("{}", rsi_installation::PROTOCOL);
         return ExitCode::SUCCESS;
     }
@@ -120,23 +118,38 @@ fn main() -> ExitCode {
         }
     };
     #[cfg(windows)]
-    if let Some(exit) = source_build::run_batch_helper() {
+    if let Some(exit) = source_build::run_batch_helper(&arguments) {
         return ExitCode::from(exit);
     }
-    if let Some(exit) = maybe_run_apply_patch_helper(std::env::args_os().skip(1)) {
+    if let Some(exit) = maybe_run_apply_patch_helper(&arguments) {
         return ExitCode::from(exit);
     }
+    ExitCode::from(run_main(arguments))
+}
+
+fn run_async(command: impl Future<Output = u8>) -> u8 {
     let runtime = match build_runtime() {
         Ok(runtime) => runtime,
         Err(error) => {
             eprintln!("failed to construct Tokio runtime: {error}");
-            return ExitCode::from(BOOT_FAILURE_EXIT_CODE);
+            return BOOT_FAILURE_EXIT_CODE;
         }
     };
-    let exit = runtime.block_on(run_main());
+    // Share Tokio's entry code across command futures without boxing them.
+    let command: std::pin::Pin<&mut dyn Future<Output = u8>> = std::pin::pin!(command);
+    let exit = runtime.block_on(command);
     #[cfg(target_os = "linux")]
     host_runtime::startup_memory::cancel();
-    ExitCode::from(exit)
+    exit
+}
+
+fn run_after_maintenance(command: impl Future<Output = u8>) -> u8 {
+    run_async(async {
+        if let Err(error) = launch::maintain() {
+            return report_error(&error);
+        }
+        command.await
+    })
 }
 
 fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
@@ -155,8 +168,8 @@ fn build_runtime() -> std::io::Result<tokio::runtime::Runtime> {
     builder.enable_all().build()
 }
 
-async fn run_main() -> u8 {
-    let (options, arguments) = match launch::parse(std::env::args_os().skip(1)) {
+fn run_main(arguments: Vec<OsString>) -> u8 {
+    let (options, arguments) = match launch::parse(arguments) {
         Ok(parsed) => parsed,
         Err(error) => return report_error(&error),
     };
@@ -172,11 +185,12 @@ async fn run_main() -> u8 {
     {
         return 0;
     }
+    if matches!(parsed, Parse::Help(_) | Parse::Version) {
+        return run_command(parsed);
+    }
     #[cfg(any(target_os = "linux", windows))]
     if let Err(error) = match &parsed {
         Parse::Core(_)
-        | Parse::Help(_)
-        | Parse::Version
         | Parse::Host(HostCommand {
             operation: HostOperation::Stop | HostOperation::Status,
             ..
@@ -190,9 +204,7 @@ async fn run_main() -> u8 {
     } {
         return report_error(&error);
     }
-    if matches!(parsed, Parse::Help(_) | Parse::Version) {
-        // Help and version remain independent of path/configuration availability.
-    } else if let Err(error) = launch::initialize(options) {
+    if let Err(error) = launch::initialize(options) {
         return report_error(&error);
     }
     if let Err(error) = rsi_service_host::set_installation_origin_resolver(|| {
@@ -206,26 +218,10 @@ async fn run_main() -> u8 {
     }) {
         return report_error(&boot(error));
     }
-    if matches!(
-        &parsed,
-        Parse::Profile(_)
-            | Parse::AgentPreset(_)
-            | Parse::AgentPresetDefault(_, _)
-            | Parse::AgentStore(_)
-    ) && let Err(error) = launch::maintain()
-    {
-        return report_error(&error);
-    }
-    #[cfg(unix)]
-    if matches!(&parsed, Parse::Addon(_))
-        && let Err(error) = launch::maintain()
-    {
-        return report_error(&error);
-    }
-    run_command(parsed).await
+    run_command(parsed)
 }
 
-async fn run_command(parsed: Parse) -> u8 {
+fn run_command(parsed: Parse) -> u8 {
     match parsed {
         Parse::Help(help) => {
             print!("{help}");
@@ -236,34 +232,36 @@ async fn run_command(parsed: Parse) -> u8 {
             println!("rsi {}{suffix}", env!("CARGO_PKG_VERSION"));
             0
         }
-        Parse::DefaultApplication => run_application(None).await,
-        Parse::Application(command) => run_application(Some(command)).await,
+        Parse::DefaultApplication => run_async(run_application(None)),
+        Parse::Application(command) => run_async(run_application(Some(command))),
         Parse::Config(arguments) => launch::run_config(&arguments),
         Parse::Import(arguments) => import_cli::run(&arguments),
         #[cfg(any(target_os = "linux", windows))]
-        Parse::Core(arguments) => core_cli::run(&arguments).await,
+        Parse::Core(arguments) => run_async(core_cli::run(&arguments)),
         #[cfg(not(any(target_os = "linux", windows)))]
         Parse::Core(arguments) => {
             drop(arguments);
             report_error(&RsiError::Boot("core maintenance requires Windows or Linux".into()))
         },
-        Parse::Plugin(arguments) => plugin_cli::run(&arguments).await,
-        Parse::WebControl(stop) => application::web_control(stop).await,
-        Parse::Profile(command) => run_profile(&command).await,
+        Parse::Plugin(arguments) => run_async(plugin_cli::run(&arguments)),
+        Parse::WebControl(stop) => run_async(application::web_control(stop)),
+        Parse::Profile(command) => run_after_maintenance(run_profile(&command)),
         #[cfg(any(target_os = "linux", windows))]
-        Parse::Host(command) => run_host(command).await,
+        Parse::Host(command) => run_async(run_host(command)),
         #[cfg(not(any(target_os = "linux", windows)))]
         Parse::HostUnsupported => report_error(&RsiError::Boot(
             "Service Host daemon mode requires Linux process-generation fencing; named applications use embedded mode on this platform".into(),
         )),
-        Parse::AgentPreset(command) => run_agent_preset(command).await,
-        Parse::AgentPresetDefault(operation, output) => match management::run_preset_default(operation, output).await {
-            Ok(()) => 0,
-            Err(error) => report_error(&error),
-        },
-        Parse::AgentStore(command) => run_agent_store(command).await,
+        Parse::AgentPreset(command) => run_after_maintenance(run_agent_preset(command)),
+        Parse::AgentPresetDefault(operation, output) => run_after_maintenance(async {
+            match management::run_preset_default(operation, output).await {
+                Ok(()) => 0,
+                Err(error) => report_error(&error),
+            }
+        }),
+        Parse::AgentStore(command) => run_after_maintenance(run_agent_store(command)),
         #[cfg(unix)]
-        Parse::Addon(command) => addon_cli::run(command).await,
+        Parse::Addon(command) => run_after_maintenance(addon_cli::run(command)),
         #[cfg(not(unix))]
         Parse::AddonUnsupported => report_error(&RsiError::Boot("native addon source management requires Unix".into())),
     }

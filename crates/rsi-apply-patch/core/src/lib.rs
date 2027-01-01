@@ -63,12 +63,8 @@ const MAXIMUM_HELPER_HEADER_BYTES: usize = 128;
 /// The caller must pass arguments after `argv[0]`. Non-matching invocations do
 /// not read stdin or write output and return `None` for normal CLI dispatch.
 #[cfg(target_os = "linux")]
-pub fn maybe_run_apply_patch_helper<I>(arguments: I) -> Option<u8>
-where
-    I: IntoIterator<Item = OsString>,
-{
-    let arguments = arguments.into_iter().collect::<Vec<_>>();
-    if !is_apply_patch_helper_invocation(&arguments) {
+pub fn maybe_run_apply_patch_helper(arguments: &[OsString]) -> Option<u8> {
+    if !is_apply_patch_helper_invocation(arguments) {
         return None;
     }
     let root = match std::env::current_dir() {
@@ -90,11 +86,7 @@ where
 
 /// Declines the Linux-only hidden helper dispatch on unsupported hosts.
 #[cfg(not(target_os = "linux"))]
-pub fn maybe_run_apply_patch_helper<I>(arguments: I) -> Option<u8>
-where
-    I: IntoIterator<Item = OsString>,
-{
-    let _ = arguments.into_iter();
+pub fn maybe_run_apply_patch_helper(_arguments: &[OsString]) -> Option<u8> {
     None
 }
 

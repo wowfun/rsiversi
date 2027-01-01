@@ -807,40 +807,34 @@ pub(super) fn parse_cli(arguments: impl IntoIterator<Item = OsString>) -> rsi::R
         return Ok(Parse::Version);
     }
     let rest: Vec<_> = arguments.collect();
-    let mut arguments = rest.into_iter();
-    if let Some(help) = management_help(&first, arguments.as_slice())? {
+    if let Some(help) = management_help(&first, &rest)? {
         return Ok(Parse::Help(help));
     }
     if matches!(first.as_str(), "config" | "core" | "import" | "plugin") {
-        return parse_maintenance(&first, arguments.collect());
+        return parse_maintenance(&first, rest);
     }
-    if first == "web" {
-        let rest: Vec<_> = arguments.collect();
-        if let Some(operation) = rest.first().and_then(|arg| arg.to_str())
-            && matches!(operation, "stop" | "status")
-        {
-            if wants_help(&rest) {
-                return Ok(Parse::Help(rsi_serve::WEB_HELP));
-            }
-            if rest.len() != 1 {
-                return Err(usage("web stop/status take no application arguments"));
-            }
-            return Ok(Parse::WebControl(operation == "stop"));
+    if first == "web"
+        && let Some(operation) = rest.first().and_then(|arg| arg.to_str())
+        && matches!(operation, "stop" | "status")
+    {
+        if wants_help(&rest) {
+            return Ok(Parse::Help(rsi_serve::WEB_HELP));
         }
-        return Ok(parse_application(
-            ApplicationProfileId::new("web").expect("builtin"),
-            rest.into_iter(),
-        ));
+        if rest.len() != 1 {
+            return Err(usage("web stop/status take no application arguments"));
+        }
+        return Ok(Parse::WebControl(operation == "stop"));
     }
     if matches!(
         first.as_str(),
-        "tui" | "cli" | "headless" | "acp" | "serve" | "devices" | "inspector" | "desktop"
+        "web" | "tui" | "cli" | "headless" | "acp" | "serve" | "devices" | "inspector" | "desktop"
     ) {
-        return Ok(parse_application(
-            ApplicationProfileId::new(first).expect("builtin profile"),
-            arguments,
-        ));
+        return Ok(Parse::Application(ApplicationInvocation {
+            profile: ApplicationProfileId::new(first).expect("builtin profile"),
+            arguments: rest,
+        }));
     }
+    let mut arguments = rest.into_iter();
     if first == "run" {
         let profile = arguments
             .next()
@@ -850,7 +844,10 @@ pub(super) fn parse_cli(arguments: impl IntoIterator<Item = OsString>) -> rsi::R
         }
         let profile =
             ApplicationProfileId::new(utf8(profile)?).map_err(|error| usage(error.to_string()))?;
-        return Ok(parse_application(profile, arguments));
+        return Ok(Parse::Application(ApplicationInvocation {
+            profile,
+            arguments: arguments.collect(),
+        }));
     }
     if first == "addon" {
         #[cfg(unix)]
@@ -882,16 +879,6 @@ pub(super) fn parse_cli(arguments: impl IntoIterator<Item = OsString>) -> rsi::R
     Err(usage(format!(
         "unknown command `{first}`; select an Application Profile with rsi run NAME"
     )))
-}
-
-fn parse_application(
-    profile: ApplicationProfileId,
-    arguments: impl Iterator<Item = OsString>,
-) -> Parse {
-    Parse::Application(ApplicationInvocation {
-        profile,
-        arguments: arguments.collect(),
-    })
 }
 
 pub(super) fn usage(message: impl Into<String>) -> RsiError {

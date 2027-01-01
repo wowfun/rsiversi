@@ -58,8 +58,9 @@ Descriptor-relative revalidation narrows, but cannot remove, the final
 same-host race between validation and `renameat`/`unlinkat`; exact partial
 effects remain the recovery authority if a concurrent actor mutates the same
 directory at that boundary.
-The public helper dispatcher reads stdin only for the exact sole marker so a
-host executable can route normal CLI invocations first. Both activation and
+The public helper dispatcher borrows the caller's arguments after `argv[0]`
+and reads stdin only for the exact sole marker. Other arguments stay available
+for normal dispatch without copying them. Both activation and
 helper execution fail closed outside Linux until equivalent filesystem
 semantics exist.
 Patch framing normalizes CRLF delimiters but preserves a lone carriage return

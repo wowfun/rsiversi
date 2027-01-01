@@ -213,15 +213,15 @@ fn resolve_command(
 }
 
 #[cfg(windows)]
-pub(super) fn run_batch_helper() -> Option<u8> {
-    let mut arguments = std::env::args_os().skip(1);
-    if arguments.next().as_deref() != Some(std::ffi::OsStr::new("__source-command")) {
+pub(super) fn run_batch_helper(arguments: &[std::ffi::OsString]) -> Option<u8> {
+    let (marker, arguments) = arguments.split_first()?;
+    if marker != "__source-command" {
         return None;
     }
-    let Some(program) = arguments.next() else {
+    let Some((program, arguments)) = arguments.split_first() else {
         return Some(2);
     };
-    let path = Path::new(&program);
+    let path = Path::new(program);
     if !path.is_absolute()
         || !path
             .extension()
@@ -270,7 +270,11 @@ fn first_absolute_path_match_preserves_the_invoked_symlink() {
 fn batch_build_uses_the_invoking_executable() {
     let root = tempfile::tempdir().unwrap();
     let script = root.path().join("build.cmd");
-    std::fs::write(&script, "@exit /b 0\r\n").unwrap();
+    std::fs::write(
+        &script,
+        "@if \"%~1\"==\"two words\" exit /b 7\r\n@exit /b 1\r\n",
+    )
+    .unwrap();
     let command = resolve_command(
         &[script.to_str().unwrap().into(), "two words".into()],
         root.path(),
@@ -284,4 +288,8 @@ fn batch_build_uses_the_invoking_executable() {
         script.canonicalize().unwrap()
     );
     assert_eq!(&command[3..], ["two words"]);
+    let args: Vec<_> = command[1..].iter().map(std::ffi::OsString::from).collect();
+    assert_eq!(run_batch_helper(&args), Some(7));
+    assert_eq!(run_batch_helper(&args[..1]), Some(2));
+    assert_eq!(run_batch_helper(&args[1..]), None);
 }

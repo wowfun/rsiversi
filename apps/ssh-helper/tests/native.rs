@@ -18,6 +18,42 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, process::Stdio, time::Duration};
 use tokio::io::AsyncReadExt;
 
+#[test]
+fn fixed_entries_and_invalid_invocations_do_not_start_mux_workers() {
+    let home = tempfile::tempdir().unwrap();
+    for (marker, key, expected) in [
+        ("--rsi-run-as-apply-patch", "/status", "rejected"),
+        ("--rsi-read-project-context", "/result", "failed"),
+        ("--rsi-directory-picker", "/Err/kind", "invalid"),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_rsi-ssh-helper"))
+            .current_dir(home.path())
+            .env("HOME", home.path())
+            .env("TOKIO_WORKER_THREADS", "invalid")
+            .arg(marker)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{marker}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let reply: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            reply.pointer(key).and_then(serde_json::Value::as_str),
+            Some(expected)
+        );
+    }
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_rsi-ssh-helper"))
+        .current_dir(home.path())
+        .env("TOKIO_WORKER_THREADS", "invalid")
+        .args(["--rsi-run-as-apply-patch", "extra"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stdout.is_empty());
+}
+
 struct Cleanup {
     unit: String,
     child: tokio::process::Child,

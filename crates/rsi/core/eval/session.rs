@@ -5,7 +5,8 @@
 mod driver;
 
 fn main() -> std::process::ExitCode {
-    if let Some(exit) = rsi::maybe_run_apply_patch_helper(std::env::args_os().skip(1)) {
+    let arguments = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if let Some(exit) = rsi::maybe_run_apply_patch_helper(&arguments) {
         return std::process::ExitCode::from(exit);
     }
     #[cfg(target_os = "linux")]

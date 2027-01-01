@@ -31,6 +31,8 @@ Nested management help is recognized before home maintenance or path-value
 admission, even when a preceding option lacks its value. Arguments after `--`
 remain literal. Unknown command paths remain errors with the owning command help. Custom Profile help explains
 invocation without loading the Profile. Internal protocol probes stay hidden.
+Collect process arguments once. The installation probe and fixed helpers
+inspect them by reference before launch options take ownership.
 
 `agent-preset default get|set|clear` reads or updates the Settings selection
 without opening shipped preset files. A saved ID may name a future preset.
@@ -65,7 +67,9 @@ unavailable model in that Service rather than depend on a different launcher def
 
 The native RSI launcher owns command parsing, process control and Tokio setup. It
 uses the explicit application catalog for native clients and daemon startup.
-Its async runtime uses at most two worker threads by default, or one when only
+Parse the command before starting Tokio. Help, version, argument errors,
+configuration and import run synchronously. Async commands start a runtime
+with at most two worker threads by default, or one when only
 one CPU is available or CPU availability cannot be determined. Set
 `TOKIO_WORKER_THREADS` before launching the process to override this default;
 Tokio owns parsing and validation of that value. Optimized builds reserve

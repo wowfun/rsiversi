@@ -434,9 +434,9 @@ async fn frozen_helper_path_needs_no_per_attempt_state() {
 
 #[test]
 fn helper_dispatch_and_factory_provenance_fail_closed() {
-    assert_eq!(maybe_run_apply_patch_helper(Vec::<OsString>::new()), None);
+    assert_eq!(maybe_run_apply_patch_helper(&[]), None);
     assert_eq!(
-        maybe_run_apply_patch_helper([
+        maybe_run_apply_patch_helper(&[
             OsString::from("--rsi-run-as-apply-patch"),
             OsString::from("extra"),
         ]),
