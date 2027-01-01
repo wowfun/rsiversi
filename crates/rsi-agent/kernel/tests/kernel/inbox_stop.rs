@@ -43,6 +43,15 @@ async fn send(kernel: &AgentKernel, id: &str, delivery: MessageDelivery) {
         .unwrap();
 }
 
+async fn start_idle_wait(
+    kernel: AgentKernel,
+    id: SessionId,
+) -> tokio::task::JoinHandle<rsi_agent_turn_protocol::Result<()>> {
+    let mut wait = Box::pin(async move { kernel.wait_idle(&id).await });
+    assert!(futures_util::poll!(&mut wait).is_pending());
+    tokio::spawn(wait)
+}
+
 #[tokio::test]
 async fn idle_wait_follows_waking_work_and_ignores_paused_input_without_polling() {
     for sqlite in [false, true] {
@@ -55,24 +64,13 @@ async fn idle_wait_follows_waking_work_and_ignores_paused_input_without_polling(
         let store = Arc::new(FactReadRaceStore::new(backend));
         let (kernel, workers, executor, first) = running(store.clone()).await;
         send(&kernel, "replacement", MessageDelivery::NextTurn).await;
-        let idle_kernel = kernel.clone();
-        let id = first.session_id().clone();
         let reads = store.inbox_control_reads.load(Ordering::Acquire);
-        let waiting = tokio::spawn(async move { idle_kernel.wait_idle(&id).await });
-        tokio::time::timeout(std::time::Duration::from_secs(2), async {
-            while store.inbox_control_reads.load(Ordering::Acquire) == reads {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .unwrap();
-        assert!(!waiting.is_finished());
-        let stable = store.inbox_control_reads.load(Ordering::Acquire);
+        let waiting = start_idle_wait(kernel.clone(), first.session_id().clone()).await;
         tokio::time::sleep(std::time::Duration::from_millis(60)).await;
         assert_eq!(
             store.inbox_control_reads.load(Ordering::Acquire),
-            stable,
-            "idle wait has no timer reads"
+            reads,
+            "an open resident Turn needs no inbox probe or polling"
         );
         kernel
             .finish_turn(&first, &TurnOutcome::Completed)
@@ -119,13 +117,8 @@ async fn idle_wait_follows_waking_work_and_ignores_paused_input_without_polling(
 #[tokio::test]
 async fn idle_wait_terminates_on_kernel_shutdown() {
     let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
-    let (kernel, workers, executor, claim) = running(store.clone()).await;
-    let idle_kernel = kernel.clone();
-    let id = claim.session_id().clone();
-    let waiting = tokio::spawn(async move { idle_kernel.wait_idle(&id).await });
-    while store.inbox_control_reads.load(Ordering::Acquire) == 0 {
-        tokio::task::yield_now().await;
-    }
+    let (kernel, workers, executor, claim) = running(store).await;
+    let waiting = start_idle_wait(kernel.clone(), claim.session_id().clone()).await;
     drop(executor);
     kernel.shutdown(workers).await.unwrap();
     assert!(matches!(

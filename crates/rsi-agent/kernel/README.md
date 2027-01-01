@@ -85,11 +85,14 @@ selecting and ordering that batch does not copy the pending message payloads.
 Rejection ends input preparation for that Turn; a later empty decision cannot
 reopen model admission.
 
-Session idle waiting subscribes before checking indexed control state under
-submission admission. It includes all accepted Turns and activation cleanup,
-then follows pending waking input until one idle cut is observed. It does not
-poll, load a composition, read message bodies or capture an Agent subtree.
-Dropping a waiter releases its subscription; shutdown terminates pending waits.
+A live nonterminal Turn proves the driver is busy. An idle waiter follows
+its existing flush notifications, including permanent failure, without
+taking submission admission or forcing an append on intermediate progress.
+Only the indexed control check under submission admission establishes
+idleness. Subscribe before that check and follow activation cleanup and
+waking input until one idle cut is observed. Idle waiting never polls,
+loads a composition, reads message bodies or captures an Agent subtree.
+Dropping a waiter releases its subscription. Shutdown ends pending waits.
 
 At a model Step boundary, Kernel requests the next-Step mailbox directly.
 Earlier next-Turn payloads cannot consume its page or hide a pending steer.

@@ -794,6 +794,32 @@ async fn a_durable_prefix_does_not_request_another_worker_scan() {
 }
 
 #[tokio::test]
+async fn idle_wait_follows_live_progress_without_forcing_a_flush() {
+    let (kernel, header, pin) = session_fixture("live-idle").await;
+    let id = header.session_id();
+    let turn_id = TurnId::new("waiting").unwrap();
+    let mut session = fresh_session(&kernel, header.clone(), pin);
+    let fact = accepted_fact(1, &turn_id);
+    session
+        .turns
+        .insert(turn_id.clone(), TurnControl::accepted(&header, &fact));
+    session.turn_order.push(turn_id);
+    push_pending(&kernel.inner, &mut session, fact).unwrap();
+    publish_live_watermarks(&session);
+    lock_state(&kernel.inner)
+        .sessions
+        .insert(id.clone(), session);
+
+    let requested = kernel.inner.flush_requested.notified();
+    let mut idle = std::pin::pin!(kernel.wait_idle(id));
+    assert!(futures_util::poll!(&mut idle).is_pending());
+    assert!(futures_util::poll!(std::pin::pin!(requested)).is_pending());
+
+    kernel.complete_flush(id, Err(StoreError::Corrupt("lost writer".into())));
+    assert!(matches!(idle.await, Err(TurnError::Flush(_))));
+}
+
+#[tokio::test]
 async fn a_later_error_does_not_erase_a_durable_receipt_or_allow_more_work() {
     let (kernel, claim, _) = claimed_model_effect().await;
     {

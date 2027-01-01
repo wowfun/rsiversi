@@ -70,6 +70,38 @@ pub(super) async fn begin_callback(
     }))
 }
 
+pub(super) async fn wait_idle(kernel: &AgentKernel, id: &SessionId) -> TurnResult<()> {
+    loop {
+        // Observe the live driver and subscribe under one lock. Terminal commit,
+        // eviction and a failed flush all wake this wait.
+        let progress = lock_state(&kernel.inner)
+            .sessions
+            .get(id)
+            .filter(|session| session.has_open_turn() && session.permanent_flush_error.is_none())
+            .map(|session| session.flush_status.subscribe());
+        if let Some(mut progress) = progress {
+            let _ = progress.changed().await;
+            continue;
+        }
+        let mut changes = kernel.inner.session_changes.session(id);
+        let finished = {
+            let admission = kernel.inner.submission_admission.acquire(id).await?;
+            let finished = admission
+                .key(id)
+                .with_callback(|callback| callback.finished.clone());
+            if finished.is_none() && driver_idle(kernel, id).await? {
+                return Ok(());
+            }
+            finished
+        };
+        if let Some(done) = finished {
+            done.cancelled().await;
+        } else {
+            changes.changed().await;
+        }
+    }
+}
+
 // The caller holds this Session's submission admission. A draft has no Store row.
 pub(super) async fn driver_idle(kernel: &AgentKernel, id: &SessionId) -> TurnResult<bool> {
     kernel.flush_resident_admitted(id).await?;

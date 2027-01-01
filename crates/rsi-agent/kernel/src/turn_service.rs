@@ -453,25 +453,10 @@ impl TurnService for AgentKernel {
             }))
     }
     async fn wait_idle(&self, session_id: &SessionId) -> TurnResult<()> {
-        let mut changes = self.inner.session_changes.session(session_id);
-        loop {
-            changes.mark_seen();
-            let finished = {
-                let admission = self.inner.submission_admission.acquire(session_id).await?;
-                let finished = admission
-                    .key(session_id)
-                    .with_callback(|callback| callback.finished.clone());
-                if finished.is_none() && maintenance::driver_idle(self, session_id).await? {
-                    return Ok(());
-                }
-                finished
-            };
-            tokio::select! {
-                () = self.inner.submission_admission.closed.cancelled() => return Err(TurnError::ShuttingDown),
-                () = async {
-                    if let Some(done) = finished { done.cancelled().await } else { changes.changed().await }
-                } => {},
-            }
+        tokio::select! {
+            biased;
+            () = self.inner.submission_admission.closed.cancelled() => Err(TurnError::ShuttingDown),
+            idle = maintenance::wait_idle(self, session_id) => idle,
         }
     }
     async fn prepare_fork(
