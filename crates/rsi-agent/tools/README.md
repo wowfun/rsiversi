@@ -26,7 +26,10 @@ Configuration accepts `roles` for inline definitions and `markdown_agents: true`
 to discover editable files. The standard preset enables Markdown definitions.
 At most 32 inline roles and the workspace source's bounded file listing are
 shown (at most 64 names combined); the workspace source detects inline-name
-collisions in that same directory walk. Exact-name resolution also reads files outside
+collisions in that same directory walk. Listings retain metadata only.
+An exact preview returns the selected source text. Only admission of a fresh
+named child materializes and hashes an inline seed. Exact-name resolution
+also reads files outside
 that listing. A file/inline collision remains unavailable even outside the file
 listing. Persona text is bounded to
 32 KiB; allow/deny sets each contain at most 64 exact Tool names. Omitted allow

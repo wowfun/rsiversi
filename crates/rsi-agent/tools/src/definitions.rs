@@ -22,6 +22,17 @@ pub(super) struct Definitions {
     inline: Arc<BTreeMap<String, DelegationRole>>,
     mentions: MentionHistory,
 }
+const INLINE_SOURCE: &str = "inline role configuration";
+
+struct Listing {
+    name: String,
+    description: String,
+    source: String,
+    text: String,
+    available: bool,
+    model: Option<ModelSelection>,
+}
+
 fn error(value: impl std::fmt::Display) -> ContributionError {
     ContributionError::Invalid(value.to_string())
 }
@@ -76,15 +87,14 @@ impl Definitions {
         )?;
         Ok(source)
     }
-    async fn load(
+    async fn files(
         &self,
         coordinates: &rsi_agent_session_protocol::ExecutionCoordinates,
         execution: Option<&rsi_execution::ExecutionLease>,
         id: Option<&str>,
         stop: CancellationToken,
     ) -> ContributionResult<Vec<WorkspaceAgentDefinition>> {
-        let mut entries = self
-            .source
+        self.source
             .agents(
                 coordinates,
                 execution,
@@ -93,40 +103,52 @@ impl Definitions {
                 stop,
             )
             .await
-            .map_err(source_error)?;
-        for (name, role) in self
-            .inline
-            .iter()
-            .filter(|(name, _)| id.is_none_or(|id| *name == id))
-        {
-            if let Some(entry) = entries.iter_mut().find(|entry| &entry.name == name) {
-                entry.seed = None;
-                entry.description = "Unavailable: name conflicts with an inline role".into();
-            } else {
-                let text = role.persona.clone().unwrap_or_default();
-                let sha256 = format!(
-                    "{:x}",
-                    Sha256::digest(serde_json::to_vec(role).map_err(error)?)
-                );
-                entries.push(WorkspaceAgentDefinition {
-                    name: name.clone(),
-                    description: format!("Configured {name} agent"),
-                    text,
-                    source: "inline role configuration".into(),
-                    seed: Some(SpawnRoleSeed {
-                        reference: SpawnRoleReference {
-                            provider: "rsi.agents".into(),
-                            name: name.clone(),
-                        },
-                        role: role.clone(),
-                        model: None::<ModelSelection>,
-                        source: "inline role configuration".into(),
-                        sha256,
-                    }),
-                });
+            .map_err(source_error)
+    }
+
+    async fn load(
+        &self,
+        coordinates: &rsi_agent_session_protocol::ExecutionCoordinates,
+        execution: Option<&rsi_execution::ExecutionLease>,
+        id: Option<&str>,
+        stop: CancellationToken,
+    ) -> ContributionResult<Vec<Listing>> {
+        let mut entries: Vec<_> = self
+            .files(coordinates, execution, id, stop)
+            .await?
+            .into_iter()
+            .map(|entry| Listing {
+                name: entry.name,
+                description: entry.description,
+                source: entry.source,
+                text: if id.is_some() {
+                    entry.text
+                } else {
+                    String::new()
+                },
+                available: entry.seed.is_some(),
+                model: entry.seed.and_then(|seed| seed.model),
+            })
+            .collect();
+        for (name, role) in self.inline.iter() {
+            if id.is_some_and(|id| name != id) || entries.iter().any(|entry| &entry.name == name) {
+                // The workspace source already reports reserved names as collisions.
+                continue;
             }
+            entries.push(Listing {
+                name: name.clone(),
+                description: format!("Configured {name} agent"),
+                source: INLINE_SOURCE.into(),
+                text: if id.is_some() {
+                    role.persona.clone().unwrap_or_default()
+                } else {
+                    String::new()
+                },
+                available: true,
+                model: None,
+            });
         }
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(entries)
     }
 }
@@ -202,14 +224,14 @@ fn collect_mentions(mentions: &mut Arc<BTreeSet<String>>, text: &str) -> Contrib
     }
     Ok(())
 }
-fn descriptor(entry: &WorkspaceAgentDefinition) -> SessionResourceDescriptor {
+fn descriptor(entry: Listing) -> SessionResourceDescriptor {
     SessionResourceDescriptor {
         id: entry.name.clone(),
-        name: entry.name.clone(),
-        description: entry.description.clone(),
-        source: entry.source.clone(),
+        name: entry.name,
+        description: entry.description,
+        source: entry.source,
         media_type: "text/markdown".into(),
-        model_readable: entry.seed.is_some(),
+        model_readable: entry.available,
     }
 }
 #[async_trait]
@@ -226,8 +248,8 @@ impl SpawnRoleResolver for Definitions {
                 "unknown Agent definition provider".into(),
             ));
         }
-        let entry = self
-            .load(coordinates, execution, Some(&reference.name), cancellation)
+        if let Some(entry) = self
+            .files(coordinates, execution, Some(&reference.name), cancellation)
             .await
             .map_err(|e| match e {
                 ContributionError::Capacity => TurnError::Capacity,
@@ -236,15 +258,27 @@ impl SpawnRoleResolver for Definitions {
             })?
             .into_iter()
             .next()
-            .ok_or_else(|| {
-                TurnError::Invalid(format!(
-                    "agent '{}' is absent from the current catalog",
-                    reference.name
-                ))
-            })?;
-        entry
-            .seed
-            .ok_or_else(|| TurnError::Invalid(format!("{}: {}", entry.source, entry.description)))
+        {
+            return entry.seed.ok_or_else(|| {
+                TurnError::Invalid(format!("{}: {}", entry.source, entry.description))
+            });
+        }
+        let role = self.inline.get(&reference.name).ok_or_else(|| {
+            TurnError::Invalid(format!(
+                "agent '{}' is absent from the current catalog",
+                reference.name
+            ))
+        })?;
+        let mut hash = Sha256::new();
+        serde_json::to_writer(&mut hash, role)
+            .expect("a validated inline role serializes to an infallible digest writer");
+        Ok(SpawnRoleSeed {
+            reference: reference.clone(),
+            role: role.clone(),
+            model: None,
+            source: INLINE_SOURCE.into(),
+            sha256: format!("{:x}", hash.finalize()),
+        })
     }
 }
 #[async_trait]
@@ -259,21 +293,22 @@ impl SessionResourceReader for Definitions {
     ) -> ContributionResult<SessionResourceValue> {
         let entries = self.load(coordinates, execution, id, cancellation).await?;
         let value = if id.is_some() {
-            let entry = entries
+            let mut entry = entries
                 .into_iter()
                 .next()
                 .ok_or_else(|| error("agent definition was not found"))?;
+            let text = if entry.available {
+                std::mem::take(&mut entry.text)
+            } else {
+                format!("{}\n\n{}", entry.description, entry.text)
+            };
             SessionResourceValue::Read {
-                resource: descriptor(&entry),
-                text: if entry.seed.is_some() {
-                    entry.text
-                } else {
-                    format!("{}\n\n{}", entry.description, entry.text)
-                },
+                resource: descriptor(entry),
+                text,
             }
         } else {
             SessionResourceValue::List {
-                entries: entries.iter().map(descriptor).collect(),
+                entries: entries.into_iter().map(descriptor).collect(),
             }
         };
         value.validate().map_err(error)?;
@@ -317,7 +352,7 @@ impl BeforeStepContributor for Definitions {
         if entries.is_empty() {
             text.push_str("No definitions listed.\n");
         }
-        let names = if entries.iter().any(|entry| entry.seed.is_some()) {
+        let names = if entries.iter().any(|entry| entry.available) {
             Some(self.mentions.read(context, pending, cancellation).await?)
         } else {
             None
@@ -325,7 +360,7 @@ impl BeforeStepContributor for Definitions {
         // The catalog is already ordered by name.
         let mut mentions = Vec::new();
         for entry in &entries {
-            let available = if entry.seed.is_some() {
+            let available = if entry.available {
                 if names
                     .as_ref()
                     .is_some_and(|names| names.contains(&entry.name))
@@ -341,7 +376,7 @@ impl BeforeStepContributor for Definitions {
                 "- {} ({available}): {}",
                 entry.name, entry.description
             );
-            if let Some(model) = entry.seed.as_ref().and_then(|seed| seed.model.as_ref()) {
+            if let Some(model) = entry.model.as_ref() {
                 let _ = writeln!(
                     text,
                     "  deployment: {}\n  model: {}",
@@ -742,7 +777,7 @@ mod tests {
                             name.clone(),
                             DelegationRole {
                                 name,
-                                persona: None,
+                                persona: Some(format!("private persona {index}")),
                                 allow: None,
                                 deny: BTreeSet::new(),
                             },
@@ -757,7 +792,49 @@ mod tests {
             .unwrap();
         assert_eq!(entries.len(), 64);
         assert_eq!(source.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert!(entries.iter().all(|entry| entry.seed.is_some()));
+        assert!(entries.iter().all(|entry| entry.available));
+        assert!(
+            entries.iter().all(|entry| entry.text.is_empty()),
+            "listings need no persona"
+        );
+        let preview = definitions
+            .read(
+                &header,
+                header.coordinates(),
+                None,
+                Some("inline-2"),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        let SessionResourceValue::Read { resource, text } = preview else {
+            panic!("exact inline preview")
+        };
+        assert!(resource.model_readable);
+        assert_eq!(text, "private persona 2");
+        let reference = SpawnRoleReference {
+            provider: "rsi.agents".into(),
+            name: resource.name,
+        };
+        let seed = definitions
+            .resolve(
+                header.coordinates(),
+                None,
+                &reference,
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(seed.reference, reference);
+        assert_eq!(seed.role, definitions.inline["inline-2"]);
+        assert_eq!(
+            seed.sha256,
+            format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&seed.role).unwrap())
+            )
+        );
+        seed.validate().unwrap();
         let context = ContributionContext {
             working_directory: None,
             execution: None,
@@ -844,7 +921,7 @@ mod tests {
             .iter()
             .find(|entry| entry.name == "role-32")
             .unwrap();
-        assert!(entry.seed.is_none());
+        assert!(!entry.available);
         assert!(entry.description.contains("conflicts"));
         assert!(
             entry.text.is_empty(),
