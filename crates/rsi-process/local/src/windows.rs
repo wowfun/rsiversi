@@ -605,7 +605,9 @@ mod tests {
         );
         // The native pipe writes binary bytes, without shell text decoding or newline conversion.
         // Even a one-byte tail must let the spill receive the full raw stream.
-        for (blocks, retained, complete) in [(80, 1, true), (1025, 32_768, false)] {
+        for (blocks, retained, complete, inline_warning) in
+            [(80, 1, true, true), (1025, 32_768, false, false)]
+        {
             let script = format!(
                 "$o=[Console]::OpenStandardOutput();$b=[byte[]]::new(65536);for($i=0;$i -lt {blocks};$i++){{$o.Write($b,0,$b.Length)}};$o.Flush();[Console]::Error.Write('warning');exit 7"
             );
@@ -617,6 +619,12 @@ mod tests {
             request.process.environment =
                 vec![("SystemRoot".into(), std::env::var_os("SystemRoot").unwrap())];
             request.stdout_max_bytes = retained;
+            if inline_warning {
+                request.capture = Some(rsi_process::ProcessCapture {
+                    sink: store.scope(store.generation_scope()),
+                    inline: Some(|bytes| bytes == b"warning"),
+                });
+            }
             let managed = service.spawn(request).await.unwrap();
             let outcome = tokio::time::timeout(Duration::from_secs(30), managed.wait())
                 .await
@@ -643,16 +651,13 @@ mod tests {
                     cursor = page.next_offset;
                 }
             }
-            let warning = managed.stderr().read_from(0).unwrap().full_output.unwrap();
-            assert_eq!(
-                store
-                    .read(&warning.locator, 0, 100)
-                    .await
-                    .unwrap()
-                    .bytes
-                    .as_ref(),
-                b"warning"
-            );
+            let error = managed.stderr().read_from(0).unwrap();
+            assert_eq!(error.bytes, b"warning");
+            assert_eq!(error.full_output.is_none(), inline_warning);
+            if let Some(warning) = error.full_output {
+                let page = store.read(&warning.locator, 0, 100).await.unwrap();
+                assert_eq!(page.bytes.as_ref(), b"warning");
+            }
         }
         service.shutdown().await.unwrap();
         store.shutdown().await;
