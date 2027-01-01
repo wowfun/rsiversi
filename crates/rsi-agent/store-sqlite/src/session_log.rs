@@ -3197,6 +3197,7 @@ fn decode_logical_fact(
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum FactReadMode {
     All,
+    Review,
     ConversationOnly,
     Outline,
     HistoryReferenceOnly,
@@ -3216,8 +3217,10 @@ impl FactReadMode {
         };
         match tag {
             b"turn_accepted" | b"imported_exchange" | b"model_attempt_settled" => true,
-            b"input_message_claimed" => self == Self::ConversationOnly || !is_inline_context(body),
-            b"tool_result" => self != Self::Outline,
+            b"input_message_claimed" => {
+                matches!(self, Self::ConversationOnly | Self::Review) || !is_inline_context(body)
+            }
+            b"tool_result" => matches!(self, Self::ConversationOnly | Self::HistoryReferenceOnly),
             b"image_requested" => self == Self::HistoryReferenceOnly,
             b"message_turn_accepted"
             | b"model_intent"
@@ -3225,10 +3228,10 @@ impl FactReadMode {
             | b"tool_intent"
             | b"tool_rejected"
             | b"tool_started"
-            | b"turn_terminal"
-            | b"context_compaction_installed"
+            | b"turn_terminal" => self == Self::ConversationOnly,
+            b"context_compaction_installed"
             | b"plugin_context_compacted"
-            | b"manual_compaction" => self == Self::ConversationOnly,
+            | b"manual_compaction" => matches!(self, Self::ConversationOnly | Self::Review),
             b"step_inputs_prepared" => {
                 self == Self::ConversationOnly
                     && memchr::memmem::find(body, br#""message":"#).is_some()
@@ -3377,7 +3380,7 @@ pub(super) fn read_fact_positions(
 
     let mut out = Vec::with_capacity(match mode {
         FactReadMode::All => positions.len(),
-        FactReadMode::ConversationOnly => positions.len() / 2,
+        FactReadMode::ConversationOnly | FactReadMode::Review => positions.len() / 2,
         FactReadMode::HistoryReferenceOnly | FactReadMode::Outline => {
             (positions.len() / 2).min(2 * state.index.turns.len())
         }
@@ -4285,6 +4288,36 @@ mod frame_tests {
         assert!(conversation.includes(&limit));
         assert!(!conversation.includes(&step(StepOutcome::Completed)));
         assert!(!FactReadMode::HistoryReferenceOnly.includes(&limit));
+    }
+
+    #[test]
+    fn review_keeps_all_compaction_boundaries_and_only_transcript_content() {
+        for tag in [
+            "turn_accepted",
+            "imported_exchange",
+            "input_message_claimed",
+            "model_attempt_settled",
+            "context_compaction_installed",
+            "plugin_context_compacted",
+            "manual_compaction",
+        ] {
+            assert!(
+                FactReadMode::Review.includes(format!(r#"{{"type":"{tag}"}}"#).as_bytes()),
+                "{tag}"
+            );
+        }
+        for tag in [
+            "model_intent",
+            "tool_result",
+            "tool_intent",
+            "tool_rejected",
+            "step_started",
+        ] {
+            assert!(
+                !FactReadMode::Review.includes(format!(r#"{{"type":"{tag}"}}"#).as_bytes()),
+                "{tag}"
+            );
+        }
     }
 
     #[test]

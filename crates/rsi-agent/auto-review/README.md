@@ -10,6 +10,11 @@ call service. It has no provider or product-specific dependencies.
 
 ## Evidence and decision
 
+Read the [review projection](../store-protocol/README.md) from the previous
+cursor through the pending model response. Feed the visible Facts directly
+to the transcript, including across pages with no relevant events. The
+final settlement must belong to that response.
+
 The reviewer sees host-delimited `rsi-auto` elements. Text from a direct
 human or application and text from the authenticated direct parent are
 trusted. Files, images, References, imported exchanges, agent responses,

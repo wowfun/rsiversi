@@ -23,6 +23,15 @@ pub const EXHAUSTED: &str = "AUTO_REVIEW_STORAGE_EXHAUSTED";
 /// Owner has withdrawn or never enabled automatic review.
 pub const UNAVAILABLE: &str = "AUTO_PRESET_UNAVAILABLE";
 
+/// One transient slice of a response's review transcript.
+#[derive(Debug)]
+pub struct TranscriptPage {
+    /// Last coordinate scanned, including any skipped or hidden Facts.
+    pub through_seq: u64,
+    /// Visible Facts in source order. Non-transcript events may be absent.
+    pub facts: Vec<crate::SessionFact>,
+}
+
 /// Reviewer's own summary of trusted instructions through one durable Fact.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]

@@ -8,7 +8,7 @@ use super::validation::{HeaderFields, HeaderReader};
 use super::*;
 use rsi_agent_session_protocol::{
     AgentMessageSource, AgentMessageSourceKind, AgentPath, MAXIMUM_AGENT_IDENTIFIER_BYTES,
-    MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery, QueueSlot,
+    MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery, QueueSlot, auto_review::TranscriptPage,
 };
 use rsi_agent_store_protocol::{
     MailboxRead, MailboxSelection, StoreInboxControlState, StoreMailboxSelection,
@@ -334,6 +334,97 @@ fn read_pending_metadata(
 }
 
 impl SqliteStore {
+    async fn forward_facts(
+        &self,
+        session_id: &SessionId,
+        after_seq: u64,
+        limit: usize,
+        maximum_bytes: usize,
+        mode: session_log::FactReadMode,
+    ) -> Result<(TranscriptPage, u64)> {
+        rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
+        if self.is_blank(session_id)? {
+            if after_seq > 0 {
+                return Err(StoreError::Invalid(
+                    "Fact cursor exceeds the durable tail".into(),
+                ));
+            }
+            return Ok((
+                TranscriptPage {
+                    through_seq: 0,
+                    facts: Vec::new(),
+                },
+                0,
+            ));
+        }
+        let session_id = session_id.clone();
+        let owner = Arc::clone(&self.inner);
+        #[cfg(any(test, feature = "test-support"))]
+        let materializations = Arc::clone(&self.inner.fact_materializations);
+        #[cfg(feature = "test-support")]
+        let barrier = Arc::clone(&self.inner.fact_page_barrier);
+        let page = self
+            .with_reader_named(StoreOperation::FactPage, move |connection| {
+                session_log::with_live_log(&owner.root, connection, &session_id, |reader, state| {
+                    #[cfg(test)]
+                    if let Some((entered, release)) =
+                        owner.reader_snapshot_barrier.lock().unwrap().take()
+                    {
+                        let _ = entered.send(());
+                        let _ = release.recv();
+                    }
+                    let durable_seq = state.durable_seq;
+                    if after_seq > durable_seq {
+                        return Err(StoreError::Invalid(
+                            "Fact cursor exceeds the durable tail".into(),
+                        ));
+                    }
+                    let mut cache = PagedIndexCache::default();
+                    let mut admitted = Vec::new();
+                    let mut remaining = maximum_bytes;
+                    if after_seq < durable_seq {
+                        visit_fact_positions_forward(
+                            reader.connection,
+                            &session_id,
+                            state.index,
+                            &mut cache,
+                            after_seq + 1,
+                            durable_seq.min(after_seq.saturating_add(limit as u64)),
+                            |position| admit_fact(&mut admitted, &mut remaining, position),
+                        )?;
+                    }
+                    let facts = session_log::read_fact_positions(
+                        reader,
+                        &session_id,
+                        state,
+                        &mut cache,
+                        &admitted,
+                        mode,
+                    )?;
+                    #[cfg(any(test, feature = "test-support"))]
+                    materializations.fetch_add(facts.len() as u64, Ordering::Relaxed);
+                    let through_seq = admitted.last().map_or(after_seq, |p| p.seq);
+                    Ok((TranscriptPage { through_seq, facts }, durable_seq))
+                })
+            })
+            .await?;
+        #[cfg(feature = "test-support")]
+        let pause = barrier.lock().unwrap().take();
+        #[cfg(feature = "test-support")]
+        let page = if let Some((entered, release)) = pause {
+            tokio::task::spawn_blocking(move || {
+                let _ = entered.send(());
+                let _ = release.recv();
+                page
+            })
+            .await
+            .map_err(|error| StoreError::Io(error.to_string()))?
+        } else {
+            page
+        };
+        Ok(page)
+    }
+
     async fn acquire_published_cas(
         &self,
         object: &CasObjectRef,
@@ -1442,89 +1533,40 @@ impl SessionStore for SqliteStore {
         limit: usize,
         maximum_bytes: usize,
     ) -> Result<StoreFactPage> {
-        rsi_agent_store_protocol::validate_page_limits(limit, maximum_bytes)?;
-        if self.is_blank(session_id)? {
-            if after_seq > 0 {
-                return Err(StoreError::Invalid(
-                    "Fact cursor exceeds the durable tail".into(),
-                ));
-            }
-            return Ok(StoreFactPage {
-                after_seq: 0,
-                facts: Vec::new(),
-                durable_seq: 0,
-            });
-        }
-        let session_id = session_id.clone();
-        let owner = Arc::clone(&self.inner);
-        #[cfg(any(test, feature = "test-support"))]
-        let materializations = Arc::clone(&self.inner.fact_materializations);
-        #[cfg(feature = "test-support")]
-        let barrier = Arc::clone(&self.inner.fact_page_barrier);
-        let page = self
-            .with_reader_named(StoreOperation::FactPage, move |connection| {
-                session_log::with_live_log(&owner.root, connection, &session_id, |reader, state| {
-                    #[cfg(test)]
-                    if let Some((entered, release)) =
-                        owner.reader_snapshot_barrier.lock().unwrap().take()
-                    {
-                        let _ = entered.send(());
-                        let _ = release.recv();
-                    }
-                    let durable_seq = state.durable_seq;
-                    if after_seq > durable_seq {
-                        return Err(StoreError::Invalid(
-                            "Fact cursor exceeds the durable tail".into(),
-                        ));
-                    }
-                    let mut cache = PagedIndexCache::default();
-                    let mut admitted = Vec::new();
-                    let mut remaining = maximum_bytes;
-                    if after_seq < durable_seq {
-                        visit_fact_positions_forward(
-                            reader.connection,
-                            &session_id,
-                            state.index,
-                            &mut cache,
-                            after_seq + 1,
-                            durable_seq.min(after_seq.saturating_add(limit as u64)),
-                            |position| admit_fact(&mut admitted, &mut remaining, position),
-                        )?;
-                    }
-                    #[cfg(any(test, feature = "test-support"))]
-                    materializations.fetch_add(admitted.len() as u64, Ordering::Relaxed);
-                    let facts = session_log::read_fact_positions(
-                        reader,
-                        &session_id,
-                        state,
-                        &mut cache,
-                        &admitted,
-                        session_log::FactReadMode::All,
-                    )?;
-                    let page = StoreFactPage {
-                        after_seq,
-                        facts,
-                        durable_seq,
-                    };
-                    page.validate()?;
-                    Ok(page)
-                })
-            })
+        let (page, durable_seq) = self
+            .forward_facts(
+                session_id,
+                after_seq,
+                limit,
+                maximum_bytes,
+                session_log::FactReadMode::All,
+            )
             .await?;
-        #[cfg(feature = "test-support")]
-        let pause = barrier.lock().unwrap().take();
-        #[cfg(feature = "test-support")]
-        let page = if let Some((entered, release)) = pause {
-            tokio::task::spawn_blocking(move || {
-                let _ = entered.send(());
-                let _ = release.recv();
-                page
-            })
-            .await
-            .map_err(|error| StoreError::Io(error.to_string()))?
-        } else {
-            page
+        let page = StoreFactPage {
+            after_seq,
+            facts: page.facts,
+            durable_seq,
         };
+        page.validate()?;
+        Ok(page)
+    }
+
+    async fn read_review_facts(
+        &self,
+        session_id: &SessionId,
+        after_seq: u64,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<TranscriptPage> {
+        let (page, _) = self
+            .forward_facts(
+                session_id,
+                after_seq,
+                limit,
+                maximum_bytes,
+                session_log::FactReadMode::Review,
+            )
+            .await?;
         Ok(page)
     }
 

@@ -1538,6 +1538,16 @@ impl StoreFactPage {
         self.facts.last().map_or(self.after_seq, SessionFact::seq) == self.durable_seq
     }
 
+    /// Checks the cursor and effective count supplied to the Store as well as the page itself.
+    pub fn validate_for(&self, after_seq: u64, limit: usize) -> Result<()> {
+        if self.after_seq != after_seq || self.facts.len() > limit {
+            return Err(StoreError::Corrupt(
+                "Fact page differs from requested cursor or count".into(),
+            ));
+        }
+        self.validate()
+    }
+
     /// Revalidates cursor, contiguity, and watermark relationships.
     pub fn validate(&self) -> Result<()> {
         validate_fact_sequence(self.after_seq, &self.facts)
@@ -2528,6 +2538,25 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         limit: usize,
         maximum_bytes: usize,
     ) -> Result<StoreFactPage>;
+    /// Projects review inputs from a prepared Session. The same limits as
+    /// `read_facts` apply to scanned coordinates before filtering.
+    async fn read_review_facts(
+        &self,
+        session_id: &SessionId,
+        after_seq: u64,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<rsi_agent_session_protocol::auto_review::TranscriptPage> {
+        let page = self
+            .read_facts(session_id, after_seq, limit, maximum_bytes)
+            .await?;
+        page.validate_for(after_seq, limit)?;
+        Ok(rsi_agent_session_protocol::auto_review::TranscriptPage {
+            through_seq: page.facts.last().map_or(after_seq, SessionFact::seq),
+            facts: page.facts,
+        })
+    }
+
     /// Reads a bounded forward interval, omitting originals larger than the entire
     /// caller budget before body allocation. Omitted coordinates still advance.
     /// Shares `read_facts`' canonical interval validation boundary.

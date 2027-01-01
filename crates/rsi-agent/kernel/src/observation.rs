@@ -15,12 +15,7 @@ pub(super) async fn read_facts_bounded(
         },
     )
     .await?;
-    page.validate()?;
-    if page.after_seq != after_seq || page.facts.len() > limit {
-        return Err(StoreError::Corrupt(
-            "Fact page differs from requested cursor or count".into(),
-        ));
-    }
+    page.validate_for(after_seq, limit)?;
     Ok((page, limit))
 }
 
@@ -495,12 +490,7 @@ pub(super) async fn read_observed_facts(
         )
         .await
         .map_err(turn_store_error)?;
-    if page.after_seq != cursor || page.facts.len() > limit {
-        return Err(TurnError::Invariant(
-            "Fact observation page differs from its requested cursor or limit".into(),
-        ));
-    }
-    page.validate()
+    page.validate_for(cursor, limit)
         .map_err(|error| TurnError::Invariant(bounded_diagnostic(&error.to_string())))?;
     if page.facts.is_empty() && page.durable_seq > cursor {
         return Err(TurnError::Invariant(

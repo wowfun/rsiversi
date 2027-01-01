@@ -1,8 +1,7 @@
 use super::Reviewer;
 use rsi_agent_context::review::{Speaker, compaction_installed, visit_inputs};
 use rsi_agent_session_protocol::{
-    MAXIMUM_FACTS_PER_READ, ModelAttemptLog, ModelEventPurpose, ModelStreamRecord, SessionFact,
-    SessionFactBody,
+    ModelAttemptLog, ModelEventPurpose, ModelStreamRecord, SessionFact, SessionFactBody,
     auto_review::{Attempt, Instructions},
 };
 use rsi_agent_turn_protocol::TurnExecution;
@@ -168,12 +167,9 @@ impl Transcript {
         let mut replacement = None;
         while self.after < attempt.fact_anchor {
             let page = turns
-                .read_facts(reviewer.claim, self.after, MAXIMUM_FACTS_PER_READ)
+                .read_review_facts(reviewer.claim, self.after, attempt.fact_anchor)
                 .await
                 .ok()?;
-            if page.through_seq <= self.after {
-                return None;
-            }
             for fact in &page.facts {
                 let seq = fact.seq();
                 if compaction_installed(fact.body()) {
@@ -198,13 +194,13 @@ impl Transcript {
                     }
                 }
                 let count = self.append(reviewer.claim.header(), fact)?;
-                self.after = seq;
-                if count > 0 && seq < attempt.fact_anchor {
-                    self.new_input = false;
-                }
                 if seq == attempt.fact_anchor {
+                    self.after = seq;
                     return (count > 0 && matches!(fact.body(),SessionFactBody::ModelAttemptSettled{effect_id,..} if effect_id == &attempt.source))
                         .then_some((count, replacement));
+                }
+                if count > 0 {
+                    self.new_input = false;
                 }
             }
             self.after = page.through_seq;

@@ -15,6 +15,11 @@ index walk through materialization. One in-memory position identifies the
 sequence, metadata and frame within that reader snapshot. Both backward
 pages count scanned Facts before filtering the conversation projection.
 
+[Review reads](../store-protocol/README.md) share the forward Fact page's
+position walk, frame bounds, claim reconstruction and snapshot. Check
+skipped direct records against their indexed lengths without decoding the
+bodies. Review includes inline context claims along with mailbox claims.
+
 Conversation and reference windows both retain imported exchanges.
 The shared selector reads the body type directly from the canonical frame.
 Backward conversation windows retain model and tool intents, starts and

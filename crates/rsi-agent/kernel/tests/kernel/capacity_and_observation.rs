@@ -2575,6 +2575,14 @@ async fn claim_reads_honor_fallback_count_before_merging_pending_facts() {
         .await
         .unwrap();
     store.refuse_fact_page_once.store(true, Ordering::Release);
+    let first = kernel.read_review_facts(&claim, 0, 2).await.unwrap();
+    assert_eq!(first.through_seq, 1, "fallback reads one durable Fact");
+    assert_eq!(first.facts.len(), 1);
+    assert!(matches!(
+        kernel.read_review_facts(&claim, 2, 3).await,
+        Err(TurnError::StaleClaim)
+    ));
+    store.refuse_fact_page_once.store(true, Ordering::Release);
     let page = kernel.read_facts(&claim, 1, 8).await.unwrap();
     assert_eq!(page.facts.len(), 1);
     assert_eq!(page.through_seq, 2);

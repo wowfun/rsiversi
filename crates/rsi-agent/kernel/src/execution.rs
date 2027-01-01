@@ -10,6 +10,12 @@ pub(super) struct ClaimFactRead {
     pending: Vec<Arc<SessionFact>>,
 }
 
+fn visible_to_claim(fact: &SessionFact, hidden: &BTreeSet<TurnId>) -> bool {
+    fact.body()
+        .turn_id()
+        .is_none_or(|turn| !hidden.contains(turn))
+}
+
 impl ClaimFactRead {
     pub(super) fn capture(
         kernel: &AgentKernel,
@@ -70,11 +76,7 @@ impl ClaimFactRead {
             hidden_turns,
             mut pending,
         } = self;
-        let visible = |fact: &SessionFact| {
-            fact.body()
-                .turn_id()
-                .is_none_or(|turn| !hidden_turns.contains(turn))
-        };
+        let visible = |fact: &SessionFact| visible_to_claim(fact, &hidden_turns);
         if after_seq >= durable_seq {
             let through_seq = pending.last().map_or(after_seq, |fact| fact.seq());
             if !hidden_turns.is_empty() {
@@ -222,6 +224,43 @@ impl TurnExecution for AgentKernel {
     ) -> TurnResult<rsi_agent_session_protocol::auto_review::Checkpoint> {
         self.commit_review(claim, source, auto_review::Action::Begin(reviewer))
             .await
+    }
+
+    async fn read_review_facts(
+        &self,
+        claim: &TurnClaim,
+        after_seq: u64,
+        fact_anchor: u64,
+    ) -> TurnResult<rsi_agent_session_protocol::auto_review::TranscriptPage> {
+        let remaining = fact_anchor.saturating_sub(after_seq);
+        let limit = usize::try_from(remaining)
+            .unwrap_or(usize::MAX)
+            .min(MAXIMUM_FACTS_PER_READ);
+        let cut = ClaimFactRead::capture(self, claim, after_seq, limit)?;
+        if fact_anchor > cut.durable_seq {
+            return Err(TurnError::StaleClaim);
+        }
+        let ((mut page, count), _permit, _lease) = store_reads::page(
+            &self.inner,
+            claim.session_id(),
+            limit,
+            move |store, id, limit, bytes| async move {
+                store.read_review_facts(&id, after_seq, limit, bytes).await
+            },
+        )
+        .await
+        .map_err(turn_store_error)?;
+        lock_state(&self.inner).validate_claim(claim)?;
+        if page.through_seq <= after_seq || page.through_seq - after_seq > count as u64 {
+            return Err(TurnError::Invariant(
+                "review page outside its requested interval".into(),
+            ));
+        }
+        if !cut.hidden_turns.is_empty() {
+            page.facts
+                .retain(|fact| visible_to_claim(fact, &cut.hidden_turns));
+        }
+        Ok(page)
     }
 
     async fn finish_review(

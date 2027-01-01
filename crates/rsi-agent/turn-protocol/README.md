@@ -8,6 +8,11 @@ route cannot silently switch to a Host default. The policy also receives
 the first accepted human text and selected route of an unseeded root, without
 claim authority. It must return immediately and may decline the input.
 
+After `begin_review` commits, `read_review_facts` supplies ordered
+[transcript pages](../auto-review/README.md) through the response's durable
+model settlement. Each page retains claim isolation and advances by the
+original Fact coordinates. It excludes any speculative suffix.
+
 `ResponseFallbackContract` is a single-use human choice for one complete
 response on reviewer failure. Its lifetime is bound to the live claim and
 source model effect. No answer is remembered. A denial, withdrawal or Never

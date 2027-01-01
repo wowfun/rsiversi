@@ -477,6 +477,14 @@ corruption is left to explicit validation, indexed decisions and offline audit.
 A backend may cache successful proofs within its exclusive writer lifetime;
 metadata and canonical page reads neither fill nor touch that cache.
 
+With a Session validation lease, a response review can project a forward
+Fact interval. Its count and byte limits cover the original interval,
+including skipped records. The cursor advances through the last scanned
+Fact even on an empty result. Retain Turn acceptances with text, imported
+exchanges, all claimed inputs, model settlements and every compaction
+boundary. A Store may return additional Facts. The [reviewer](../auto-review/README.md)
+owns the transcript and speaker rules.
+
 Agent control commits compare both Fact and control watermarks and atomically
 touch at most three sessions. A `MessageClaimed` control supplies its input Fact
 from the canonical accepted message when the caller does not supply that Fact.

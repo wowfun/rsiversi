@@ -224,6 +224,16 @@ async fn check_reads(store: &SqliteStore, id: &SessionId, expected: &[SessionFac
                 .sum::<usize>()
         );
     }
+    let _lease = store.prepare_session(id).await.unwrap();
+    let first = store.read_review_facts(id, 0, 2, maximum).await.unwrap();
+    assert_eq!(first.through_seq, 2);
+    assert!(first.facts.is_empty());
+    let inputs = store
+        .read_review_facts(id, first.through_seq, 2, maximum)
+        .await
+        .unwrap();
+    assert_eq!(inputs.through_seq, 4);
+    assert_eq!(inputs.facts, expected[2..]);
     assert_eq!(
         store.read_facts(id, 0, 64, maximum).await.unwrap().facts,
         expected
@@ -272,6 +282,16 @@ async fn check_read_limits(store: &SqliteStore, id: &SessionId, expected: &[Sess
     assert_eq!(first.encoded_bytes, bound);
     assert!(first.omitted.is_empty());
     let shared_bound = expected[..3].iter().map(SessionFact::encoded_len).sum();
+    let review = store
+        .read_review_facts(id, 0, 64, shared_bound - 1)
+        .await
+        .unwrap();
+    assert_eq!(review.through_seq, 2);
+    assert!(review.facts.is_empty());
+    assert!(matches!(
+        store.read_review_facts(id, 2, 64, bound - 1).await,
+        Err(StoreError::ReadRequiresCapacity { minimum_bytes }) if minimum_bytes == bound
+    ));
     let missing = SessionId::new("absent-source").unwrap();
     let windows = store
         .read_history_fact_windows(

@@ -1969,6 +1969,17 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         Err(TurnError::StaleClaim)
     }
 
+    /// Reads claim-visible review inputs through the committed model settlement.
+    /// A successful page advances the cursor even if it has no visible inputs.
+    async fn read_review_facts(
+        &self,
+        _claim: &TurnClaim,
+        _after_seq: u64,
+        _fact_anchor: u64,
+    ) -> Result<rsi_agent_session_protocol::auto_review::TranscriptPage> {
+        Err(TurnError::StaleClaim)
+    }
+
     /// Durably settle this exact response before granting any Tool start.
     async fn finish_review(
         &self,

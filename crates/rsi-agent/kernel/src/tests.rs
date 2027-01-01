@@ -253,6 +253,12 @@ async fn claim_fact_page_keeps_captured_suffix_across_flush() {
     let workers = kernel.start_workers();
     kernel.flush_resident_admitted(&session_id).await.unwrap();
     let page = read.read(&kernel, &claim).await.unwrap();
+    let review = kernel.read_review_facts(&claim, 0, 2).await.unwrap();
+    assert_eq!(review.through_seq, 2);
+    assert_eq!(review.facts, std::slice::from_ref(fact.as_ref()));
+    let earlier = kernel.read_review_facts(&claim, 0, 1).await.unwrap();
+    assert_eq!(earlier.through_seq, 1);
+    assert_eq!(earlier.facts, review.facts);
     kernel
         .finish_turn(&claim, &TurnOutcome::Completed)
         .await
