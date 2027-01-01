@@ -321,6 +321,13 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
   root.replaceChildren(pane,detail);
 
   let workspaceTasks:WorkspaceTask[]=[];
+  const awaitingRemoval = new Set<string>();
+  function removeWorkspaceTask(tasks: WorkspaceTask[], id: string) {
+    const index = tasks.findIndex(task => task.reminder.id === id);
+    if (index < 0) return false;
+    tasks.splice(index, 1);
+    return true;
+  }
   const pages: ScheduleGroup[][] = [];
   let entries: Entry[] = [];
   let stop: (() => void) | undefined;
@@ -886,7 +893,10 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     try {
       if(!workspaceReady) stopWorkspace=mux.subscribe<WorkspaceTask[]>(workspaceSchedule+"observe/2/stream",{},{
         onItem(tasks) {
-          // A durable deletion receipt may have already applied this list.
+          // Receipts can overtake a list. Lists themselves arrive in order.
+          for (const id of awaitingRemoval) {
+            if (!removeWorkspaceTask(tasks, id)) awaitingRemoval.delete(id);
+          }
           if (workspaceReady && tasks.length === workspaceTasks.length && tasks.every((task, index) => {
             const previous = workspaceTasks[index]!;
             return task.reminder.id === previous.reminder.id &&
@@ -932,15 +942,11 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
         });
         if (disposed) return;
         if (selected?.key===key) feedback.textContent="";
-        if (action === "delete") {
-          // The published catalog can arrive before the durable receipt.
-          const index = workspaceTasks.findIndex(task => task.reminder.id === entry.rule.id);
-          if (index >= 0) {
-            workspaceTasks.splice(index, 1);
-            entries = entries.filter(task => task.workspace?.reminder.id !== entry.rule.id);
-            if (entry.workspace.reused_session_id) reflectCatalog(controller, entries, [entry.workspace]);
-            renderList();
-          }
+        if (action === "delete" && removeWorkspaceTask(workspaceTasks, entry.rule.id)) {
+          awaitingRemoval.add(entry.rule.id);
+          entries = entries.filter(task => task.workspace?.reminder.id !== entry.rule.id);
+          if (entry.workspace.reused_session_id) reflectCatalog(controller, entries, [entry.workspace]);
+          renderList();
         }
         return;
       }
@@ -1035,6 +1041,7 @@ export function mountScheduleWorkspace(root: HTMLElement, controller: WorkbenchC
     if(catalog === "offline" || canArchive!==state.canArchive) {
       if(canArchive && !state.canArchive) {
         workspaceTasks = [];
+        awaitingRemoval.clear();
         entries = entries.filter(task => !task.workspace);
         drafts.clear();
         select(null);

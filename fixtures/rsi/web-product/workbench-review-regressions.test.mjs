@@ -31670,7 +31670,15 @@ async function checkWorkspaceSchedule(context, origin, locale) {
             task={...task,revision:task.revision+1,reminder:{...task.reminder,...patch,...(rule && {recurrence:rule})}};
           }else if(request.action==="run"){
             task={...task,revision:task.revision+1,reused_session_id:"sess_b",last_delivery:delivery,pending:false,suspended:null};
-          }else task=undefined;
+          }else {
+            const before=task;
+            window.lateWorkspaceCatalog=(includeOther=false)=> {
+              const late={...before,running:true};
+              const other={...before,reminder:{...before.reminder,id:"concurrent"},reused_session_id:undefined};
+              source.handlers.onItem(includeOther ? [late,other] : [late]);
+            };
+            task=undefined;
+          }
         }
         if(!window.deferWorkspaceCatalog) source.handlers.onItem(task?[task]:[]);
         if(request.action==="create" && window.lostCreation) throw window.lostCreation;
@@ -32109,6 +32117,14 @@ async function checkWorkspaceSchedule(context, origin, locale) {
     await action("confirm-delete-reminder").click();
     await page.evaluate(()=>window.releaseWorkspaceSave());
     assert.equal(await deletedTask.count(),0,"a durable Workspace delete must retire the row before the catalog catches up");
+    await page.evaluate(()=>window.lateWorkspaceCatalog(true));
+    assert.equal(await page.locator('[data-task-id="concurrent"]').count(),1,"other updates still apply");
+    assert.equal(await deletedTask.count(),0,"a pre-deletion list cannot put a removed task back");
+    assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_b").schedule?.id),
+      undefined,"a late frame cannot restore a deleted task's clock");
+    await page.evaluate(()=>window.lateWorkspaceCatalog());
+    assert.equal(await deletedTask.count(),0,"all older lists must respect the deletion");
+    assert.equal(await page.locator('[data-task-id="concurrent"]').count(),0);
     assert.equal(await page.evaluate(()=>window.replayWorkspaceCatalog()),0,"the deletion echo must not rewrite the panel");
     assert(await query.evaluate(field=>field===document.activeElement),"return focus to Search after deletion");
     assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().sessions.find(s=>s.sessionId==="sess_b").schedule?.id),

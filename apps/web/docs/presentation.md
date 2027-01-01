@@ -3217,8 +3217,10 @@ prompt to the actions button. Keep the task's fields disabled until the
 request fails or the task disappears, including after switching rows.
 The task remains visible until
 the Host confirms its removal through the change receipt or the catalog.
-Either result retires the deleted task immediately. Search receives focus
-when the deleted detail held it. A pending or failed request cannot close
+Either result retires the deleted task immediately. An older Workspace list
+arriving after the receipt can update other tasks but cannot restore the
+deleted row or its sidebar clock. The first list without that ID confirms
+the removal. Search receives focus when the deleted detail held it. A pending or failed request cannot close
 another task or take focus from it.
 Save or discard local edits before running, toggling or deleting
 the saved rule. Restoring the original values also releases these actions.
