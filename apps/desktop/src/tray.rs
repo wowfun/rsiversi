@@ -58,6 +58,13 @@ fn install(app: &AppHandle, locale: MenuLocale) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg_attr(
+    not(target_os = "linux"),
+    expect(
+        clippy::unused_async,
+        reason = "Only Linux probes the tray on a blocking worker."
+    )
+)]
 pub(super) async fn set(app: &AppHandle, enabled: bool, locale: MenuLocale) -> Result<(), String> {
     let previous = app.remove_tray_by_id(ID).is_some();
     let result = if enabled {

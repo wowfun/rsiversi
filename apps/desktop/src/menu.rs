@@ -296,7 +296,7 @@ fn popup(
     // remain valid across the synchronous popup. AppendMenuW copies labels
     // before temporary strings drop. The fresh menu is destroyed on all paths.
     unsafe {
-        ClientToScreen(hwnd, &mut point)
+        ClientToScreen(hwnd, &raw mut point)
             .ok()
             .map_err(crate::error)?;
         let handle = CreatePopupMenu().map_err(crate::error)?;

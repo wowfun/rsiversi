@@ -53,12 +53,13 @@ fn windows_details(details: &mut String) {
         let _ = write!(details, "; cpu={cpu}");
     }
     let mut status = MEMORYSTATUSEX {
-        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>())
+            .expect("Windows memory status fits a DWORD"),
         ..Default::default()
     };
     // SAFETY: The initialized buffer advertises its ABI size and remains
     // exclusively borrowed for the synchronous Windows query.
-    if unsafe { GlobalMemoryStatusEx(&mut status) }.is_ok() {
+    if unsafe { GlobalMemoryStatusEx(&raw mut status) }.is_ok() {
         append_memory(details, status.ullTotalPhys);
     }
 }

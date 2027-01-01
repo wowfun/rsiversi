@@ -1,4 +1,4 @@
-//! An InPrivate WebView2 profile scoped to a group of open workspace tabs.
+//! An `InPrivate` `WebView2` profile scoped to a group of open workspace tabs.
 //! The child is a raw controller. It never installs Wry's initialization scripts.
 #![allow(unsafe_code)]
 
@@ -9,7 +9,16 @@ use std::cell::Cell;
 use webview2_com::{
     AcceleratorKeyPressedEventHandler, BasicAuthenticationRequestedEventHandler,
     CreateCoreWebView2ControllerCompletedHandler, DownloadStartingEventHandler,
-    FocusChangedEventHandler, HistoryChangedEventHandler, Microsoft::Web::WebView2::Win32::*,
+    FocusChangedEventHandler, HistoryChangedEventHandler,
+    Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_PERMISSION_STATE_DENY, COREWEBVIEW2_PHYSICAL_KEY_STATUS,
+        COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED,
+        COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED, COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN,
+        COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL, COREWEBVIEW2_WEB_RESOURCE_REQUEST_SOURCE_KINDS_ALL,
+        ICoreWebView2, ICoreWebView2_4, ICoreWebView2_10, ICoreWebView2_22,
+        ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2Environment10,
+        ICoreWebView2Settings4,
+    },
     NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, ProcessFailedEventHandler,
     WebResourceRequestedEventHandler, take_pwstr,
@@ -22,8 +31,8 @@ use windows::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
                 CreateWindowExW, DestroyWindow, HWND_TOP, IsChild, SW_HIDE, SW_SHOWNORMAL,
-                SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WS_CHILD,
-                WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+                SWP_NOACTIVATE, SWP_SHOWWINDOW, SetWindowPos, ShowWindow, WINDOW_EX_STYLE,
+                WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
             },
         },
     },
@@ -173,11 +182,11 @@ pub(super) fn create(
         let mut parent = HWND::default();
         platform
             .controller()
-            .ParentWindow(&mut parent)
+            .ParentWindow(&raw mut parent)
             .map_err(error)?;
         Viewport(
             CreateWindowExW(
-                Default::default(),
+                WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
                 PCWSTR::null(),
                 WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
@@ -206,12 +215,11 @@ pub(super) fn create(
                 }
                 return Ok(());
             };
-            if let (Ok(()), Some(controller)) = (result, controller) {
-                if let Ok(view) = configure(&tab, &environment, controller, viewport) {
-                    if tab.ready(view).is_ok() {
-                        return Ok(());
-                    }
-                }
+            if let (Ok(()), Some(controller)) = (result, controller)
+                && let Ok(view) = configure(&tab, &environment, controller, viewport)
+                && tab.ready(view).is_ok()
+            {
+                return Ok(());
             }
             tab.failed();
             Ok(())
@@ -271,13 +279,13 @@ fn configure(
                     if let Some(tab) = current.upgrade() {
                         let mut uri = PWSTR::null();
                         // WebView2 owns the callback, and transfers this PWSTR exactly once.
-                        a.Uri(&mut uri)?;
+                        a.Uri(&raw mut uri)?;
                         tab.popup(&take_pwstr(uri));
                     }
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )?;
         web.add_PermissionRequested(
             &PermissionRequestedEventHandler::create(Box::new(|_, args| {
@@ -286,7 +294,7 @@ fn configure(
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )?;
         web.cast::<ICoreWebView2_4>()?.add_DownloadStarting(
             &DownloadStartingEventHandler::create(Box::new(|_, args| {
@@ -295,7 +303,7 @@ fn configure(
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )?;
         web.cast::<ICoreWebView2_10>()?
             .add_BasicAuthenticationRequested(
@@ -305,7 +313,7 @@ fn configure(
                     }
                     Ok(())
                 })),
-                &mut token,
+                &raw mut token,
             )?;
         let current = Rc::downgrade(tab);
         web.add_ProcessFailed(
@@ -315,7 +323,7 @@ fn configure(
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )?;
         guard_requests(web, env, &tab.origin)?;
         observe(web, tab)?;
@@ -343,7 +351,7 @@ fn shortcuts(controller: &ICoreWebView2Controller, tab: &Rc<Tab>) -> ComResult<(
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )?;
         let target = Rc::downgrade(tab);
         controller.add_AcceleratorKeyPressed(
@@ -352,7 +360,7 @@ fn shortcuts(controller: &ICoreWebView2Controller, tab: &Rc<Tab>) -> ComResult<(
                     return Ok(());
                 };
                 let mut status = COREWEBVIEW2_PHYSICAL_KEY_STATUS::default();
-                args.PhysicalKeyStatus(&mut status)?;
+                args.PhysicalKeyStatus(&raw mut status)?;
                 let code = if status.IsExtendedKey.as_bool() {
                     status.ScanCode | 0xE000
                 } else {
@@ -362,7 +370,7 @@ fn shortcuts(controller: &ICoreWebView2Controller, tab: &Rc<Tab>) -> ComResult<(
                     return args.SetHandled(tab.keys.borrow_mut().release(code));
                 }
                 let mut key = 0;
-                args.VirtualKey(&mut key)?;
+                args.VirtualKey(&raw mut key)?;
                 let down = |k: VIRTUAL_KEY| GetKeyState(i32::from(k.0)) < 0;
                 if key == u32::from(VK_PROCESSKEY.0) || down(VK_RMENU) && down(VK_CONTROL) {
                     tab.keys.borrow_mut().reset();
@@ -375,7 +383,7 @@ fn shortcuts(controller: &ICoreWebView2Controller, tab: &Rc<Tab>) -> ComResult<(
                 modifiers.set(Mods::SUPER, down(VK_LWIN) || down(VK_RWIN));
                 args.SetHandled(tab.key_down(code, modifiers))
             })),
-            &mut token,
+            &raw mut token,
         )
     }
 }
@@ -406,7 +414,7 @@ fn guard_requests(
             &WebResourceRequestedEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     let mut uri = PWSTR::null();
-                    args.Request()?.Uri(&mut uri)?;
+                    args.Request()?.Uri(&raw mut uri)?;
                     let value = take_pwstr(uri);
                     if Url::parse(&value).is_ok_and(|url| is_host_endpoint(&origin, &url)) {
                         let response =
@@ -416,7 +424,7 @@ fn guard_requests(
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )
     }
 }
@@ -432,14 +440,14 @@ fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
             &NavigationStartingEventHandler::create(Box::new(move |_, args| {
                 if let Some(args) = args {
                     let mut uri = PWSTR::null();
-                    args.Uri(&mut uri)?;
+                    args.Uri(&raw mut uri)?;
                     let value = take_pwstr(uri);
                     if let Some(tab) = current.upgrade()
                         && let Some(child) = tab.child.get()
                         && let Some(url) = guest_url(&tab.origin, &value)
                     {
                         let mut id = 0;
-                        args.NavigationId(&mut id)?;
+                        args.NavigationId(&raw mut id)?;
                         child.navigation.set(Some(id));
                         tab.notify(Some(&url), false, false, Load::Started);
                     } else {
@@ -448,16 +456,16 @@ fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )?;
         let changed = |tab: &Tab, web: &ICoreWebView2, load| -> ComResult<()> {
             let (mut back, mut forward) = (BOOL::default(), BOOL::default());
-            web.CanGoBack(&mut back)?;
-            web.CanGoForward(&mut forward)?;
+            web.CanGoBack(&raw mut back)?;
+            web.CanGoForward(&raw mut forward)?;
             // A failed load can restore the previous document's Source.
             let url = if matches!(load, Load::Finished) {
                 let mut uri = PWSTR::null();
-                web.Source(&mut uri)?;
+                web.Source(&raw mut uri)?;
                 guest_url(&tab.origin, &take_pwstr(uri))
             } else {
                 None
@@ -476,7 +484,7 @@ fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )?;
         let current = Rc::downgrade(tab);
         web.add_NavigationCompleted(
@@ -485,18 +493,18 @@ fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
                     && let Some(child) = tab.child.get()
                 {
                     let mut id = 0;
-                    args.NavigationId(&mut id)?;
+                    args.NavigationId(&raw mut id)?;
                     if child.navigation.get() != Some(id) {
                         return Ok(());
                     }
                     child.navigation.set(None);
                     let mut ok = BOOL::default();
-                    args.IsSuccess(&mut ok)?;
+                    args.IsSuccess(&raw mut ok)?;
                     if !ok.as_bool() {
                         // A page can stop or replace a pending request. Both
                         // leave its current document and history available.
                         let mut status = COREWEBVIEW2_WEB_ERROR_STATUS_UNKNOWN;
-                        args.WebErrorStatus(&mut status)?;
+                        args.WebErrorStatus(&raw mut status)?;
                         if !matches!(
                             status,
                             COREWEBVIEW2_WEB_ERROR_STATUS_CONNECTION_ABORTED
@@ -509,7 +517,7 @@ fn observe(web: &ICoreWebView2, tab: &Rc<Tab>) -> ComResult<()> {
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )
     }
 }

@@ -69,20 +69,19 @@ pub(super) fn install(
                     return Ok(());
                 };
                 let mut kind = RENDERER;
-                args.ProcessFailedKind(&mut kind)?;
+                args.ProcessFailedKind(&raw mut kind)?;
                 if kind == BROWSER {
                     owner.stop.cancel();
-                } else if kind == RENDERER {
-                    if let Some(document) = renderer_gone(&owner) {
-                        if let Err(error) = view.NavigateToString(&HSTRING::from(document)) {
-                            owner.stop.cancel();
-                            return Err(error);
-                        }
-                    }
+                } else if kind == RENDERER
+                    && let Some(document) = renderer_gone(&owner)
+                    && let Err(error) = view.NavigateToString(&HSTRING::from(document))
+                {
+                    owner.stop.cancel();
+                    return Err(error);
                 }
                 Ok(())
             })),
-            &mut token,
+            &raw mut token,
         )
     }
 }
