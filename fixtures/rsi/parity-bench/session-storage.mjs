@@ -15,7 +15,7 @@ import { nativeReminder, referenceReminder } from './schedule.mjs';
 import { messagesProvider } from './messages-provider.mjs';
 import { sendReferenceSeed, navigateShell } from './idle-workbench.mjs';
 import { enableTeam, openHistorySearch, showDiffReview, showPanel } from './conversation-visual.mjs';
-import { configureReferenceWorkspace, launchShell, readReferenceMarket, referenceMarketBundle } from './shell-process.mjs';
+import { configureReferenceWorkspace, launchShell, readReferenceMarket, referenceMarketBundle, referenceSidebarPersistence } from './shell-process.mjs';
 import {
   measureConversationOpen,
   measureTrajectorySwitch,
@@ -132,9 +132,12 @@ async function populate(page, editor, id, provider) {
   const added = native ? page.locator('#rsi-inspector .rsi-diff-add').filter({hasText:/^\+storage report$/})
     : page.getByText('storage report', {exact:true});
   await added.last().waitFor();
-  await page.waitForFunction(({native, id}) => native
-    ? localStorage.getItem('rsi.sidebar-right.v2')?.split('\n').some(row => JSON.parse(row)[0] === id)
-    : localStorage.getItem('dsh.sidebar-right.v1.' + id)?.length > 2, { native, id });
+  if (native) {
+    await page.waitForFunction(id => localStorage.getItem('rsi.sidebar-right.v2')
+      ?.split('\n').some(row => JSON.parse(row)[0] === id), id);
+  } else {
+    await page.waitForFunction(key => localStorage.getItem(key)?.length > 2, `${referenceSidebarPersistence}.${id}`);
+  }
   await openHistorySearch(page, native, false, prompts[0]);
   await page.keyboard.press('Escape');
   const scheduled = provider.requests.length;

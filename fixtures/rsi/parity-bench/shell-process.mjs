@@ -6,6 +6,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { constants as zlibConstants, zstdCompressSync } from 'node:zlib';
 
+export const referenceSidebarPersistence = 'dsh.sidebar-right.v1';
 export const referenceGateway = '@deepseek-ai/dsh-api-gateway';
 export const referenceMarketBundle = '@deepseek-ai/dsh-experimental-plugin-market-bundle';
 
