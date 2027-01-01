@@ -1447,15 +1447,6 @@ impl StandardComposition {
         #[cfg(unix)]
         let reserved = Arc::new(std::sync::OnceLock::new());
         let inspector = Arc::new(crate::inspector::InspectorFactory::default());
-        #[cfg(any(unix, windows))]
-        crate::profile_management::register(
-            &mut builder,
-            self.clone(),
-            crate::ProfileCatalog::new(paths.clone(), self.applications.clone()),
-            local_api.map(str::to_owned),
-        )?;
-        #[cfg(all(target_os = "linux", feature = "full"))]
-        crate::ssh_targets::register(&mut builder, paths.clone())?;
         builder.register_linked(
             "rsi.inspector.api",
             env!("CARGO_PKG_VERSION"),
@@ -1463,10 +1454,6 @@ impl StandardComposition {
             inspector.clone(),
         )?;
         register_contracts(&mut builder)?;
-        crate::execution_access::register(
-            &mut builder,
-            coding.map_or_else(Arc::default, |tools| Arc::clone(&tools.execution_programs)),
-        )?;
         #[cfg(not(unix))]
         register(
             &mut builder,
@@ -1527,14 +1514,30 @@ impl StandardComposition {
                 Value::Null,
             )],
         ))?;
-        register_preset_settings(&mut builder, preset_settings)?;
+
         register(
             &mut builder,
             "rsi.spill.local",
             UpdateMode::RestartRequired,
             crate::spill::StandardSpillFactory(paths.cache().to_owned()),
         )?;
-        builder.register_fragment(base_fragment(
+        builder.register_fragment(local_services(paths))?;
+        register_preset_settings(&mut builder, preset_settings)?;
+        crate::api_composition::register_access(&mut builder)?;
+        #[cfg(any(unix, windows))]
+        crate::profile_management::register(
+            &mut builder,
+            self.clone(),
+            crate::ProfileCatalog::new(paths.clone(), self.applications.clone()),
+            local_api.map(str::to_owned),
+        )?;
+        #[cfg(all(target_os = "linux", feature = "full"))]
+        crate::ssh_targets::register(&mut builder, paths.clone())?;
+        crate::execution_access::register(
+            &mut builder,
+            coding.map_or_else(Arc::default, |tools| Arc::clone(&tools.execution_programs)),
+        )?;
+        builder.register_fragment(workspace_fragment(
             paths,
             coding.is_some(),
             self.user_home.as_deref(),
@@ -1605,6 +1608,11 @@ impl StandardComposition {
         builder.register_fragment(ProfileFragment::new(
             "rsi.standard.session",
             vec![
+                ProfileEntry::new(
+                    "rsi-session-jobs-finalizer",
+                    JOBS_FINALIZER_FACTORY,
+                    Value::Null,
+                ),
                 ProfileEntry::new("rsi-goal-controller", GOAL_CONTROLLER_FACTORY, Value::Null),
                 ProfileEntry::new(
                     "rsi-schedule-controller",
@@ -1612,6 +1620,11 @@ impl StandardComposition {
                     Value::Null,
                 ),
                 ProfileEntry::new("rsi-session", SESSION_FACTORY, Value::Null),
+                ProfileEntry::new(
+                    "rsi-history",
+                    "rsi.history",
+                    json!({"directory":paths.cache().join("history/v1")}),
+                ),
             ],
         ))?;
         builder.register_fragment(ProfileFragment::new(
@@ -1622,7 +1635,7 @@ impl StandardComposition {
                 Value::Null,
             )],
         ))?;
-        crate::api_composition::register(
+        crate::api_composition::register_endpoints(
             &mut builder,
             self.user_home.clone(),
             self.documents_directory.clone(),
@@ -2354,87 +2367,94 @@ pub(crate) fn admit_base_storage(paths: &HostPaths) -> rsi_host::Result<()> {
     }
 }
 
-#[allow(clippy::too_many_lines)] // One ordered declaration keeps Base plugin dependencies reviewable.
-fn base_fragment(
+fn local_services(paths: &HostPaths) -> ProfileFragment {
+    ProfileFragment::new(
+        "rsi.standard.base",
+        [
+            ProfileEntry::new("rsi-files", FILES_FACTORY, Value::Null),
+            ProfileEntry::new(
+                "rsi-storage",
+                STORAGE_FACTORY,
+                json!({"required_backend": "base"}),
+            ),
+            ProfileEntry::new(
+                "rsi-storage-json",
+                STORAGE_JSON_FACTORY,
+                json!({
+                    "name": "base", "path": paths.state().join("base"),
+                    "maximum_document_bytes": rsi_storage_json::MAXIMUM_DOCUMENT_BYTES,
+                    "consolidate_single_units": true,
+                }),
+            ),
+            ProfileEntry::new("rsi-storage-domain", STORAGE_DOMAIN_FACTORY, Value::Null),
+            ProfileEntry::new(
+                "rsi-settings-local",
+                SETTINGS_LOCAL_FACTORY,
+                json!({ "path": paths.config().join("settings.json") }),
+            ),
+            ProfileEntry::new("rsi-settings", SETTINGS_CORE_FACTORY, Value::Null),
+            ProfileEntry::new("rsi-agent-defaults", SETTINGS_FACTORY, Value::Null),
+            ProfileEntry::new(
+                "rsi-client-preferences",
+                "rsi.client.preferences",
+                Value::Null,
+            ),
+            ProfileEntry::new(
+                "rsi-credentials",
+                CREDENTIALS_FACTORY,
+                json!({
+
+                    "environment": [
+                        { "reference": { "owner": rsi_configuration_api::ProviderKind::Openai.owner(), "slot": "default" }, "variable": "OPENAI_API_KEY" },
+                        { "reference": { "owner": rsi_configuration_api::ProviderKind::OpenaiCompatible.owner(), "slot": "default" }, "variable": "RSI_OPENAI_COMPATIBLE_API_KEY" },
+                        { "reference": { "owner": rsi_configuration_api::ProviderKind::Deepseek.owner(), "slot": "default" }, "variable": "DEEPSEEK_API_KEY" },
+                        { "reference": { "owner": rsi_configuration_api::ProviderKind::Anthropic.owner(), "slot": "default" }, "variable": "ANTHROPIC_API_KEY" },
+                        { "reference": { "owner": rsi_configuration_api::ProviderKind::Gemini.owner(), "slot": "default" }, "variable": "GEMINI_API_KEY" }
+                    ]
+                }),
+            ),
+            ProfileEntry::new(
+                "rsi-media-local",
+                MEDIA_LOCAL_FACTORY,
+                json!({ "root": paths.data().join("media") }),
+            ),
+            ProfileEntry::new(
+                "rsi-media-attachments",
+                "rsi.media.attachments.local",
+                json!({ "root": paths.data().join("attachments") }),
+            ),
+            ProfileEntry::new(
+                "rsi-media-attachments-writer",
+                "rsi.media.attachments.writer",
+                json!({ "root": paths.data().join("attachments") }),
+            ),
+            ProfileEntry::new("rsi-media", MEDIA_FACTORY, Value::Null),
+            ProfileEntry::new("rsi-approval", APPROVAL_FACTORY, Value::Null),
+            ProfileEntry::new("rsi-approval-broker", APPROVAL_BROKER_FACTORY, Value::Null),
+            ProfileEntry::new("rsi-user-questions", QUESTIONS_FACTORY, Value::Null),
+            ProfileEntry::new(
+                "rsi-sandbox",
+                SANDBOX_FACTORY,
+                if cfg!(target_os = "linux") {
+                    json!({"bubblewrap": ["/usr/bin/bwrap"], "landlock": [], "temporary_root": paths.tmp()})
+                } else {
+                    json!({"temporary_root": paths.tmp()})
+                },
+            ),
+            ProfileEntry::new("rsi-spill", "rsi.spill.local", Value::Null),
+            ProfileEntry::new("rsi-process", PROCESS_FACTORY, Value::Null),
+            ProfileEntry::new("rsi-pty", "rsi.pty", Value::Null),
+        ],
+    )
+}
+
+fn workspace_fragment(
     paths: &HostPaths,
     coding_tools: bool,
     user_home: Option<&Path>,
     review_git: Option<&Path>,
 ) -> ProfileFragment {
     let mut entries = vec![
-        ProfileEntry::new("rsi-files", FILES_FACTORY, Value::Null),
-        ProfileEntry::new(
-            "rsi-storage",
-            STORAGE_FACTORY,
-            json!({"required_backend": "base"}),
-        ),
-        ProfileEntry::new(
-            "rsi-storage-json",
-            STORAGE_JSON_FACTORY,
-            json!({
-                "name": "base", "path": paths.state().join("base"),
-                "maximum_document_bytes": rsi_storage_json::MAXIMUM_DOCUMENT_BYTES,
-                "consolidate_single_units": true,
-            }),
-        ),
-        ProfileEntry::new("rsi-storage-domain", STORAGE_DOMAIN_FACTORY, Value::Null),
-        ProfileEntry::new(
-            "rsi-settings-local",
-            SETTINGS_LOCAL_FACTORY,
-            json!({ "path": paths.config().join("settings.json") }),
-        ),
-        ProfileEntry::new("rsi-settings", SETTINGS_CORE_FACTORY, Value::Null),
-        ProfileEntry::new("rsi-agent-defaults", SETTINGS_FACTORY, Value::Null),
-        ProfileEntry::new(
-            "rsi-client-preferences",
-            "rsi.client.preferences",
-            Value::Null,
-        ),
-        ProfileEntry::new(
-            "rsi-credentials",
-            CREDENTIALS_FACTORY,
-            json!({
-
-                "environment": [
-                    { "reference": { "owner": rsi_configuration_api::ProviderKind::Openai.owner(), "slot": "default" }, "variable": "OPENAI_API_KEY" },
-                    { "reference": { "owner": rsi_configuration_api::ProviderKind::OpenaiCompatible.owner(), "slot": "default" }, "variable": "RSI_OPENAI_COMPATIBLE_API_KEY" },
-                    { "reference": { "owner": rsi_configuration_api::ProviderKind::Deepseek.owner(), "slot": "default" }, "variable": "DEEPSEEK_API_KEY" },
-                    { "reference": { "owner": rsi_configuration_api::ProviderKind::Anthropic.owner(), "slot": "default" }, "variable": "ANTHROPIC_API_KEY" },
-                    { "reference": { "owner": rsi_configuration_api::ProviderKind::Gemini.owner(), "slot": "default" }, "variable": "GEMINI_API_KEY" }
-                ]
-            }),
-        ),
-        ProfileEntry::new(
-            "rsi-media-local",
-            MEDIA_LOCAL_FACTORY,
-            json!({ "root": paths.data().join("media") }),
-        ),
-        ProfileEntry::new(
-            "rsi-media-attachments",
-            "rsi.media.attachments.local",
-            json!({ "root": paths.data().join("attachments") }),
-        ),
-        ProfileEntry::new(
-            "rsi-media-attachments-writer",
-            "rsi.media.attachments.writer",
-            json!({ "root": paths.data().join("attachments") }),
-        ),
-        ProfileEntry::new("rsi-media", MEDIA_FACTORY, Value::Null),
-        ProfileEntry::new("rsi-approval", APPROVAL_FACTORY, Value::Null),
-        ProfileEntry::new("rsi-approval-broker", APPROVAL_BROKER_FACTORY, Value::Null),
-        ProfileEntry::new("rsi-user-questions", QUESTIONS_FACTORY, Value::Null),
-        ProfileEntry::new(
-            "rsi-sandbox",
-            SANDBOX_FACTORY,
-            if cfg!(target_os = "linux") {
-                json!({"bubblewrap": ["/usr/bin/bwrap"], "landlock": [], "temporary_root": paths.tmp()})
-            } else {
-                json!({"temporary_root": paths.tmp()})
-            },
-        ),
-        ProfileEntry::new("rsi-spill", "rsi.spill.local", Value::Null),
-        ProfileEntry::new("rsi-process", PROCESS_FACTORY, Value::Null),
-        ProfileEntry::new("rsi-pty", "rsi.pty", Value::Null),
         ProfileEntry::new("rsi-mcp", "rsi.mcp", Value::Null),
         ProfileEntry::new(
             "rsi-acp",
@@ -2446,21 +2466,11 @@ fn base_fragment(
             "rsi.workspace-review",
             json!({"directory":paths.cache().join("workspace-review/v1"),"program":review_git.unwrap_or_else(|| if cfg!(windows){Path::new(r"C:\Program Files\Git\bin\git.exe")}else{Path::new("/usr/bin/git")})}),
         ),
-        ProfileEntry::new(
-            "rsi-history",
-            "rsi.history",
-            json!({"directory":paths.cache().join("history/v1")}),
-        ),
         ProfileEntry::new("rsi-session-surfaces", "rsi.session.surfaces", Value::Null),
         ProfileEntry::new("rsi-retrieval", "rsi.retrieval", Value::Null),
         ProfileEntry::new("rsi-retrieval-api", "rsi.retrieval.api", Value::Null),
         ProfileEntry::new("rsi-mcp-api", "rsi.mcp.api", Value::Null),
         ProfileEntry::new("rsi-jobs", JOBS_FACTORY, Value::Null),
-        ProfileEntry::new(
-            "rsi-session-jobs-finalizer",
-            JOBS_FINALIZER_FACTORY,
-            Value::Null,
-        ),
         ProfileEntry::new(
             "rsi-workspace",
             WORKSPACE_FACTORY,
@@ -2483,38 +2493,30 @@ fn base_fragment(
             AGENT_GENERATION_ROOT_FACTORY,
             Value::Null,
         ),
+        ProfileEntry::new("rsi-ai-language", LANGUAGE_FACTORY, Value::Null),
+        ProfileEntry::new("rsi-ai-image", IMAGE_FACTORY, Value::Null),
+        ProfileEntry::new("rsi-inspector-api", "rsi.inspector.api", Value::Null),
+        #[cfg(all(target_os = "linux", feature = "full"))]
+        ProfileEntry::new(
+            "rsi-browser-runtime-pool",
+            "rsi.browser.runtime-pool",
+            Value::Null,
+        ),
+        #[cfg(unix)]
+        ProfileEntry::new("rsi-native-addons", "rsi.native-addons", Value::Null),
+        #[cfg(not(unix))]
+        ProfileEntry::new("rsi-agent-catalog", "rsi.agent.catalog", Value::Null),
         ProfileEntry::new(
             "rsi-agent-composition",
             AGENT_COMPOSITION_FACTORY,
             Value::Null,
         ),
-        ProfileEntry::new("rsi-ai-language", LANGUAGE_FACTORY, Value::Null),
-        ProfileEntry::new("rsi-ai-image", IMAGE_FACTORY, Value::Null),
-        ProfileEntry::new("rsi-inspector-api", "rsi.inspector.api", Value::Null),
         ProfileEntry::new(
             "rsi-agent-presets-api",
             "rsi.agent-presets.api",
             Value::Null,
         ),
     ];
-    #[cfg(all(target_os = "linux", feature = "full"))]
-    entries.push(ProfileEntry::new(
-        "rsi-browser-runtime-pool",
-        "rsi.browser.runtime-pool",
-        Value::Null,
-    ));
-    #[cfg(unix)]
-    entries.push(ProfileEntry::new(
-        "rsi-native-addons",
-        "rsi.native-addons",
-        Value::Null,
-    ));
-    #[cfg(not(unix))]
-    entries.push(ProfileEntry::new(
-        "rsi-agent-catalog",
-        "rsi.agent.catalog",
-        Value::Null,
-    ));
     if coding_tools {
         entries.push(ProfileEntry::new(
             "rsi-shell-producer",
@@ -2522,7 +2524,7 @@ fn base_fragment(
             Value::Null,
         ));
     }
-    ProfileFragment::new("rsi.standard.base", entries)
+    ProfileFragment::new("rsi.standard.workspace", entries)
 }
 
 /// Formats a typed `rsi_host::ProfileError` with an edition/platform hint qualified
@@ -3044,7 +3046,7 @@ mod tests {
                 json!([paths.config().join("skills"), home.join(".agents/skills")]),
             ),
         ] {
-            let fragment = base_fragment(&paths, false, home, None);
+            let fragment = workspace_fragment(&paths, false, home, None);
             let entry = fragment
                 .entries()
                 .iter()

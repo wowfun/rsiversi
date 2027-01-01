@@ -16,14 +16,9 @@ The `rsi` product owns standard application composition and the Service Host in
 two fixed build editions (`core` default, `full` via Cargo feature `full`)
 derived from one compile-time build composition manifest:
 
-- **`core` default `standard` Host Profile fragments**: `rsi.standard.base`,
-  `rsi.standard.owner`, `rsi.standard.node-runtime` (disabled by default; zero
-  probing or process launch when unconfigured), `rsi.standard.plugin-receipts`,
-  `rsi.standard.preset-settings`, `rsi.standard.session`,
-  `rsi.standard.plugin-host`, `rsi.standard.execution-access`,
-  `rsi.standard.profile-leaves`, `rsi.standard.api`, and in daemon mode
-  `rsi.standard.local-api`. The `rsi.standard.program` fragment supplies the
-  enabled `program-runtime` leaf with [lazy Local discovery](../../../rsi-agent/program/README.md) in both editions.
+- Both editions use the [standard Service declaration order](../../core/README.md#standard-service-composition).
+  The Node runtime remains disabled by default. The enabled program runtime
+  uses [lazy Local discovery](../../../rsi-agent/program/README.md).
 - **`full` additional Linux fragments** include `rsi.standard.session-browser`,
   `rsi.standard.deploy-check` and `rsi.standard.ssh-targets`.
 - Both editions use the [shipped Session modes](../../core/README.md).

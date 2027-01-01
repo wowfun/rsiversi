@@ -391,10 +391,20 @@ clients. Only the credential owner reads or writes that file; Settings retain
 references. Old keyring entries require login again and are never imported or
 deleted. No current backend depends on a desktop credential service.
 
+## Standard Service composition
+
 The standard Host registers the Context budget Local contract so each Service
 Profile isolates its shared pool from the enclosing application and other Services.
-The standard service Profile installs an API registry, persistent service identity,
-connection negotiation and the domain endpoint plugins. Identity uses the same
+The standard Service Profile orders its fragments by their dependencies.
+The API registry, persistent identity, device and configuration services
+follow local storage. Connection negotiation and local processes precede execution
+resolution, Workspace and Session owners. Endpoint plugins follow the services
+they expose. This order also keeps providers available through reverse retirement.
+The execution observer depends on the Kernel inside the fixed Session Agent
+fragment. Consumers of Profile control wait for that control to publish.
+Custom Profiles can introduce a dependency before its provider. The
+[Runtime](../../rsi-meta/docs/subsystems/runtime-lifecycle.md) resolves those
+dependencies as supplies appear. Service identity uses the same
 exclusive native owner lease as process startup. Direct library startup acquires
 that lease during activation; daemon/embedded selection injects its existing lease
 and fresh epoch. The daemon Lifecycle plugin takes these two local contracts

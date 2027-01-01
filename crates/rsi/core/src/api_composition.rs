@@ -1,18 +1,29 @@
 use crate::application_services::LocalBrowserAdministrationContract;
 use rsi_host::{ProfileEntry, ProfileFragment};
-use rsi_meta::UpdateMode;
+use rsi_meta::{
+    PluginFactory,
+    UpdateMode::{self, Replayable, RestartRequired},
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "explicit ordered API catalog registrations"
-)]
-pub(crate) fn register(
+type Declaration = (&'static str, UpdateMode, Arc<dyn PluginFactory>, Value);
+
+fn register<const N: usize>(
     builder: &mut crate::StandardAddonBuilder,
-    home: Option<std::path::PathBuf>,
-    documents: Option<std::path::PathBuf>,
+    fragment: &'static str,
+    declarations: [Declaration; N],
 ) -> rsi_host::Result<()> {
+    let mut entries = Vec::with_capacity(N);
+    for (id, mode, factory, config) in declarations {
+        builder.register_linked(id, env!("CARGO_PKG_VERSION"), mode, factory)?;
+        entries.push(ProfileEntry::new(id, id, config));
+    }
+    builder.register_fragment(ProfileFragment::new(fragment, entries))?;
+    Ok(())
+}
+
+pub(crate) fn register_access(builder: &mut crate::StandardAddonBuilder) -> rsi_host::Result<()> {
     use rsi_api_protocol::{
         ApiDispatchContract, ApiRegistrarContract, ConnectionDescriptionContract,
         DeviceAdministrationContract, DeviceAuthenticationContract, EndpointIdentityContract,
@@ -47,210 +58,252 @@ pub(crate) fn register(
         builder.register_linked(
             "rsi.api.local",
             env!("CARGO_PKG_VERSION"),
-            UpdateMode::RestartRequired,
+            RestartRequired,
             Arc::new(rsi_service_host::LocalApiFactory),
         )?;
         builder.register_local_contract::<rsi_service_host::LifecycleControlContract>()?;
         builder.register_linked(
             "rsi.service.lifecycle",
             env!("CARGO_PKG_VERSION"),
-            UpdateMode::RestartRequired,
+            RestartRequired,
             Arc::new(rsi_service_host::LifecycleFactory),
         )?;
     }
-    let factories = factories();
     #[cfg(any(target_os = "linux", windows))]
     builder.register_linked(
         "rsi.service.acp",
         env!("CARGO_PKG_VERSION"),
-        UpdateMode::RestartRequired,
+        RestartRequired,
         Arc::new(crate::local_acp::ListenerFactory),
     )?;
-    let mut entries = Vec::with_capacity(factories.len());
-    for (id, factory) in factories {
-        builder.register_linked(
-            id,
-            env!("CARGO_PKG_VERSION"),
-            route_update_mode(id),
-            factory,
-        )?;
-        let config = if matches!(
-            id,
-            "rsi.service.identity"
-                | "rsi.api.devices"
-                | "rsi.configuration.access"
-                | "rsi.managed-providers"
-                | "rsi.navigation"
-        ) {
-            json!({"backend": "base"})
-        } else {
-            Value::Null
-        };
-        entries.push(ProfileEntry::new(id, id, config));
-    }
-    #[cfg(unix)]
-    {
-        builder.register_linked(
-            "rsi.native-addons.api",
-            env!("CARGO_PKG_VERSION"),
-            UpdateMode::RestartRequired,
-            Arc::new(crate::native_addons::NativeAddonApiFactory),
-        )?;
-        entries.push(ProfileEntry::new(
-            "rsi.native-addons.api",
-            "rsi.native-addons.api",
-            Value::Null,
-        ));
-    }
+    register(
+        builder,
+        "rsi.standard.access",
+        [
+            (
+                "rsi.api",
+                RestartRequired,
+                Arc::new(rsi_api::ApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.service.identity",
+                RestartRequired,
+                Arc::new(rsi_service_host::ServiceIdentityFactory),
+                json!({"backend":"base"}),
+            ),
+            (
+                "rsi.api.connection",
+                RestartRequired,
+                Arc::new(rsi_api::ConnectionApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.api.devices",
+                RestartRequired,
+                Arc::new(rsi_api_auth::DeviceAuthFactory),
+                json!({"backend":"base"}),
+            ),
+            (
+                "rsi.configuration.access",
+                RestartRequired,
+                Arc::new(rsi_configuration_access::ConfigurationAccessFactory {
+                    browser_slot: crate::application_services::LOCAL_WEB_SLOT,
+                }),
+                json!({"backend":"base"}),
+            ),
+        ],
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "One ordered declaration per Service endpoint"
+)]
+pub(crate) fn register_endpoints(
+    builder: &mut crate::StandardAddonBuilder,
+    home: Option<std::path::PathBuf>,
+    documents: Option<std::path::PathBuf>,
+) -> rsi_host::Result<()> {
     let directory_config = json!({"home":home});
-    builder.register_linked(
-        "rsi.directory-picker",
-        env!("CARGO_PKG_VERSION"),
-        UpdateMode::RestartRequired,
-        Arc::new(rsi_directory_picker::DirectoryPickerFactory::new(
-            home,
-            crate::application_services::LOCAL_WEB_SLOT,
-        )),
-    )?;
-    entries.push(ProfileEntry::new(
-        "rsi.directory-picker",
-        "rsi.directory-picker",
-        directory_config,
-    ));
     let defaults_config = json!({"documents":documents});
-    builder.register_linked(
-        "rsi.workspace-default",
-        env!("CARGO_PKG_VERSION"),
-        UpdateMode::RestartRequired,
-        Arc::new(crate::default_workspace::Factory { documents }),
-    )?;
-    entries.push(ProfileEntry::new(
-        "rsi.workspace-default",
-        "rsi.workspace-default",
-        defaults_config,
-    ));
-    builder.register_fragment(ProfileFragment::new("rsi.standard.api", entries))?;
-    Ok(())
-}
-
-fn route_update_mode(id: &str) -> UpdateMode {
-    match id {
-        "rsi.workspace-review.api"
-        | "rsi.history.api"
-        | "rsi.schedule.api"
-        | "rsi.acp.api"
-        | "rsi.api.devices.operations"
-        | "rsi.workspace.api"
-        | "rsi.models.api"
-        | "rsi.settings.api"
-        | "rsi.media.api"
-        | "rsi.output.api"
-        | "rsi.session.api"
-        | "rsi.session.surfaces.api"
-        | "rsi.workspace.plugins.api" => UpdateMode::Replayable,
-        _ => UpdateMode::RestartRequired,
-    }
-}
-
-fn factories() -> Vec<(&'static str, Arc<dyn rsi_meta::PluginFactory>)> {
-    vec![
-        (
-            "rsi.workspace-review.api",
-            Arc::new(rsi_workspace_review::WorkspaceReviewApiFactory),
-        ),
-        ("rsi.history.api", Arc::new(rsi_history::HistoryApiFactory)),
-        (
-            "rsi.schedule.api",
-            Arc::new(rsi_schedule::ScheduleApiFactory),
-        ),
-        ("rsi.attention", Arc::new(rsi_navigation::AttentionFactory)),
-        (
-            "rsi.auxiliary-models",
-            Arc::new(rsi_auxiliary_models::AuxiliaryModelsFactory),
-        ),
-        ("rsi.api", Arc::new(rsi_api::ApiFactory)),
-        ("rsi.acp.api", Arc::new(rsi_acp_api::EndpointFactory)),
-        ("rsi.service.ui", Arc::new(rsi_ui::UiFactory)),
-        (
-            "rsi.service.session.ui",
-            Arc::new(rsi_session_ui::SessionUiFactory),
-        ),
-        (
-            "rsi.session.ui.bindings",
-            Arc::new(rsi_session_ui::SessionUiBinderFactory),
-        ),
-        ("rsi.ui.api", Arc::new(rsi_ui_api::UiApiFactory)),
-        (
-            "rsi.service.identity",
-            Arc::new(rsi_service_host::ServiceIdentityFactory),
-        ),
-        (
-            "rsi.api.connection",
-            Arc::new(rsi_api::ConnectionApiFactory),
-        ),
-        ("rsi.api.devices", Arc::new(rsi_api_auth::DeviceAuthFactory)),
-        (
-            "rsi.api.devices.operations",
-            Arc::new(rsi_api_device_api::DeviceApiFactory {
-                browser_slot: crate::application_services::LOCAL_WEB_SLOT,
-            }),
-        ),
-        (
-            "rsi.workspace.api",
-            Arc::new(rsi_workspace_api::WorkspaceApiFactory),
-        ),
-        (
-            "rsi.models.api",
-            Arc::new(rsi_ai_models_api::ModelsApiFactory),
-        ),
-        (
-            "rsi.configuration.access",
-            Arc::new(rsi_configuration_access::ConfigurationAccessFactory {
-                browser_slot: crate::application_services::LOCAL_WEB_SLOT,
-            }),
-        ),
-        (
-            "rsi.settings.api",
-            Arc::new(rsi_settings_api::SettingsApiFactory),
-        ),
-        (
-            "rsi.managed-providers",
-            Arc::new(rsi_managed_providers::ManagedProvidersFactory::default()),
-        ),
-        (
-            "rsi.navigation",
-            Arc::new(rsi_navigation::NavigationFactory {
-                browser_slot: crate::application_services::LOCAL_WEB_SLOT,
-            }),
-        ),
-        ("rsi.media.api", Arc::new(rsi_media_api::MediaApiFactory)),
-        ("rsi.output.api", Arc::new(rsi_spill_api::OutputApiFactory)),
-        (
-            "rsi.session.api",
-            Arc::new(rsi_session_api::SessionApiFactory),
-        ),
-        (
-            "rsi.session.files.api",
-            Arc::new(rsi_session_files::SessionFilesApiFactory),
-        ),
-        (
-            "rsi.session.surfaces.api",
-            Arc::new(rsi_session_surfaces::SessionSurfacesApiFactory),
-        ),
-        (
-            "rsi.workspace.plugins.api",
-            Arc::new(rsi_workspace_plugins::WorkspacePluginsFactory),
-        ),
-        (
-            "rsi.plugin.host.api",
-            Arc::new(rsi_plugin_host_api::PluginHostApiFactory {
-                browser_slot: crate::application_services::LOCAL_WEB_SLOT,
-            }),
-        ),
-        #[cfg(any(target_os = "linux", windows))]
-        (
-            "rsi.browser.authority",
-            Arc::new(crate::application_connection::service::BrowserAuthorityFactory),
-        ),
-    ]
+    register(
+        builder,
+        "rsi.standard.api",
+        [
+            (
+                "rsi.workspace-review.api",
+                Replayable,
+                Arc::new(rsi_workspace_review::WorkspaceReviewApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.history.api",
+                Replayable,
+                Arc::new(rsi_history::HistoryApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.schedule.api",
+                Replayable,
+                Arc::new(rsi_schedule::ScheduleApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.attention",
+                RestartRequired,
+                Arc::new(rsi_navigation::AttentionFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.auxiliary-models",
+                RestartRequired,
+                Arc::new(rsi_auxiliary_models::AuxiliaryModelsFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.acp.api",
+                Replayable,
+                Arc::new(rsi_acp_api::EndpointFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.service.ui",
+                RestartRequired,
+                Arc::new(rsi_ui::UiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.service.session.ui",
+                RestartRequired,
+                Arc::new(rsi_session_ui::SessionUiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.session.ui.bindings",
+                RestartRequired,
+                Arc::new(rsi_session_ui::SessionUiBinderFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.ui.api",
+                RestartRequired,
+                Arc::new(rsi_ui_api::UiApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.api.devices.operations",
+                Replayable,
+                Arc::new(rsi_api_device_api::DeviceApiFactory {
+                    browser_slot: crate::application_services::LOCAL_WEB_SLOT,
+                }),
+                Value::Null,
+            ),
+            (
+                "rsi.workspace.api",
+                Replayable,
+                Arc::new(rsi_workspace_api::WorkspaceApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.models.api",
+                Replayable,
+                Arc::new(rsi_ai_models_api::ModelsApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.settings.api",
+                Replayable,
+                Arc::new(rsi_settings_api::SettingsApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.managed-providers",
+                RestartRequired,
+                Arc::new(rsi_managed_providers::ManagedProvidersFactory::default()),
+                json!({"backend":"base"}),
+            ),
+            (
+                "rsi.navigation",
+                RestartRequired,
+                Arc::new(rsi_navigation::NavigationFactory {
+                    browser_slot: crate::application_services::LOCAL_WEB_SLOT,
+                }),
+                json!({"backend":"base"}),
+            ),
+            (
+                "rsi.media.api",
+                Replayable,
+                Arc::new(rsi_media_api::MediaApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.output.api",
+                Replayable,
+                Arc::new(rsi_spill_api::OutputApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.session.api",
+                Replayable,
+                Arc::new(rsi_session_api::SessionApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.session.files.api",
+                RestartRequired,
+                Arc::new(rsi_session_files::SessionFilesApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.session.surfaces.api",
+                Replayable,
+                Arc::new(rsi_session_surfaces::SessionSurfacesApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.workspace.plugins.api",
+                Replayable,
+                Arc::new(rsi_workspace_plugins::WorkspacePluginsFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.plugin.host.api",
+                RestartRequired,
+                Arc::new(rsi_plugin_host_api::PluginHostApiFactory {
+                    browser_slot: crate::application_services::LOCAL_WEB_SLOT,
+                }),
+                Value::Null,
+            ),
+            #[cfg(any(target_os = "linux", windows))]
+            (
+                "rsi.browser.authority",
+                RestartRequired,
+                Arc::new(crate::application_connection::service::BrowserAuthorityFactory),
+                Value::Null,
+            ),
+            #[cfg(unix)]
+            (
+                "rsi.native-addons.api",
+                RestartRequired,
+                Arc::new(crate::native_addons::NativeAddonApiFactory),
+                Value::Null,
+            ),
+            (
+                "rsi.directory-picker",
+                RestartRequired,
+                Arc::new(rsi_directory_picker::DirectoryPickerFactory::new(
+                    home,
+                    crate::application_services::LOCAL_WEB_SLOT,
+                )),
+                directory_config,
+            ),
+            (
+                "rsi.workspace-default",
+                RestartRequired,
+                Arc::new(crate::default_workspace::Factory { documents }),
+                defaults_config,
+            ),
+        ],
+    )
 }

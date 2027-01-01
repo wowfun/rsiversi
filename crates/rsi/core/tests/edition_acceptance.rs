@@ -25,6 +25,35 @@ fn minimal_composition(paths: HostPaths) -> StandardComposition {
 }
 
 #[test]
+#[cfg(any(target_os = "linux", windows))]
+fn standard_service_declares_providers_before_their_consumers() {
+    let (_root, paths) = home::isolated();
+    let host = minimal_composition(paths).build_for_preview().unwrap();
+    let profile = host.preview(rsi_host::Profile::default()).unwrap();
+    let position = |plugin| {
+        profile
+            .leaves
+            .iter()
+            .position(|leaf| leaf.plugin_id == plugin)
+            .unwrap_or_else(|| panic!("missing {plugin}"))
+    };
+    for (provider, consumer) in [
+        ("rsi.configuration.access", "rsi.profile-leaves"),
+        ("rsi.profile-leaves", "rsi.mcp.api"),
+        ("rsi.api.connection", "rsi.execution.access"),
+        ("rsi.execution.access", "rsi.workspace"),
+        ("rsi.workspace", "rsi.session"),
+        ("rsi.session", "rsi.history"),
+        ("rsi.history", "rsi.history.api"),
+    ] {
+        assert!(
+            position(provider) < position(consumer),
+            "{provider} must precede {consumer}"
+        );
+    }
+}
+
+#[test]
 fn edition_capabilities_match_the_manifest_and_protocols() {
     let full = cfg!(feature = "full");
     let full_linux = full && cfg!(target_os = "linux");
