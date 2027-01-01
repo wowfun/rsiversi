@@ -72,13 +72,14 @@ pub struct SpillLocator(
     String,
 );
 impl SpillLocator {
+    const LEN: usize = 97;
     /// Constructs a locator from a validated scope and backend-generated entropy.
     pub fn new(scope: &SpillScope, object: [u8; 16]) -> Self {
         Self(format!("{}-{}", scope.as_str(), hex::encode(object)))
     }
     /// Admits a serialized locator before filesystem lookup.
     pub fn parse(value: String) -> Result<Self> {
-        if value.len() != 97
+        if value.len() != Self::LEN
             || !value.is_ascii()
             || value.as_bytes()[64] != b'-'
             || !is_hex(&value[..64], 64)
@@ -300,6 +301,30 @@ impl LocalContract for SpillReaderContract {
 mod tests {
     use super::*;
     #[test]
+    fn notice_reservation_matches_the_rendered_instruction() {
+        let locator = SpillLocator::new(&SpillScope::new("session", "notice"), [7; 16]);
+        for bytes in [
+            0,
+            1,
+            9,
+            10,
+            99,
+            100,
+            9999,
+            10000,
+            MAXIMUM_SPILL_BYTES,
+            u64::MAX,
+        ] {
+            let notice = retrieval_notice(&SpillRef {
+                locator: locator.clone(),
+                bytes,
+            });
+            assert!(notice.is_ascii());
+            assert_eq!(retrieval_notice_len(bytes), notice.len());
+        }
+    }
+
+    #[test]
     fn external_locators_and_lengths_cannot_escape_the_generated_namespace() {
         let scope = SpillScope::new("session", "fixture");
         let locator = SpillLocator::new(&scope, [0xab; 16]);
@@ -342,10 +367,20 @@ mod output_page_tests {
     }
 }
 
+const NOTICE_START: &str = "[Full output: ";
+const NOTICE_READ: &str = " bytes. Read with output_read: {\"id\":\"";
+const NOTICE_END: &str = "\",\"offset\":0,\"limit\":65536}]";
+
+/// Exact ASCII length of a retrieval notice, including its fixed-width locator.
+pub fn retrieval_notice_len(bytes: u64) -> usize {
+    let digits = bytes.checked_ilog10().unwrap_or(0) as usize + 1;
+    NOTICE_START.len() + digits + NOTICE_READ.len() + SpillLocator::LEN + NOTICE_END.len()
+}
+
 /// Renders the same retrieval instruction for retained and later-pruned output.
 pub fn retrieval_notice(reference: &SpillRef) -> String {
     format!(
-        "[Full output: {} bytes. Read with output_read: {{\"id\":\"{}\",\"offset\":0,\"limit\":65536}}]",
+        "{NOTICE_START}{}{NOTICE_READ}{}{NOTICE_END}",
         reference.bytes, reference.locator
     )
 }

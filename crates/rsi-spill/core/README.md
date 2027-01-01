@@ -4,7 +4,9 @@ Runtime-independent storage contracts for the [Spill family](../README.md).
 Scope identifiers are hashes of caller-selected namespaces and identities.
 Locators contain only a scope and an unpredictable object identity. Constructors
 and deserializers bound these external values; in-process consumers trust the
-validated types. Capture sinks carry one scope without exposing Session types.
+validated types. Core owns both the ASCII retrieval instruction and its exact
+length for a given object size. Preview selection can reserve it before a
+locator exists. Capture sinks carry one scope without exposing Session types.
 
 `push` never waits for disk or queue capacity. `write` may await bounded queue
 admission and is intended for an already retained text producer. `finish` waits

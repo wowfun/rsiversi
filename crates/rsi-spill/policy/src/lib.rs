@@ -2,8 +2,9 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
-use rsi_spill::SpillRef;
+use rsi_spill::{SpillRef, retrieval_notice, retrieval_notice_len};
 use serde::{Deserialize, Serialize};
+use std::borrow::Cow;
 
 /// Optional retention budget; omission disables policy registration.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -14,18 +15,27 @@ pub struct SpillPolicyConfig {
     pub max_inline_tokens: Option<usize>,
 }
 
-/// Estimates a single text block without pricing unsupported image content.
-fn estimated_text_tokens(text: &str) -> usize {
-    4 + text.chars().count().div_ceil(4)
+fn text_tokens(scalars: usize) -> usize {
+    4 + scalars.div_ceil(4)
 }
 
-use rsi_spill::retrieval_notice;
+#[cfg(test)]
+fn estimated_text_tokens(text: &str) -> usize {
+    text_tokens(text.chars().count())
+}
 
 /// Selects an ordered UTF-8 head/tail within the budget, or declines replacement.
 /// Callers have already saved the complete text; the canonical value is unrelated.
 pub fn retain_text(text: &str, reference: &SpillRef, maximum_tokens: usize) -> Option<String> {
+    let available = preview_capacity(maximum_tokens, retrieval_notice_len(reference.bytes))?;
+    let preview = if text.len() <= available
+        || (text.len().div_ceil(4) <= available && text.chars().count() <= available)
+    {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(shorten(text, available))
+    };
     let notice = retrieval_notice(reference);
-    let preview = retain_preview(text, &notice, maximum_tokens)?;
     Some(if preview.is_empty() {
         notice
     } else {
@@ -33,36 +43,32 @@ pub fn retain_text(text: &str, reference: &SpillRef, maximum_tokens: usize) -> O
     })
 }
 
-fn retain_preview(text: &str, notice: &str, maximum_tokens: usize) -> Option<String> {
+fn preview_capacity(maximum: usize, notice_len: usize) -> Option<usize> {
+    let scalars = maximum.saturating_sub(4).saturating_mul(4);
+    Some(scalars.checked_sub(notice_len)?.saturating_sub(2))
+}
+
+/// The caller established that the original exceeds the scalar allowance.
+fn shorten(text: &str, available: usize) -> String {
     const GAP: &str = "\n\n[... omitted ...]\n\n";
-    if estimated_text_tokens(notice) > maximum_tokens {
-        return None;
+    if available <= GAP.len() {
+        return String::new();
     }
-    let available = maximum_tokens.saturating_sub(4).saturating_mul(4);
-    let framing = GAP.chars().count() + 2 + notice.chars().count();
-    if available <= framing {
-        return Some(String::new());
+    let keep = available - GAP.len();
+    let head = keep.div_ceil(2);
+    let tail = keep / 2;
+    let mut middle = text.chars();
+    middle.nth(head - 1);
+    let head_end = text.len() - middle.as_str().len();
+    if tail > 0 {
+        middle.nth_back(tail - 1);
     }
-    let selected = text.chars().take(available - framing).count();
-    let head = selected.div_ceil(2);
-    let tail = selected / 2;
-    let head_end = text
-        .char_indices()
-        .nth(head)
-        .map_or(text.len(), |(at, _)| at);
-    let tail_start = if tail == 0 {
-        text.len()
-    } else {
-        text.char_indices()
-            .rev()
-            .nth(tail - 1)
-            .map_or(0, |(at, _)| at)
-    };
-    if head_end >= tail_start {
-        Some(text.to_owned())
-    } else {
-        Some(format!("{}{GAP}{}", &text[..head_end], &text[tail_start..]))
-    }
+    let tail_start = head_end + middle.as_str().len();
+    let mut preview = String::with_capacity(head_end + GAP.len() + text.len() - tail_start);
+    preview.push_str(&text[..head_end]);
+    preview.push_str(GAP);
+    preview.push_str(&text[tail_start..]);
+    preview
 }
 
 #[cfg(test)]
@@ -70,11 +76,16 @@ mod tests {
     use super::*;
     use rsi_spill::{SpillLocator, SpillScope};
     #[test]
-    fn a_preview_that_contains_every_character_has_no_omission_marker() {
-        assert_eq!(
-            retain_preview("complete", "notice", 100).unwrap(),
-            "complete"
-        );
+    fn an_exact_fit_does_not_pay_for_an_omission_marker() {
+        let text = "界✨🦀";
+        let reference = SpillRef {
+            locator: SpillLocator::new(&SpillScope::new("session", "fixture"), [1; 16]),
+            bytes: text.len() as u64,
+        };
+        let complete = format!("{text}\n\n{}", retrieval_notice(&reference));
+        let budget = estimated_text_tokens(&complete);
+        assert_eq!(retain_text(text, &reference, budget).unwrap(), complete);
+        assert_eq!(retain_text(text, &reference, usize::MAX).unwrap(), complete);
     }
     #[test]
     fn unicode_budget_preserves_order_and_the_complete_locator() {

@@ -1,6 +1,6 @@
+use crate::{SpillPolicyConfig, preview_capacity, shorten, text_tokens};
 #[cfg(test)]
-use crate::estimated_text_tokens;
-use crate::{SpillPolicyConfig, retain_preview, retrieval_notice};
+use crate::{estimated_text_tokens, retrieval_notice};
 use async_trait::async_trait;
 use rsi_agent_composition_protocol::{
     ContributionKind, ContributionRegistrarContract, ContributionRegistration,
@@ -8,9 +8,9 @@ use rsi_agent_composition_protocol::{
 };
 use rsi_agent_session_protocol::ContributionId;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
-use rsi_spill::{SpillScope, SpillStore, SpillStoreContract};
+use rsi_spill::{SpillRef, SpillScope, SpillStore, SpillStoreContract, retrieval_notice_len};
 use rsi_tools_protocol::{ToolContent, ToolExecutionSession, ToolResult};
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
 /// Optional ordinary Agent text retention contribution.
 #[derive(Clone, Debug, Default)]
@@ -78,28 +78,67 @@ impl ToolAroundContributor for Policy {
         if next.name() == "output_read" {
             return next.run().await;
         }
-        let scope = next
-            .execution()
-            .extension::<ToolExecutionSession>()
-            .map_or_else(
-                || self.store.generation_scope(),
-                |session| session.scope.clone(),
-            );
+        let session = next.execution().extension::<ToolExecutionSession>();
         let result = next.run().await?;
-        self.retain(scope, result).await
+        self.retain(session.as_ref().map(|session| &session.scope), result)
+            .await
     }
 }
+
+/// Returns the original byte count and preview allowance only when shortening.
+fn retention_sizes(
+    content: &[ToolContent],
+    spills: &[SpillRef],
+    maximum: usize,
+) -> Option<(usize, usize)> {
+    let mut bytes = 0;
+    let mut upper = 0;
+    for item in content {
+        let ToolContent::Text { text } = item else {
+            return None;
+        };
+        bytes += text.len();
+        upper += text_tokens(text.len());
+    }
+    if upper <= maximum {
+        return None;
+    }
+    // Partial stream references cannot replace the complete rendered text.
+    let notices = retrieval_notice_len(bytes as u64)
+        + spills
+            .iter()
+            .map(|reference| retrieval_notice_len(reference.bytes) + 2)
+            .sum::<usize>();
+    let available = preview_capacity(maximum, notices)?;
+    if bytes <= available {
+        return None;
+    }
+
+    // Each scalar occupies 1–4 bytes. Only ambiguous cases need exact counts.
+    if bytes.div_ceil(16) <= maximum {
+        let mut tokens = 0;
+        let mut scalars = 0;
+        for item in content {
+            if let ToolContent::Text { text } = item {
+                let count = text.chars().count();
+                tokens += text_tokens(count);
+                scalars += count;
+            }
+        }
+        if tokens <= maximum || scalars <= available {
+            return None;
+        }
+    }
+    Some((bytes, available))
+}
+
 impl Policy {
     async fn retain(
         &self,
-        scope: SpillScope,
+        scope: Option<&SpillScope>,
         mut result: ToolResult,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        if result
-            .content
-            .iter()
-            .any(|item| !matches!(item, ToolContent::Text { .. }))
-        {
+        if result.spills.len() >= rsi_tools_protocol::MAXIMUM_TOOL_CONTENT_ITEMS {
             return Ok(result);
         }
         let fallback;
@@ -111,57 +150,25 @@ impl Policy {
         } else {
             result.content.as_slice()
         };
-        let estimated: usize = content
-            .iter()
-            .map(|item| match item {
-                ToolContent::Text { text } => {
-                    4 + text
-                        .chars()
-                        .take(self.maximum.saturating_mul(4))
-                        .count()
-                        .div_ceil(4)
+        let Some((bytes, available)) = retention_sizes(content, &result.spills, self.maximum)
+        else {
+            return Ok(result);
+        };
+        let text = if let [ToolContent::Text { text }] = content {
+            Cow::Borrowed(text.as_str())
+        } else {
+            let mut joined = String::with_capacity(bytes);
+            for item in content {
+                if let ToolContent::Text { text } = item {
+                    joined.push_str(text);
                 }
-                ToolContent::Image { .. } => unreachable!("mixed content returned above"),
-            })
-            .sum();
-        if estimated <= self.maximum {
-            return Ok(result);
-        }
-        let text = match content {
-            [ToolContent::Text { text }] => std::borrow::Cow::Borrowed(text.as_str()),
-            content => std::borrow::Cow::Owned(
-                content
-                    .iter()
-                    .map(|item| match item {
-                        ToolContent::Text { text } => text.as_str(),
-                        ToolContent::Image { .. } => unreachable!("mixed content returned above"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(""),
-            ),
+            }
+            Cow::Owned(joined)
         };
-        if result.spills.len() >= rsi_tools_protocol::MAXIMUM_TOOL_CONTENT_ITEMS {
-            return Ok(result);
-        }
-        // A reference may cover only stderr or another part of the result.
-        // Further shortening requires retaining this exact rendered text.
-        let projected = rsi_spill::SpillRef {
-            locator: rsi_spill::SpillLocator::new(&scope, [0; 16]),
-            bytes: text.len() as u64,
-        };
-        let notice = result
-            .spills
-            .iter()
-            .chain(std::iter::once(&projected))
-            .map(retrieval_notice)
-            .collect::<Vec<_>>()
-            .join("\n\n");
-        let Some(preview) = retain_preview(&text, &notice, self.maximum) else {
-            return Ok(result);
-        };
-        if preview.len() >= text.len() {
-            return Ok(result);
-        }
+        let preview = shorten(&text, available);
+        let scope = scope
+            .cloned()
+            .unwrap_or_else(|| self.store.generation_scope());
         let Ok(Ok(reference)) = tokio::time::timeout(
             rsi_spill::PUBLICATION_WAIT,
             self.store.save_text(scope, &text),
@@ -199,7 +206,7 @@ mod tests {
             panic!("ineligible results must not create cache objects");
         }
         fn generation_scope(&self) -> SpillScope {
-            SpillScope::new("test", "no-writes")
+            panic!("ineligible results must not acquire storage")
         }
         fn fence(&self, _: &SpillScope) {
             panic!("unexpected fence");
@@ -210,6 +217,73 @@ mod tests {
         async fn is_clean(&self, _: &SpillScope) -> rsi_spill::Result<bool> {
             panic!("unexpected lookup");
         }
+    }
+
+    #[test]
+    fn byte_shortcuts_match_per_block_pricing_and_joined_unicode_length() {
+        for line in ["a", "é", "界", "🦀", "abc界🦀"] {
+            for blocks in [1, 2, 128] {
+                let text = line.repeat(1001);
+                let bytes = blocks * text.len();
+                let content = vec![ToolContent::Text { text: text.clone() }; blocks];
+                let price = blocks * estimated_text_tokens(&text);
+                let scalars = blocks * text.chars().count();
+                let notice = retrieval_notice(&rsi_spill::SpillRef {
+                    locator: rsi_spill::SpillLocator::new(
+                        &SpillScope::new("session", "size"),
+                        [0; 16],
+                    ),
+                    bytes: bytes as u64,
+                });
+                for budget in [0, 1, 52, 97, price - 1, price, price + 1, usize::MAX] {
+                    let available = preview_capacity(budget, notice.chars().count());
+                    let expected = available.filter(|&n| price > budget && scalars > n);
+                    assert_eq!(
+                        retention_sizes(&content, &[], budget),
+                        expected.map(|n| (bytes, n))
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn exact_unicode_fit_and_a_full_reference_list_never_write() {
+        let scope = SpillScope::new("session", "exact-fit");
+        let mut result = ToolResult::new(
+            serde_json::Value::Null,
+            vec![
+                ToolContent::Text {
+                    text: "🦀".repeat(32001),
+                },
+                ToolContent::Text {
+                    text: "中".repeat(31999),
+                },
+            ],
+            false,
+        )
+        .unwrap();
+        let mut policy = Policy {
+            store: Arc::new(NoWrites),
+            maximum: 4 + 8001 + 4 + 8000,
+        };
+        assert_eq!(
+            policy.retain(Some(&scope), result.clone()).await.unwrap(),
+            result
+        );
+        for _ in 0..rsi_tools_protocol::MAXIMUM_TOOL_CONTENT_ITEMS {
+            result
+                .push_spill(rsi_spill::SpillRef {
+                    locator: rsi_spill::SpillLocator::new(&scope, [1; 16]),
+                    bytes: 10,
+                })
+                .unwrap();
+        }
+        policy.maximum -= 1;
+        assert_eq!(
+            policy.retain(Some(&scope), result.clone()).await.unwrap(),
+            result
+        );
     }
 
     #[tokio::test]
@@ -230,10 +304,7 @@ mod tests {
             maximum: 1_049_000,
         };
         assert_eq!(
-            policy
-                .retain(SpillScope::new("session", "framing"), original.clone())
-                .await
-                .unwrap(),
+            policy.retain(None, original.clone()).await.unwrap(),
             original
         );
     }
@@ -260,10 +331,7 @@ mod tests {
             store: store.clone(),
             maximum: 12_500,
         };
-        let retained = policy
-            .retain(scope.clone(), original.clone())
-            .await
-            .unwrap();
+        let retained = policy.retain(Some(&scope), original.clone()).await.unwrap();
         let rendered = retained
             .content
             .iter()
@@ -292,7 +360,7 @@ mod tests {
         assert_eq!(bytes, text.as_bytes());
         store.shutdown().await;
         assert_eq!(
-            policy.retain(scope, original.clone()).await.unwrap(),
+            policy.retain(Some(&scope), original.clone()).await.unwrap(),
             original
         );
     }
@@ -312,10 +380,7 @@ mod tests {
         for content in [vec![image.clone()], vec![text.clone(), image], vec![text]] {
             let original =
                 ToolResult::new(serde_json::json!({"canonical":42}), content, false).unwrap();
-            let result = policy
-                .retain(SpillScope::new("session", "no-write"), original.clone())
-                .await
-                .unwrap();
+            let result = policy.retain(None, original.clone()).await.unwrap();
             assert_eq!(result, original);
         }
     }
@@ -358,7 +423,10 @@ mod tests {
         .unwrap();
         let expected = serde_json::to_string(&original.value).unwrap();
         let result = policy
-            .retain(SpillScope::new("session", "fallback"), original.clone())
+            .retain(
+                Some(&SpillScope::new("session", "fallback")),
+                original.clone(),
+            )
             .await
             .unwrap();
         assert_eq!(result.value, original.value);
@@ -381,7 +449,10 @@ mod tests {
         store.shutdown().await;
         assert_eq!(
             policy
-                .retain(SpillScope::new("session", "fallback"), original.clone())
+                .retain(
+                    Some(&SpillScope::new("session", "fallback")),
+                    original.clone()
+                )
                 .await
                 .unwrap(),
             original
@@ -415,7 +486,10 @@ mod tests {
         )
         .unwrap();
         let result = policy
-            .retain(SpillScope::new("session", "fixture"), original.clone())
+            .retain(
+                Some(&SpillScope::new("session", "fixture")),
+                original.clone(),
+            )
             .await
             .unwrap();
         assert_eq!(result.value, original.value);
@@ -443,12 +517,18 @@ mod tests {
         let mut captured = original.clone();
         captured.push_spill(reference.clone()).unwrap();
         let reused = policy
-            .retain(SpillScope::new("session", "fixture"), captured.clone())
+            .retain(
+                Some(&SpillScope::new("session", "fixture")),
+                captured.clone(),
+            )
             .await
             .unwrap();
         assert_eq!(reused, captured);
         let fallback = policy
-            .retain(SpillScope::new("session", "fixture"), original.clone())
+            .retain(
+                Some(&SpillScope::new("session", "fixture")),
+                original.clone(),
+            )
             .await
             .unwrap();
         assert_eq!(fallback, original);
