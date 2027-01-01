@@ -193,8 +193,8 @@ impl PluginFactory for RootLifoFactory {
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
         plan.defer("root first", record_cleanup(&self.order, "root-first"))?;
         let registrar = plan.context().registration_context()?;
-        let (_, early) = registrar.register("early", || Ok(()), Ok)?;
-        let (_, middle) = registrar.register("short-lived", || Ok(()), Ok)?;
+        let (_, early) = registrar.register("early", |_| Ok(()), Ok)?;
+        let (_, middle) = registrar.register("short-lived", |_| Ok(()), Ok)?;
         let _supply = plan.context().provide(
             "root-lifo",
             "test.root-lifo",
@@ -651,7 +651,7 @@ async fn refused_single_cleanup_releases_its_wrapper_before_returning() {
     assert!(matches!(
         registration.register::<()>(
             "extra",
-            || Ok(()),
+            |_| Ok(()),
             |_| panic!("published a refused registration")
         ),
         Err(MetaError::CapacityExhausted {
@@ -1064,7 +1064,7 @@ async fn active_registrations_release_completed_undo_without_a_driver_or_schedul
     let registrar = context.registration_context().unwrap();
     let before = clock.spawn_count();
     for explicit in [false, true] {
-        let (position, lease) = registrar.register("entry", || Ok(()), Ok).unwrap();
+        let (position, lease) = registrar.register("entry", |_| Ok(()), Ok).unwrap();
         if explicit {
             assert!(lease.dispose().await.is_clean());
         }

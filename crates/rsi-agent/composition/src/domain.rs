@@ -5,16 +5,15 @@ use rsi_agent_composition_protocol::{
     DomainBinding, DomainCatalog, DomainCatalogBuilder, DomainError, DomainRegistrar,
     DomainRegistration, ToolOutputCatalog,
 };
-use rsi_meta::{MetaError, RegistrationContext, RegistrationLease, RegistrationPosition};
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, OnceLock},
+use rsi_meta::{
+    MetaError, RegistrationContext, RegistrationId, RegistrationLease, RegistrationPosition,
 };
+use std::collections::BTreeMap;
 
 #[derive(Debug, Default)]
 pub(super) struct State {
     builder: DomainCatalogBuilder,
-    positions: BTreeMap<String, (DomainBinding, RegistrationPosition)>,
+    positions: BTreeMap<RegistrationId, (DomainBinding, RegistrationPosition)>,
 }
 
 pub(super) type DomainStage = Stage<State>;
@@ -55,23 +54,21 @@ impl DomainRegistrar for Registrar<State> {
         context: &RegistrationContext,
         definition: DomainRegistration,
     ) -> Result<(DomainBinding, RegistrationLease), DomainError> {
-        if rsi_counters::observe!(Verification, context.runtime_identity() != self.runtime) {
+        if rsi_counters::observe!(Verification, context.runtime_identity() != &self.runtime) {
             return Err(DomainError::RegistrationUnavailable);
         }
         let state = self.state.upgrade().ok_or(DomainError::Closed)?;
-        let slot = Arc::new(OnceLock::<DomainBinding>::new());
-        let undo_slot = slot.clone();
         let owner = self.state.clone();
         let mut admission_error = None;
         let result = context.register(
             "withdraw Agent domain definition",
-            move || {
-                if let (Some(owner), Some(binding)) = (owner.upgrade(), undo_slot.get()) {
+            move |id| {
+                if let Some(owner) = owner.upgrade() {
                     let mut state = owner.lock().expect("domain stage poisoned");
                     if let Some(entries) = state.as_mut()
-                        && entries.builder.withdraw(binding)
+                        && let Some((binding, _)) = entries.positions.remove(&id)
                     {
-                        entries.positions.remove(binding.identity().id());
+                        entries.builder.withdraw(&binding);
                     }
                 }
                 Ok(())
@@ -85,8 +82,7 @@ impl DomainRegistrar for Registrar<State> {
                         let binding = entries.builder.register(definition)?;
                         entries
                             .positions
-                            .insert(binding.identity().id().into(), (binding.clone(), position));
-                        slot.set(binding.clone()).expect("one Domain registration");
+                            .insert(position.id(), (binding.clone(), position));
                         Ok(binding)
                     });
                 result.map_err(|error| {

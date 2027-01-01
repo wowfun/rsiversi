@@ -307,8 +307,17 @@ identity and weak access to the owner and its setup. It cannot pin a Runtime,
 Fiber, position or isolation scope. It cannot apply children, resolve
 dependencies, provide services, or impersonate another Context.
 
-One Runtime admission covers registration. The registrar visits the exact
-Fiber once to check its generation, capture its position and install undo.
+One Runtime admission covers registration. Each attempt has one non-repeating
+`RegistrationId` within that Runtime. Meta passes it to the undo and exposes
+it on the published `RegistrationPosition`. It is also the registration
+sequence for ordering within a composition position. Registrars bound to
+one Runtime can key entries and remove the exact insertion by this ID. A
+failed publication may still run its undo. It must leave any existing
+registration of the same logical name intact. Registrars checking the
+Runtime during publication must also check it during withdrawal, since
+distinct Runtimes can issue equal IDs. The ID conveys no authority.
+The registrar visits the exact Fiber once to check its generation, capture
+its position and install undo.
 Loading joins the open setup transaction. An Active owner installs one
 committed cleanup. Publication checks shutdown and the captured generation's
 retirement claim while serialized with exact removal. The bounded publication

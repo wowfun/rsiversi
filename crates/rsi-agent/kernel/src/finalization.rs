@@ -1,7 +1,8 @@
 use super::*;
 use rsi_agent_turn_protocol::{FinalizationResult, MAXIMUM_TURN_FINALIZERS};
 use rsi_meta::{
-    RegistrationContext, RegistrationOrderSnapshot, RegistrationPosition, RuntimeIdentity,
+    RegistrationContext, RegistrationId, RegistrationOrderSnapshot, RegistrationPosition,
+    RuntimeIdentity,
 };
 
 type Snapshot = Arc<[Arc<Entry>]>;
@@ -9,9 +10,7 @@ type Snapshot = Arc<[Arc<Entry>]>;
 #[derive(Default)]
 pub(super) struct Registry {
     pub(super) runtime: Option<RuntimeIdentity>,
-    next: u64,
-    entries: BTreeMap<u64, Arc<Entry>>,
-    names: BTreeSet<String>,
+    entries: BTreeMap<RegistrationId, Arc<Entry>>,
     snapshot: Option<(RegistrationOrderSnapshot, Snapshot)>,
 }
 
@@ -55,16 +54,15 @@ impl Registry {
         Ok(entries)
     }
 
-    fn insert(&mut self, runtime: RuntimeIdentity, id: u64, entry: Entry) -> rsi_meta::Result<()> {
-        if self.runtime.as_ref().is_some_and(|bound| *bound != runtime) {
+    fn admit(&mut self, runtime: &RuntimeIdentity, name: &str) -> rsi_meta::Result<()> {
+        if self.runtime.as_ref().is_some_and(|bound| bound != runtime) {
             return Err(MetaError::InvalidInput(
                 "finalizer belongs to another Runtime".into(),
             ));
         }
-        if self.names.contains(&entry.name) {
+        if self.entries.values().any(|other| other.name == name) {
             return Err(MetaError::InvalidInput(format!(
-                "turn finalizer `{}` is already registered",
-                entry.name,
+                "turn finalizer `{name}` is already registered",
             )));
         }
         if self.entries.len() >= MAXIMUM_TURN_FINALIZERS {
@@ -72,9 +70,7 @@ impl Registry {
                 resource: "turn finalizers",
             });
         }
-        self.runtime = Some(runtime);
-        self.names.insert(entry.name.clone());
-        self.entries.insert(id, Arc::new(entry));
+        self.runtime.get_or_insert_with(|| runtime.clone());
         self.snapshot = None;
         Ok(())
     }
@@ -84,16 +80,18 @@ fn invalid(error: impl fmt::Display) -> TurnFinalizationError {
     TurnFinalizationError::Invalid(error.to_string())
 }
 
-fn remove(inner: &Weak<KernelInner>, id: u64) {
+fn remove(inner: &Weak<KernelInner>, runtime: &RuntimeIdentity, id: RegistrationId) {
     if let Some(inner) = inner.upgrade() {
         let removed = {
             let mut state = lock_state(&inner);
             let registry = &mut state.finalizers;
-            let removed = registry.entries.remove(&id);
-            if let Some(entry) = &removed {
-                registry.names.remove(&entry.name);
+            if registry.runtime.as_ref() != Some(runtime) {
+                return;
             }
-            (removed, registry.snapshot.take())
+            registry
+                .entries
+                .remove(&id)
+                .map(|entry| (entry, registry.snapshot.take()))
         };
         // A hook's destructor may run plugin code. Release Kernel state first.
         drop(removed);
@@ -109,22 +107,13 @@ impl TurnFinalization for AgentKernel {
         finalizer: Arc<dyn TurnFinalizer>,
     ) -> FinalizationResult<TurnFinalizerLease> {
         validate_identifier("turn finalizer", &name).map_err(invalid)?;
-        let registration = {
-            let mut state = lock_state(&self.inner);
-            let registry = &mut state.finalizers;
-            registry.next = registry
-                .next
-                .checked_add(1)
-                .ok_or_else(|| invalid("turn finalizer identity is exhausted"))?;
-            registry.next
-        };
         let inner = Arc::downgrade(&self.inner);
-        let runtime = context.runtime_identity();
+        let runtime = context.runtime_identity().clone();
         let ((), lease) = context
             .register(
                 "withdraw turn finalizer",
-                move || {
-                    remove(&inner, registration);
+                move |registration| {
+                    remove(&inner, &runtime, registration);
                     Ok(())
                 },
                 |position| {
@@ -132,15 +121,17 @@ impl TurnFinalization for AgentKernel {
                     if !state.accepting {
                         return Err(MetaError::InvalidInput("Kernel is shutting down".into()));
                     }
-                    state.finalizers.insert(
-                        runtime,
-                        registration,
-                        Entry {
+                    let registry = &mut state.finalizers;
+                    registry.admit(context.runtime_identity(), &name)?;
+                    registry.entries.insert(
+                        position.id(),
+                        Arc::new(Entry {
                             name,
                             finalizer,
                             position,
-                        },
-                    )
+                        }),
+                    );
+                    Ok(())
                 },
             )
             .map_err(invalid)?;

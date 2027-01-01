@@ -82,8 +82,10 @@ requires the generation's unique `ModelContextBuilder`, seals its unpublished
 catalogs, and only then becomes current. The candidate owns the mutable Domain
 and execution contribution catalogs. Registrars and withdrawal callbacks keep
 weak references to that staging state. Each plugin insertion requires an exact Meta
-credential and lease. Sealing and rollback close admission under the same lock
-as insertion and withdrawal. A retained registrar cannot reopen the candidate.
+credential and lease. Withdrawal matches the staging entry's
+[Meta registration identity](../../rsi-meta/docs/subsystems/runtime-lifecycle.md#transactional-effects)
+so a rejected duplicate cannot retire the original definition or callback.
+Sealing and rollback close admission under the same lock as insertion and withdrawal. A retained registrar cannot reopen the candidate.
 Callback destructors run outside that lock. A sealed pin preserves its
 definitions across generation replacement. The builder's Local identity is
 isolated with the registrar: an ancestor provider cannot satisfy a missing

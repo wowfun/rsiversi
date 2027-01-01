@@ -381,7 +381,7 @@ impl Registrar {
         let weak = Arc::downgrade(self);
         let ((), lease) = context.register(
             "fixture contribution",
-            move || {
+            move |_| {
                 if let Some(registrar) = weak.upgrade() {
                     registrar.entries.lock().unwrap().remove(&id);
                 }
@@ -468,7 +468,7 @@ impl PluginFactory for RetainedRegistration {
     async fn activate(&self, plan: ActivationPlan) -> Result<()> {
         let credential = plan.context().registration_context()?;
         if plan.config().as_bool() == Some(true) {
-            let ((), lease) = credential.register("retained setup", || Ok(()), |_| Ok(()))?;
+            let ((), lease) = credential.register("retained setup", |_| Ok(()), |_| Ok(()))?;
             *self.lease.lock().unwrap() = Some(lease);
         }
         *self.credential.lock().unwrap() = Some(credential);
@@ -490,12 +490,12 @@ async fn retained_credential_and_registration_lease_do_not_form_a_last_owner_cyc
         if !loading {
             let credential = factory.credential.lock().unwrap().clone().unwrap();
             let ((), lease) = credential
-                .register("retained active", || Ok(()), |_| Ok(()))
+                .register("retained active", |_| Ok(()), |_| Ok(()))
                 .unwrap();
             *factory.lease.lock().unwrap() = Some(lease);
         }
         let credential = factory.credential.lock().unwrap().clone().unwrap();
-        let identity = credential.runtime_identity();
+        let identity = credential.runtime_identity().clone();
         drop(factory);
         drop(fiber);
         drop(runtime);
@@ -503,11 +503,11 @@ async fn retained_credential_and_registration_lease_do_not_form_a_last_owner_cyc
             weak.upgrade().is_none(),
             "credential or lease retained its Runtime (loading={loading})"
         );
-        assert_eq!(credential.runtime_identity(), identity);
+        assert_eq!(credential.runtime_identity(), &identity);
         assert!(matches!(
             credential.register::<()>(
                 "stale",
-                || panic!("stale undo"),
+                |_| panic!("stale undo"),
                 |_| panic!("stale publish")
             ),
             Err(rsi_meta::MetaError::StaleContext { .. })
@@ -531,13 +531,13 @@ async fn retained_registration_cannot_follow_a_fiber_into_its_next_generation() 
     assert!(matches!(
         credential.register::<()>(
             "stale",
-            || panic!("stale undo"),
+            |_| panic!("stale undo"),
             |_| panic!("stale publish")
         ),
         Err(rsi_meta::MetaError::StaleContext { .. })
     ));
     let fresh = factory.credential.lock().unwrap().take().unwrap();
-    let ((), lease) = fresh.register("fresh", || Ok(()), |_| Ok(())).unwrap();
+    let ((), lease) = fresh.register("fresh", |_| Ok(()), |_| Ok(())).unwrap();
     assert!(lease.dispose().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(runtime.resource_snapshot().effects.current, 0);
@@ -570,7 +570,7 @@ async fn registration_cleanup_failure_is_bounded_retained_and_never_retried() {
             .unwrap()
             .register(
                 label.clone(),
-                move || {
+                move |_| {
                     undo_calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     if panic {
                         std::panic::panic_any(PanickingCleanupPayload);
@@ -635,20 +635,28 @@ async fn failed_registration_publication_undo_runs_once_and_does_not_replace_exi
     let runtime = Runtime::default();
     let (_, context) = owner(&runtime.root()).await;
     let credential = context.registration_context().unwrap();
-    let undone = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let undone = Arc::new(Mutex::new(Vec::new()));
     let cleanup = undone.clone();
+    let (live, _lease) = credential.register("live", |_| Ok(()), Ok).unwrap();
+    let mut attempted = None;
     let result: Result<((), rsi_meta::RegistrationLease)> = credential.register(
         "failed publication",
-        move || {
-            cleanup.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        move |id| {
+            cleanup.lock().unwrap().push(id);
             Ok(())
         },
-        |_| Err(rsi_meta::MetaError::InvalidInput("duplicate entry".into())),
+        |position| {
+            attempted = Some(position.id());
+            Err(rsi_meta::MetaError::InvalidInput("duplicate entry".into()))
+        },
     );
     assert!(result.is_err());
-    assert_eq!(undone.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let failed = attempted.unwrap();
+    assert_ne!(failed, live.id());
+    assert!(live.is_admitting());
+    assert_eq!(*undone.lock().unwrap(), [failed]);
     assert!(runtime.shutdown().await.is_clean());
-    assert_eq!(undone.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(*undone.lock().unwrap(), [failed]);
 }
 
 #[tokio::test]
@@ -769,7 +777,7 @@ async fn active_publication_racing_retirement_cannot_reappear_after_cleanup() {
     let registration = tokio::task::spawn_blocking(move || {
         credential.register(
             "racing publication",
-            move || {
+            move |_| {
                 *undo_target.lock().unwrap() = None;
                 Ok(())
             },

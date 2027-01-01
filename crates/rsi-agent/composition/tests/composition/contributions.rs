@@ -67,16 +67,18 @@ impl PluginFactory for CallbacksFactory {
                     .map_err(|error| MetaError::Activation(error.to_string()))?,
             );
         }
+        // A failed duplicate runs its undo. The first registration must
+        // still reach the sealed catalog if the plugin handles the error.
+        let error = registrar
+            .register(&context, registration(&format!("{prefix}.a"), 0))
+            .unwrap_err();
+        assert!(matches!(error, ContributionError::Duplicate(_)));
         if plan
             .config()
             .get("duplicate")
             .and_then(ConfigValue::as_bool)
             == Some(true)
         {
-            let error = registrar
-                .register(&context, registration(&format!("{prefix}.a"), 0))
-                .unwrap_err();
-            assert!(matches!(error, ContributionError::Duplicate(_)));
             return Err(MetaError::Activation(error.to_string()));
         }
         if plan.config().get("withdraw").and_then(ConfigValue::as_bool) == Some(true) {

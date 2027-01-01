@@ -70,7 +70,7 @@ impl PluginFactory for Plugin {
         );
         let registrar = context.registration_context()?;
         locks();
-        let (position, lease) = registrar.register("setup entry", || Ok(()), Ok)?;
+        let (position, lease) = registrar.register("setup entry", |_| Ok(()), Ok)?;
         let loading = locks();
         assert!(position.is_admitting());
         assert!(lease.dispose().await.is_clean());
@@ -136,7 +136,7 @@ async fn setup_append_and_active_admission_each_visit_their_owner_once() {
     assert_eq!(locks(), 0, "a completed handle only joins its result");
     let registrar = context.registration_context().unwrap();
     locks();
-    let (position, lease) = registrar.register("entry", || Ok(()), Ok).unwrap();
+    let (position, lease) = registrar.register("entry", |_| Ok(()), Ok).unwrap();
     let registration = rsi_counters::snapshot(true);
     assert!(position.is_admitting());
     assert!(lease.dispose().await.is_clean());

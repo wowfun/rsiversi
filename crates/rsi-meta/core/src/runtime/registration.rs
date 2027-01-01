@@ -3,6 +3,7 @@ use super::{
     ChildPosition, CleanupReport, Context, GenerationEffects, MetaError, Owner,
     RegistrationOwnership, Result, Runtime, RuntimeIdentity,
 };
+use crate::RegistrationId;
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::atomic::Ordering;
@@ -22,19 +23,24 @@ pub struct RegistrationContext {
 #[derive(Clone)]
 pub struct RegistrationPosition {
     pub(super) position: ChildPosition,
-    pub(super) sequence: u64,
+    id: RegistrationId,
     removal: Arc<RegistrationRemoval>,
 }
 impl fmt::Debug for RegistrationPosition {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RegistrationPosition")
             .field("position", &self.position)
-            .field("sequence", &self.sequence)
+            .field("id", &self.id)
             .field("admitting", &self.is_admitting())
             .finish_non_exhaustive()
     }
 }
 impl RegistrationPosition {
+    /// The Runtime-local identity supplied to this registration's undo.
+    pub fn id(&self) -> RegistrationId {
+        self.id
+    }
+
     /// Whether the exact contribution still admits newly captured work.
     /// A registrar checks this when capturing a dispatch or admitting an action.
     pub fn is_admitting(&self) -> bool {
@@ -90,21 +96,22 @@ impl Context {
 
 impl RegistrationContext {
     /// Identifies the Runtime whose exact generation owns this registration.
-    pub fn runtime_identity(&self) -> RuntimeIdentity {
-        self.identity.clone()
+    pub fn runtime_identity(&self) -> &RuntimeIdentity {
+        &self.identity
     }
 
     /// Installs exact undo before publishing one Local contribution.
     ///
     /// The synchronous publication closure only performs the bounded registrar
     /// insertion. It must not call plugin code, reenter Meta, or wait. The undo
-    /// closure removes only that exact insertion; failures are bounded cleanup
-    /// evidence. Business callbacks execute outside this publication operation.
+    /// closure receives the exact [registration ID](RegistrationPosition::id),
+    /// including on failed publication. It removes only that insertion.
+    /// Business callbacks execute outside this publication operation.
     /// Loading joins setup rollback; Active installs a dynamic effect.
     pub fn register<T>(
         &self,
         label: impl Into<Cow<'static, str>>,
-        undo: impl FnOnce() -> std::result::Result<(), String> + Send + 'static,
+        undo: impl FnOnce(RegistrationId) -> std::result::Result<(), String> + Send + 'static,
         publish: impl FnOnce(RegistrationPosition) -> Result<T>,
     ) -> Result<(T, RegistrationLease)> {
         let owner = self.owner;
@@ -125,12 +132,13 @@ impl RegistrationContext {
                 resource: "registration identities",
             })?
             + 1;
+        let id = RegistrationId(sequence);
         let label = label.into();
         runtime.validate_effect_label(&label)?;
         let removal = RegistrationRemoval::new(
             &runtime,
             owner,
-            RemovalAction::Local(rsi_counters::Mutex::new(Some(Box::new(undo)))),
+            RemovalAction::Local(rsi_counters::Mutex::new(Some(Box::new(move || undo(id))))),
             label,
         );
         let cleanup = super::effects::EffectCleanup::Registration(Arc::clone(&removal));
@@ -172,7 +180,7 @@ impl RegistrationContext {
             }
             publish(RegistrationPosition {
                 position,
-                sequence,
+                id,
                 removal: removal.clone(),
             })
         })?;

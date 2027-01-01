@@ -235,7 +235,11 @@ async fn publication_and_completed_disposals_do_not_reenter_the_registry() {
     assert!(fiber.dispose().await.is_clean());
     let fiber_locks = snapshot(true)[Locking as usize];
     assert!(context.registration_context().is_err());
-    assert!(credential.register("stale", || Ok(()), |_| Ok(())).is_err());
+    assert!(
+        credential
+            .register("stale", |_| Ok(()), |_| Ok(()))
+            .is_err()
+    );
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(runtime.resource_snapshot().services.current, 0);
     assert_eq!((supply_locks, effect_locks, fiber_locks), (0, 0, 0));

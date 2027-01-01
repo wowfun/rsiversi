@@ -427,7 +427,7 @@ impl<L: ScopeLayer> ScopedLayers<L> {
         let cleanup_slot = slot.clone();
         let result = credential.register(
             label,
-            move || {
+            move |_| {
                 let mutation = cleanup_slot.begin();
                 let undo = removal.lock().expect("scope registration poisoned").take();
                 if let Some(undo) = undo {

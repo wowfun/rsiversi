@@ -45,16 +45,18 @@ impl PluginFactory for DomainsFactory {
             definition: definition.clone(),
             handle,
         });
+        // A failed duplicate runs its undo. The first registration must
+        // still reach the sealed catalog if the plugin handles the error.
+        let error = definition
+            .register(registrar.as_ref(), &context)
+            .unwrap_err();
+        assert!(matches!(error, DomainError::Duplicate(_)));
         if plan
             .config()
             .get("duplicate")
             .and_then(ConfigValue::as_bool)
             == Some(true)
         {
-            let error = definition
-                .register(registrar.as_ref(), &context)
-                .unwrap_err();
-            assert!(matches!(error, DomainError::Duplicate(_)));
             return Err(MetaError::Activation(error.to_string()));
         }
         if plan.config().get("withdraw").and_then(ConfigValue::as_bool) == Some(true) {

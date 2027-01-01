@@ -48,7 +48,7 @@ async fn adapter(
     let (position, lease) = context
         .registration_context()
         .unwrap()
-        .register("projection fixture", || Ok(()), Ok)
+        .register("projection fixture", |_| Ok(()), Ok)
         .unwrap();
     let catalog = ContributionCatalog::freeze(
         units

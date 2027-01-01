@@ -57,7 +57,7 @@ async fn adapter(
     let (position, lease) = context
         .registration_context()
         .unwrap()
-        .register("resource fixture", || Ok(()), Ok)
+        .register("resource fixture", |_| Ok(()), Ok)
         .unwrap();
     let catalog = ContributionCatalog::freeze(vec![(
         ContributionRegistration::new(

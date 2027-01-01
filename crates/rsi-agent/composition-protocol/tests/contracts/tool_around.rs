@@ -26,7 +26,7 @@ async fn native_around_plan_keeps_its_generation_until_release() {
     let (position, lease) = context
         .registration_context()
         .unwrap()
-        .register("around fixture", || Ok(()), Ok)
+        .register("around fixture", |_| Ok(()), Ok)
         .unwrap();
     let catalog = ContributionCatalog::freeze(vec![(
         ContributionRegistration::new(

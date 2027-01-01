@@ -88,6 +88,10 @@ pub struct LocalIsolationId(pub u64);
 #[serde(transparent)]
 pub struct EventListenerId(pub u64);
 
+/// Non-repeating identity of a Local registration within one Runtime.
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct RegistrationId(pub(crate) u64);
+
 /// Runtime-local service-call identity.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]

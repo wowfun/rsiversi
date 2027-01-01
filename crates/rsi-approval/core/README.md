@@ -3,7 +3,7 @@
 This ordinary plugin owns one ordered answerer registry and the corresponding
 approval resolver. Both services are installed together. If either slot
 cannot be reserved, activation rolls back both services.
-Registrations borrow an exact Meta RegistrationContext;
+Answerers use their [Meta registration identity](../../rsi-meta/docs/subsystems/runtime-lifecycle.md#transactional-effects).
 Loading rollback, lease disposal and generation retirement share the same undo.
 The registry uses stable composition order and caches immutable sorted snapshots
 until membership or order changes. It snapshots answerer `Arc`s before await, short-circuits on

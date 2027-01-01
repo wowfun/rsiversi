@@ -419,7 +419,7 @@ mod tests {
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct RegistrationRank {
     path: Vec<u64>,
-    sequence: u64,
+    registration: crate::RegistrationId,
 }
 
 impl RegistrationRank {
@@ -478,7 +478,7 @@ impl RegistrationOrderSnapshot {
                 .iter()
                 .map(|position| RegistrationRank {
                     path: view.key(&position.position),
-                    sequence: position.sequence,
+                    registration: position.id(),
                 })
                 .collect(),
         }))

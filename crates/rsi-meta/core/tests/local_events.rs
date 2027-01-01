@@ -1401,7 +1401,7 @@ impl PluginFactory for SetupListener {
         )?;
         let ((), lease) = context.registration_context()?.register(
             "setup registration",
-            || Err("setup undo failed".into()),
+            |_| Err("setup undo failed".into()),
             |_| Ok(()),
         )?;
         *self.setup.lock().unwrap() = Some((context.clone(), lease));

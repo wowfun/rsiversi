@@ -544,7 +544,7 @@ async fn cold_validation_deadline_and_dropped_submission_cancel_callbacks_and_re
     let (position, _registration) = context
         .registration_context()
         .unwrap()
-        .register("cold validation", || Ok(()), Ok)
+        .register("cold validation", |_| Ok(()), Ok)
         .unwrap();
     let validator = Arc::new(StalledValidation::default());
     let callbacks = ContributionCatalog::freeze(vec![(
@@ -705,7 +705,7 @@ async fn candidate_private_state_must_validate_before_selection_and_revalidate_a
     let (position, _registration) = context
         .registration_context()
         .unwrap()
-        .register("candidate state fixture", || Ok(()), Ok)
+        .register("candidate state fixture", |_| Ok(()), Ok)
         .unwrap();
     let validator = Arc::new(ValidateState {
         error: Mutex::new(Some(ContributionError::Invalid(

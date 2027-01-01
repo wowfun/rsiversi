@@ -537,6 +537,8 @@ async fn finalizer_registry_rejects_foreign_runtime_capacity_and_shutdown() {
     };
     let mut leases = vec![register(&credential, "first".into()).unwrap()];
     assert!(register(&foreign, "foreign".into()).is_err());
+    // Both Runtimes issued their first ID. Neither failed undo may withdraw the live hook.
+    assert!(register(&credential, "first".into()).is_err());
     for i in 1..rsi_agent_turn_protocol::MAXIMUM_TURN_FINALIZERS {
         leases.push(register(&credential, format!("hook-{i}")).unwrap());
     }

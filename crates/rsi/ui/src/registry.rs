@@ -243,7 +243,7 @@ impl Ui {
         let entry_owner = owner.clone();
         let ((), registration) = plan.context().registration_context()?.register(
             "withdraw UI contribution",
-            move || {
+            move |_| {
                 undo_owner.retire();
                 if let Some(ui) = weak.upgrade() {
                     let removed = ui
@@ -310,7 +310,7 @@ impl Ui {
         let target_owner = owner.clone();
         let ((), registration) = plan.context().registration_context()?.register(
             "withdraw UI target",
-            move || {
+            move |_| {
                 undo_owner.retire();
                 if let Some(ui) = weak.upgrade() {
                     let removed = ui

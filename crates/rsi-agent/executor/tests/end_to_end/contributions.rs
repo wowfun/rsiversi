@@ -267,7 +267,7 @@ impl PluginFactory for CallbacksFactory {
         let mut entries = Vec::new();
         let mut leases = Vec::new();
         for entry in &self.0 {
-            let (position, lease) = context.register("fixture callback", || Ok(()), Ok)?;
+            let (position, lease) = context.register("fixture callback", |_| Ok(()), Ok)?;
             entries.push((entry.clone(), position));
             leases.push(lease);
         }

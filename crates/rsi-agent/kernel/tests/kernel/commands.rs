@@ -263,7 +263,7 @@ impl Fixture {
         let (position, lease) = context
             .registration_context()
             .unwrap()
-            .register("command fixture", || Ok(()), Ok)
+            .register("command fixture", |_| Ok(()), Ok)
             .unwrap();
         let definition = DomainDefinition::new(
             identity,

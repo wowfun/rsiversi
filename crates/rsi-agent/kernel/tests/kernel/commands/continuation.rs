@@ -1514,7 +1514,7 @@ async fn queued_automatic_domains_alternate_without_charging_the_loser() {
     let (position, _registration) = context
         .registration_context()
         .unwrap()
-        .register("two automatic domains", || Ok(()), Ok)
+        .register("two automatic domains", |_| Ok(()), Ok)
         .unwrap();
     let definitions = ["fixture.goal", "fixture.schedule"].map(|id| {
         DomainDefinition::new(

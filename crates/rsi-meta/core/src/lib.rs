@@ -31,7 +31,7 @@ pub use cleanup::{
 pub use error::{MetaError, Result};
 pub use ids::{
     CallId, ContractId, ContractVersion, EventListenerId, FiberGeneration, FiberId, IsolationId,
-    LocalIsolationId, LocalSupplyId, ServiceKey, SupplyId,
+    LocalIsolationId, LocalSupplyId, RegistrationId, ServiceKey, SupplyId,
 };
 pub use local_events::{
     Bail, BailEventHandler, ContainedEmit, ContainedEmitEventHandler, ContainedEmitReport,

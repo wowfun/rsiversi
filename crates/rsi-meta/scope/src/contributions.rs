@@ -1,7 +1,7 @@
 use crate::{ScopeError, ScopeKey, ScopeRoot};
 use rsi_counters::Mutex;
 use rsi_meta::{
-    MetaError, RegistrationContext, RegistrationLease, RegistrationOrderSnapshot,
+    MetaError, RegistrationContext, RegistrationId, RegistrationLease, RegistrationOrderSnapshot,
     RegistrationPosition, RuntimeIdentity,
 };
 use std::collections::BTreeMap;
@@ -22,8 +22,7 @@ struct Cache<V: ?Sized> {
 }
 
 struct State<V: ?Sized> {
-    next: u64,
-    entries: BTreeMap<u64, Arc<Entry<V>>>,
+    entries: BTreeMap<RegistrationId, Arc<Entry<V>>>,
     cache: Option<Cache<V>>,
 }
 
@@ -56,7 +55,6 @@ impl<V: ?Sized + Send + Sync + 'static> ScopedContributions<V> {
             root,
             maximum: maximum_entries,
             state: Arc::new(Mutex::new(State {
-                next: 0,
                 entries: BTreeMap::new(),
                 cache: None,
             })),
@@ -71,7 +69,7 @@ impl<V: ?Sized + Send + Sync + 'static> ScopedContributions<V> {
         scope: Option<&ScopeKey>,
         value: Arc<V>,
     ) -> Result<RegistrationLease, ScopeError> {
-        if context.runtime_identity() != self.runtime {
+        if context.runtime_identity() != &self.runtime {
             return Err(
                 MetaError::InvalidInput("contribution belongs to another Runtime".into()).into(),
             );
@@ -79,20 +77,10 @@ impl<V: ?Sized + Send + Sync + 'static> ScopedContributions<V> {
         if let Some(scope) = scope {
             self.root.ensure_local(scope)?;
         }
-        let id = {
-            let mut state = self.state.lock().expect("contribution state poisoned");
-            state.next = state
-                .next
-                .checked_add(1)
-                .ok_or(MetaError::CapacityExhausted {
-                    resource: "scoped contribution identities",
-                })?;
-            state.next
-        };
         let weak = Arc::downgrade(&self.state);
         let ((), lease) = context.register(
             "withdraw scoped contribution",
-            move || {
+            move |id| {
                 if let Some(state) = weak.upgrade() {
                     let removed = {
                         let mut state = state.lock().expect("contribution state poisoned");
@@ -120,7 +108,7 @@ impl<V: ?Sized + Send + Sync + 'static> ScopedContributions<V> {
                     });
                 }
                 state.entries.insert(
-                    id,
+                    position.id(),
                     Arc::new(Entry {
                         scope: scope.cloned(),
                         position,

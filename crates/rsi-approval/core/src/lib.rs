@@ -31,8 +31,7 @@ struct State {
 
 #[derive(Debug, Default)]
 struct Inner {
-    next_registration: u64,
-    answerers: BTreeMap<u64, Arc<AnswererEntry>>,
+    answerers: BTreeMap<rsi_meta::RegistrationId, Arc<AnswererEntry>>,
     snapshot: Option<(
         rsi_meta::RegistrationOrderSnapshot,
         Arc<[Arc<AnswererEntry>]>,
@@ -87,28 +86,16 @@ impl ApprovalAnswerers for Service {
         context: &rsi_meta::RegistrationContext,
         answerer: Arc<dyn ApprovalAnswerer>,
     ) -> Result<ApprovalLease> {
-        if context.runtime_identity() != self.state.runtime {
+        if context.runtime_identity() != &self.state.runtime {
             return Err(ApprovalError::Answerer(
                 "approval registration belongs to another Runtime".into(),
             ));
         }
-        let registration = {
-            let mut inner = self
-                .state
-                .inner
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            inner.next_registration = inner
-                .next_registration
-                .checked_add(1)
-                .ok_or_else(|| ApprovalError::Answerer("registration identity exhausted".into()))?;
-            inner.next_registration
-        };
         let state = Arc::downgrade(&self.state);
         let ((), lease) = context
             .register(
                 "withdraw approval answerer",
-                move || {
+                move |registration| {
                     remove(&state, registration);
                     Ok(())
                 },
@@ -124,9 +111,10 @@ impl ApprovalAnswerers for Service {
                         });
                     }
                     inner.snapshot = None;
-                    inner
-                        .answerers
-                        .insert(registration, Arc::new(AnswererEntry { answerer, position }));
+                    inner.answerers.insert(
+                        position.id(),
+                        Arc::new(AnswererEntry { answerer, position }),
+                    );
                     Ok(())
                 },
             )
@@ -172,14 +160,17 @@ impl Approval for Service {
     }
 }
 
-fn remove(state: &Weak<State>, registration: u64) {
+fn remove(state: &Weak<State>, registration: rsi_meta::RegistrationId) {
     if let Some(state) = state.upgrade() {
         let removed = {
             let mut inner = state
                 .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (inner.answerers.remove(&registration), inner.snapshot.take())
+            inner
+                .answerers
+                .remove(&registration)
+                .map(|answerer| (answerer, inner.snapshot.take()))
         };
         drop(removed);
     }
