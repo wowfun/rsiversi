@@ -21,8 +21,10 @@ cache a batch fallback or an approval in browser storage.
 The Host owns `rsi.client.chat_enabled` and `rsi.agent-presets.legacy_enabled`.
 Only a missing Chat preference can be enabled on first use. The window writes
 `localStorage["rsi.composer.preset.dismissed"] = "1"` after a user
-permanently dismisses the queued mode hint. Typing suppresses that hint
-for the current draft in memory.
+permanently dismisses the queued mode hint. Read that preference once,
+when the hint first qualifies for display. Dismissing it in another
+window hides it here too, without a second write. Typing suppresses
+the hint only for the current draft in memory.
 
 The browser tab stores only edited answers to still-open ordinary questions
 in `sessionStorage["rsi.questions.v1/<session>"]` to survive reload. A draft

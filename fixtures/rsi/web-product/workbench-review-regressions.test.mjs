@@ -18524,6 +18524,26 @@ async function checkImportSelection(context, origin) {
   } finally { await page.close(); }
 }
 
+async function queuePresetChoice(page,origin) {
+  await openWorkbench(page, origin);
+  await page.evaluate(async () => {
+    const f = window.__E2E__;
+    f.presetRoster = Promise.withResolvers();
+    await f.controller.preferences.setChatEnabled(true);
+    f.controller.setup.forgetPresets();
+    f.controller.selectWorkspace(f.wsA,"blank");
+    f.controller.mux.queueFirst = true;
+    await f.controller.submitPrompt("Hold for review");
+  });
+  const stream = await page.waitForFunction(() => [...window.__E2E__.streams.values()].find(s =>
+    s.path.endsWith("/session/surface-observe/11/stream") && s.req.input.records &&
+    s.req.target === window.__E2E__.controller.store.getSnapshot().activeSessionId));
+  return (control_seq, fact_seq, selected_preset) => stream.evaluate(({handlers,req},cut) =>
+    handlers.onItem({target:req.target,source:"projections",body:{cursor:{kind:"durable",control_seq:cut.control_seq,
+      fact_seq:cut.fact_seq},selected_preset:cut.selected_preset,preset_selectable:!cut.fact_seq,entries:[]}}),
+    {control_seq,fact_seq,selected_preset});
+}
+
 async function checkQueuedPreset(context, origin, locale) {
   const page = await context.newPage();
   page.setDefaultTimeout(6_000);
@@ -18531,24 +18551,8 @@ async function checkQueuedPreset(context, origin, locale) {
   page.on("pageerror", error => errors.push(error.message));
   try {
     await page.setViewportSize({width:1240,height:850});
-    await openWorkbench(page, origin);
-    await page.evaluate(async () => {
-      const f = window.__E2E__;
-      localStorage.removeItem("rsi.composer.preset.dismissed");
-      f.presetRoster = Promise.withResolvers();
-      await f.controller.preferences.setChatEnabled(true);
-      f.controller.setup.forgetPresets();
-      f.controller.selectWorkspace(f.wsA,"blank");
-      f.controller.mux.queueFirst = true;
-      await f.controller.submitPrompt("Hold for review");
-    });
-    const stream = await page.waitForFunction(() => [...window.__E2E__.streams.values()].find(s =>
-      s.path.endsWith("/session/surface-observe/11/stream") && s.req.input.records &&
-      s.req.target === window.__E2E__.controller.store.getSnapshot().activeSessionId));
-    const emit = (control_seq, fact_seq, selected_preset) => stream.evaluate(({handlers,req},cut) =>
-      handlers.onItem({target:req.target,source:"projections",body:{cursor:{kind:"durable",control_seq:cut.control_seq,
-        fact_seq:cut.fact_seq},selected_preset:cut.selected_preset,preset_selectable:!cut.fact_seq,entries:[]}}),
-      {control_seq,fact_seq,selected_preset});
+    await page.addInitScript(() => localStorage.removeItem("rsi.composer.preset.dismissed"));
+    const emit = await queuePresetChoice(page,origin);
     const button = page.locator('.rsi-composer-preset button[data-action="choose-agent-preset"]');
     const tip = page.locator(".rsi-preset-notice");
     const menu = page.locator(".rsi-preset-menu:popover-open");
@@ -18623,8 +18627,18 @@ async function checkQueuedPreset(context, origin, locale) {
     await checkChoices();
     assert.equal(await reads(),initial,"reopening does not refetch an unchanged catalog");
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"queued-menu-phone-"+locale+".png")});
-    await menu.locator('[data-preset="chat"]').click();
-    await page.waitForFunction(() => localStorage.getItem("rsi.composer.preset.dismissed") === "1");
+    const peer = await context.newPage();
+    peer.setDefaultTimeout(5000);
+    try {
+      const publish = await queuePresetChoice(peer,origin);
+      await publish(5,0,"ptc");
+      const peerTip = peer.locator(".rsi-preset-notice");
+      await peer.evaluate(() => window.__E2E__.presetRoster.resolve());
+      await peerTip.waitFor();
+      await menu.locator('[data-preset="chat"]').click();
+      await peerTip.waitFor({state:"hidden"});
+      assert.equal(await peer.evaluate(() => localStorage.getItem("rsi.composer.preset.dismissed")), "1");
+    } finally { await peer.close(); }
     assert.deepEqual(await page.evaluate(() => window.__E2E__.rpcLog.findLast(c =>
       c.path.includes("/session/select-published-preset/")).req.input),{preset_id:"chat",control_seq:7});
     await button.click();

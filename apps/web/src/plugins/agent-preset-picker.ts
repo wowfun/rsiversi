@@ -75,7 +75,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   let chat = preferences.store.getSnapshot().chat_enabled;
   let options: AgentPresetRow[] = [];
   let unavailable = false;
-  let dismissed = false;
+  let dismissed: boolean | undefined;
   const yielded = new WeakSet<object>();
   const tipKey = "rsi.composer.preset.dismissed";
   const outlet = owner?.mountOutlet(element, {visible:false, fallback() {
@@ -138,15 +138,23 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     sync();
   }
 
-  function yieldTip() { closeTip(false); }
+  function yieldTip() {
+    yielded.add(controller.store.getSnapshot().draft);
+    hideTip();
+  }
 
-  function closeTip(permanent: boolean) {
+  function tipStorage({key, newValue}: StorageEvent) {
+    if (key === tipKey && newValue === "1") dismissTip(false);
+  }
+
+  function dismissTip(save: boolean) {
     if (dismissed) return;
-    if (permanent) {
-      dismissed = true;
-      editor.removeEventListener("input", yieldTip);
-      try { globalThis.localStorage?.setItem(tipKey,"1"); } catch { /* This window still remembers. */ }
-    } else if (projected) yielded.add(controller.store.getSnapshot().draft);
+    dismissed = true;
+    doc.defaultView?.removeEventListener("storage", tipStorage);
+    editor.removeEventListener("input", yieldTip);
+    if (save) {
+      try { doc.defaultView?.localStorage.setItem(tipKey,"1"); } catch { /* This window still remembers. */ }
+    }
     hideTip();
   }
 
@@ -161,6 +169,13 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     if (!["ptc","chat"].every(id => options.some(row => row.id === id && row.source === "system"))) {
       hideTip();
       return;
+    }
+    if (dismissed === undefined) {
+      dismissed = false;
+      try {
+        if (doc.defaultView?.localStorage.getItem(tipKey) === "1") return dismissTip(false);
+        doc.defaultView?.addEventListener("storage", tipStorage);
+      } catch { /* Use memory. */ }
     }
     if (tip) return;
     const notice = doc.createElement("div");
@@ -178,7 +193,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     }
     localize();
     close.append(icon(doc,"close"));
-    close.onclick = event => { event.stopPropagation(); closeTip(true); button.focus(); };
+    close.onclick = event => { event.stopPropagation(); dismissTip(true); button.focus(); };
     notice.onclick = () => { yieldTip(); editor.focus(); };
     notice.onkeydown = event => {
       if (event.key !== "Escape") return;
@@ -225,9 +240,6 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       binding = {...queued,read};
       composer.append(picker);
       composer.hidden = false;
-      if (!dismissed) {
-        try { dismissed = globalThis.localStorage?.getItem(tipKey) === "1"; } catch { /* Use memory. */ }
-      }
       if (!dismissed) editor.addEventListener("input", yieldTip, {once:true,signal:read.signal});
       if (!setup.presetRoster.getSnapshot()) void setup.readAgentPresets().catch(() => {});
       offerTip();
@@ -301,7 +313,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   async function select(row: AgentPresetRow | null) {
     menu.hidePopover();
     const current = binding;
-    if (!composer.hidden) closeTip(true);
+    if (!composer.hidden) dismissTip(true);
     if (!current) {
       controller.store.getSnapshot().draft.preset = row ? {id:row.id, name:row.name, source:row.source} : null;
       label();
@@ -371,6 +383,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   }
 
   return {element, composer, project, sync, captureBlankSelection, dispose() {
+    doc.defaultView?.removeEventListener("storage", tipStorage);
     stopCatalog();
     stopPreferences();
     stopLocale();
