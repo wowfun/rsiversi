@@ -363,7 +363,7 @@ impl Catalog {
             temporary_root.canonicalize()?,
         ))?;
         #[cfg(windows)]
-        let _private =
+        let private =
             rsi_files_native_fs::set_private_directory_permissions_no_follow(staging.path())?;
         for (name, manifest) in closure {
             let directory = staging.path().join(name);
@@ -382,7 +382,7 @@ impl Catalog {
         Ok(Download {
             sources,
             #[cfg(windows)]
-            _private,
+            _private: private,
             _staging: staging,
         })
     }

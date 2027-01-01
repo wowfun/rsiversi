@@ -3,6 +3,7 @@ use crate::{HostLeafEdit, HostProfileId, ProfileCatalog, ProfileEditError, Stand
 use rsi_api_protocol::ApiError;
 use rsi_meta_profile::{ProfileControlContract, ProfileHealth, ProfileInstanceState, SnapshotNode};
 use sha2::{Digest as _, Sha256};
+use std::borrow::Cow;
 #[cfg(unix)]
 use std::os::unix::{ffi::OsStrExt as _, fs::MetadataExt as _};
 
@@ -53,17 +54,25 @@ impl Source {
         }
         Ok(())
     }
-    pub(super) fn composition(&self) -> Result<std::borrow::Cow<'_, StandardComposition>, Failure> {
+    pub(super) fn preview(
+        &self,
+    ) -> Result<(Cow<'_, StandardComposition>, rsi_host::Host), Failure> {
+        let composition = Cow::Borrowed(&self.composition);
         #[cfg(unix)]
-        if let Some(staging) = self.composition.native_staging() {
-            return self
-                .composition
-                .clone()
-                .with_native_staging(staging)
-                .map(std::borrow::Cow::Owned)
-                .map_err(|_| Failure::Source);
-        }
-        Ok(std::borrow::Cow::Borrowed(&self.composition))
+        let composition = if let Some(staging) = self.composition.native_staging() {
+            Cow::Owned(
+                self.composition
+                    .clone()
+                    .with_native_staging(staging)
+                    .map_err(|_| Failure::Source)?,
+            )
+        } else {
+            composition
+        };
+        let host = composition
+            .preview_service(self.local_api.as_deref())
+            .map_err(|_| Failure::Source)?;
+        Ok((composition, host))
     }
     fn catalog(
         &self,
@@ -89,10 +98,7 @@ impl Source {
         };
         if let Some(profile) = &request.profile {
             let id = HostProfileId::new(profile.clone()).map_err(|_| Failure::Source)?;
-            let host = self
-                .composition()?
-                .preview_service(self.local_api.as_deref())
-                .map_err(|_| Failure::Source)?;
+            let (_, host) = self.preview()?;
             let snapshot = self.catalog.host_snapshot(&host, &id).map_err(failure)?;
             let after = request.after.as_deref().unwrap_or_default();
             let mut rows = vec![];
@@ -152,10 +158,7 @@ impl Source {
         ) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
         self.require_root(&request.target.root)?;
-        let composition = self.composition()?;
-        let host = composition
-            .preview_service(self.local_api.as_deref())
-            .map_err(|_| Failure::Source)?;
+        let (composition, host) = self.preview()?;
         let id = HostProfileId::new(request.target.profile.clone()).map_err(|_| Failure::Source)?;
         let change = match &request.change {
             wire::Change::Enabled { enabled } => HostLeafEdit::Enabled(*enabled),

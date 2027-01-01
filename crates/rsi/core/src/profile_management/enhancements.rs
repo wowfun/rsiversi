@@ -391,10 +391,7 @@ fn open_profile_source(source: &source::Source) -> ProfileSourceState {
         Ok(None) => return ProfileSourceState::NoUserRoot,
         Err(_) => return ProfileSourceState::Unreadable,
     };
-    let Ok(comp) = source.composition() else {
-        return ProfileSourceState::Unreadable;
-    };
-    let Ok(host) = comp.preview_service(source.local_api.as_deref()) else {
+    let Ok((_, host)) = source.preview() else {
         return ProfileSourceState::Unreadable;
     };
     let inspect_plugins = [NODE_RUNTIME_PLUGIN_ID, PROGRAM_RUNTIME_PLUGIN_ID];
