@@ -133,6 +133,10 @@ strip = "symbols"
 [profile.release.package.sha2]
 opt-level = 3
 
+# Cold history search decodes a checksummed frame for every candidate session.
+[profile.release.package.zstd-sys]
+opt-level = 3
+
 [profile.dist]
 inherits = "release"
 opt-level = "z"
