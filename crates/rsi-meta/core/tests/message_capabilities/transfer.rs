@@ -268,3 +268,77 @@ async fn issuer_retirement_drains_a_transferred_call_but_leaves_its_inbox_to_the
     drop((call, transferred, detached));
     assert!(runtime.shutdown().await.is_clean());
 }
+
+#[derive(Debug)]
+struct ExportSelf;
+
+#[async_trait]
+impl ServiceEndpoint for ExportSelf {
+    async fn serve(
+        &self,
+        invocation: InvocationContext,
+        mut channel: ProviderChannel<'_>,
+    ) -> Result<()> {
+        let request = channel.recv().await.unwrap();
+        let response = if request.as_bytes() == b"export" {
+            Message::from_parts(
+                vec![],
+                vec![invocation.provider_context().service("export")?],
+            )
+        } else {
+            request
+        };
+        channel.send(response).await
+    }
+}
+
+#[tokio::test]
+async fn provider_without_injections_keeps_its_transferred_call_gate_through_cleanup() {
+    let runtime = Runtime::default();
+    let _export =
+        support::install_provider(&runtime, "export", "export", Arc::new(ExportSelf)).await;
+    let (holder, capture) = support::install_consumer(&runtime, "holder", vec![]).await;
+    let received = Arc::new(Mutex::new(None));
+    let supply = capture
+        .context
+        .provide(
+            "relay",
+            "test.relay",
+            support::V1,
+            Arc::new(RetainTransfer(received.clone())),
+        )
+        .unwrap();
+    let (_client, client) =
+        support::install_consumer(&runtime, "forwarder", vec!["export", "relay"]).await;
+    let exported = client.capabilities[0]
+        .invoke(Message::new(b"export".as_slice()))
+        .await
+        .unwrap();
+    client.capabilities[1].invoke(exported).await.unwrap();
+    let transferred = received.lock().unwrap().take().unwrap();
+    assert!(supply.dispose().await.is_clean());
+    let cleanup = transferred.clone();
+    capture
+        .context
+        .defer(
+            "last use",
+            Box::new(move || {
+                Box::pin(async move {
+                    let reply = cleanup
+                        .invoke(Message::new(b"cleanup".as_slice()))
+                        .await
+                        .unwrap();
+                    assert_eq!(reply.as_bytes(), b"cleanup");
+                    Ok(())
+                })
+            }),
+        )
+        .unwrap();
+    assert!(holder.dispose().await.is_clean());
+    assert!(matches!(
+        transferred.open(),
+        Err(MetaError::StaleContext { .. })
+    ));
+    drop((client, transferred));
+    assert!(runtime.shutdown().await.is_clean());
+}

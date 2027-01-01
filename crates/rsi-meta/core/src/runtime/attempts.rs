@@ -136,8 +136,7 @@ impl Runtime {
         if let Some(active) = &data.active {
             return if active.target_revision != data.target_revision {
                 Reconcile::Reconfigure
-            } else if Self::bindings_remain_active(&state, &active.bindings, &active.local_bindings)
-            {
+            } else if active.bindings_remain_active(&state) {
                 Reconcile::Done
             } else {
                 Reconcile::Prepare { replacing: true }
@@ -155,7 +154,7 @@ impl Runtime {
             return Reconcile::Prepare { replacing: false };
         }
         let mut pending = PendingReportBuilder::new(&self.inner.limits.payloads);
-        let (bindings, local_bindings) = {
+        let (portable, local_bindings) = {
             let mut bindings = smallvec::SmallVec::<[&Arc<ProviderBinding>; 4]>::new();
             for requirement in &attempt.requirements {
                 let slot = fiber.base_context.service_slot(&requirement.key);
@@ -183,14 +182,13 @@ impl Runtime {
                 return Reconcile::Done;
             }
             bindings.sort_unstable_by(|a, b| a.slot.key.cmp(&b.slot.key));
-            let bindings = if bindings.is_empty() {
-                Arc::default()
-            } else {
-                bindings.into_iter().cloned().collect()
-            };
-            (bindings, LocalBindings::selected(&mut selected))
+            let portable = (!bindings.is_empty()).then(|| PortableBindings {
+                issuer: Arc::default(),
+                injected: bindings.into_iter().cloned().collect(),
+            });
+            (portable, LocalBindings::selected(&mut selected))
         };
-        Reconcile::Activate(self.install_loading(fiber, state, data, bindings, local_bindings))
+        Reconcile::Activate(self.install_loading(fiber, state, data, portable, local_bindings))
     }
 
     pub(super) fn replace_dependent_requirements(
@@ -358,9 +356,9 @@ impl Runtime {
         let active_binding_is_still_current = {
             let state = self.inner.state.lock().expect("runtime state poisoned");
             let data = fiber.data.lock().expect("fiber state poisoned");
-            data.active.as_ref().is_some_and(|active| {
-                Self::bindings_remain_active(&state, &active.bindings, &active.local_bindings)
-            })
+            data.active
+                .as_ref()
+                .is_some_and(|active| active.bindings_remain_active(&state))
         };
         if active_binding_is_still_current {
             // A registry race can make a refresh attempt obsolete while the

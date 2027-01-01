@@ -224,6 +224,8 @@ impl Supplied {
                     });
                 };
                 let (supply, undo) = SupplyEntry::admit(runtime, binding, active, install)?;
+                // Even a provider with no injections can receive a transferred capability.
+                active.portable.get_or_insert_default();
                 active
                     .services
                     .insert(Arc::clone(slot), Arc::clone(binding));
@@ -431,14 +433,9 @@ impl Runtime {
         let capability = if capture {
             let fiber = self.owner_fiber(owner)?;
             let issuer = {
-                let data = owner.live_on(&fiber)?;
-                Arc::clone(
-                    &data
-                        .active
-                        .as_ref()
-                        .expect("live Fiber has a generation")
-                        .lease,
-                )
+                let mut data = owner.live_on(&fiber)?;
+                let active = data.active.as_mut().expect("live Fiber has a generation");
+                Arc::clone(&active.portable.get_or_insert_default().issuer)
             };
             Some(self.mint_capability(context, owner, issuer, Arc::clone(&binding))?)
         } else {

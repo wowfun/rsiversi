@@ -53,7 +53,7 @@ impl Runtime {
                 services: std::mem::take(&mut active.services),
                 local_services: std::mem::take(&mut active.local_services),
                 has_listeners: !active.local_listeners.is_empty(),
-                lease: Arc::clone(&active.lease),
+                lease: active.portable.as_ref().map(|p| Arc::clone(&p.issuer)),
                 children: std::mem::take(&mut active.children),
                 retired_owned_report: std::mem::take(&mut active.retired_owned_report),
                 setup_effect: active.setup_effect.take(),
@@ -179,7 +179,9 @@ impl Runtime {
                         maximum_bytes,
                     );
                 }
-                if lease.close() {
+                if let Some(lease) = lease
+                    && lease.close()
+                {
                     lease.wait_drained().await;
                 }
             }))

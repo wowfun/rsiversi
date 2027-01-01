@@ -9,19 +9,18 @@ pub(super) struct Loading {
     factory: RetainedFactory,
     config: Arc<RetainedConfig>,
     prepared_state: Option<crate::plugin::PreparedState>,
-    issuer: Arc<AdmissionLease>,
-    bindings: Arc<[Arc<ProviderBinding>]>,
+    portable: Option<PortableBindings>,
     local_bindings: LocalBindings,
     transaction: EffectTxn,
 }
 
-impl GenerationData {
-    pub(super) fn injected(&self, key: &str) -> Option<&Arc<ProviderBinding>> {
+impl PortableBindings {
+    pub(super) fn lookup(&self, key: &str) -> Option<&Arc<ProviderBinding>> {
         let index = self
-            .bindings
+            .injected
             .binary_search_by(|entry| entry.slot.key.as_str().cmp(key))
             .ok()?;
-        Some(&self.bindings[index])
+        Some(&self.injected[index])
     }
 }
 
@@ -32,7 +31,7 @@ impl Runtime {
         fiber: &Arc<Fiber>,
         state: MutexGuard<'_, RuntimeState>,
         mut data: MutexGuard<'_, FiberData>,
-        bindings: Arc<[Arc<ProviderBinding>]>,
+        portable: Option<PortableBindings>,
         local_bindings: LocalBindings,
     ) -> Result<Loading> {
         let owner = Owner {
@@ -50,7 +49,7 @@ impl Runtime {
         let prepared_state = prepared.state.take();
         let mut active = GenerationData {
             attempt_id: prepared.id,
-            bindings,
+            portable: portable.clone(),
             local_bindings,
             activation_cancellation: activation_cancellation.clone(),
             retirement: None,
@@ -63,11 +62,9 @@ impl Runtime {
             children: Vec::new(),
             retired_owned_report: CleanupReport::default(),
             cleanup_phase: None,
-            lease: Arc::new(AdmissionLease::default()),
             published: false,
             target_revision,
         };
-        let issuer = Arc::clone(&active.lease);
         let label = Cow::Borrowed("plugin activation root");
         let transaction = self
             .begin_admission()
@@ -77,7 +74,6 @@ impl Runtime {
             .as_ref()
             .expect("registered Fiber retains its factory")
             .clone();
-        let bindings = Arc::clone(&active.bindings);
         let local_bindings = active.local_bindings.clone();
         data.generation = owner.generation;
         data.state = FiberState::Loading;
@@ -93,8 +89,7 @@ impl Runtime {
             factory,
             config,
             prepared_state,
-            issuer,
-            bindings,
+            portable,
             local_bindings,
             transaction: transaction?,
         })
@@ -130,8 +125,7 @@ impl Runtime {
             factory,
             config,
             prepared_state,
-            issuer,
-            bindings,
+            portable,
             local_bindings,
             transaction: activation_transaction,
         } = loading?;
@@ -142,7 +136,7 @@ impl Runtime {
         let mut context = fiber.context(generation);
         context.install_activation_lineage(fiber.id, activation_lineage);
         context.setup_effect = Some(activation_transaction.setup_record());
-        let inject = self.inject_capabilities(&context, owner, &issuer, &bindings);
+        let inject = self.inject_capabilities(&context, owner, portable.as_ref());
         // Plugin code may synchronously await another scheduler-backed
         // operation through a service or a spawned task. It owns no registry
         // mutation while awaiting, so transfer the slot until its result is
@@ -220,7 +214,7 @@ impl Runtime {
         if active.activation_cancellation.is_cancelled() {
             return Err(MetaError::Cancelled);
         }
-        if !Self::bindings_remain_active(&state, &active.bindings, &active.local_bindings) {
+        if !active.bindings_remain_active(&state) {
             return Err(owner.stale());
         }
         activation_transaction.commit_setup(active)?;
@@ -253,17 +247,17 @@ impl Runtime {
         self.start_reconciliation_requests(wake);
         Ok(())
     }
+}
 
-    pub(super) fn bindings_remain_active(
-        state: &RuntimeState,
-        bindings: &[Arc<ProviderBinding>],
-        local_bindings: &LocalBindings,
-    ) -> bool {
-        let portable = bindings.iter().all(|binding| {
-            state.providers.get(&binding.slot).is_some_and(|entry| {
-                entry.visibility == SupplyVisibility::Active && Arc::ptr_eq(&entry.binding, binding)
+impl GenerationData {
+    pub(super) fn bindings_remain_active(&self, state: &RuntimeState) -> bool {
+        self.portable.as_ref().is_none_or(|portable| {
+            portable.injected.iter().all(|binding| {
+                state.providers.get(&binding.slot).is_some_and(|entry| {
+                    entry.visibility == SupplyVisibility::Active
+                        && Arc::ptr_eq(&entry.binding, binding)
+                })
             })
-        });
-        portable && local_bindings.remain_active(state)
+        }) && self.local_bindings.remain_active(state)
     }
 }

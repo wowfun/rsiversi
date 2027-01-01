@@ -225,9 +225,15 @@ impl RetainedConfig {
 
 type LocalSupplies = smallvec::SmallVec<[Arc<LocalBinding>; 1]>;
 
+#[derive(Clone, Default)]
+struct PortableBindings {
+    issuer: Arc<AdmissionLease>,
+    injected: Arc<[Arc<ProviderBinding>]>,
+}
+
 struct GenerationData {
     attempt_id: u64,
-    bindings: Arc<[Arc<ProviderBinding>]>,
+    portable: Option<PortableBindings>,
     local_bindings: LocalBindings,
     activation_cancellation: CancellationToken,
     retirement: Option<CancellationToken>,
@@ -240,7 +246,6 @@ struct GenerationData {
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
     cleanup_phase: Option<CleanupPhase>,
-    lease: Arc<AdmissionLease>,
     published: bool,
     target_revision: u64,
 }
@@ -250,7 +255,7 @@ struct ClaimedCleanup {
     services: BTreeMap<Arc<ServiceSlot>, Arc<ProviderBinding>>,
     local_services: LocalSupplies,
     has_listeners: bool,
-    lease: Arc<AdmissionLease>,
+    lease: Option<Arc<AdmissionLease>>,
     children: Vec<Arc<Fiber>>,
     retired_owned_report: CleanupReport,
     setup_effect: Option<Arc<EffectRecord>>,

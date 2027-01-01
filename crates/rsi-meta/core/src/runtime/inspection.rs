@@ -399,6 +399,7 @@ fn dependencies(
         owner: InspectedOwner { fiber, generation },
         supply_token,
     };
+    let bindings = active.and_then(|generation| generation.portable.as_ref());
     let portable = attempt
         .requirements
         .iter()
@@ -411,8 +412,8 @@ fn dependencies(
                     .base_context
                     .service_isolation(requirement.key.as_str()),
             },
-            provider: active
-                .and_then(|active| active.injected(requirement.key.as_str()))
+            provider: bindings
+                .and_then(|portable| portable.lookup(requirement.key.as_str()))
                 .map(|binding| provider(binding.supply.owner(), binding.supply.token())),
         });
     let local = attempt

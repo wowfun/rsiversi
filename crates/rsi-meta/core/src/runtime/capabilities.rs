@@ -97,15 +97,17 @@ impl Runtime {
         &self,
         context: &Context,
         owner: Owner,
-        issuer: &Arc<AdmissionLease>,
-        bindings: &[Arc<ProviderBinding>],
+        portable: Option<&PortableBindings>,
     ) -> Result<Vec<Capability>> {
-        let mut inject = Vec::with_capacity(bindings.len());
-        for binding in bindings {
+        let Some(portable) = portable else {
+            return Ok(Vec::new());
+        };
+        let mut inject = Vec::with_capacity(portable.injected.len());
+        for binding in portable.injected.iter() {
             inject.push(self.mint_capability(
                 context,
                 owner,
-                Arc::clone(issuer),
+                Arc::clone(&portable.issuer),
                 Arc::clone(binding),
             )?);
         }

@@ -18,15 +18,16 @@ impl Runtime {
             let state = self.inner.state.lock().expect("runtime state poisoned");
             let (_, data) = owner.live_in(&state.fibers)?;
             let active = data.active.as_ref().ok_or_else(unavailable)?;
+            let portable = active.portable.as_ref().ok_or_else(unavailable)?;
             let own = if active.services.is_empty() {
                 None
             } else {
                 active.services.get(&context.scope.service_slot(key))
             };
             let binding = own
-                .or_else(|| active.injected(key))
+                .or_else(|| portable.lookup(key))
                 .ok_or_else(unavailable)?;
-            (Arc::clone(binding), Arc::clone(&active.lease))
+            (Arc::clone(binding), Arc::clone(&portable.issuer))
         };
         self.mint_capability(context, owner, issuer, binding)
     }
@@ -172,8 +173,11 @@ impl Owner {
         ) {
             return Err(self.stale());
         }
-        let active = data.active.as_ref().ok_or(MetaError::StaleCapability)?;
-        active.lease.acquire().ok_or(MetaError::StaleCapability)
+        data.active
+            .as_ref()
+            .and_then(|active| active.portable.as_ref())
+            .and_then(|portable| portable.issuer.acquire())
+            .ok_or(MetaError::StaleCapability)
     }
 }
 

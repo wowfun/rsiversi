@@ -382,6 +382,12 @@ descendants do not inherit the wakeup.
 
 ## Retirement and shutdown
 
+A generation owns a Portable call gate from its first injected binding or
+Portable supply, including self-capture. A provider can receive a transferred
+capability without any declared requirements. Its gate therefore survives
+individual supply withdrawals through the last cleanup effect. Local-only
+generations need no Portable call gate.
+
 Retirement withdraws Active supplies and fences new structural operations. It
 converges exact dependents and disposes children while existing Portable
 capability holders can still call the retiring provider. This is an ordinary
