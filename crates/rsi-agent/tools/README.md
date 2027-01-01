@@ -39,11 +39,13 @@ Current inputs are borrowed. A missed preparation reads only the gap
 through the last prepared Human input.
 A generation-local cache holds up to 32 cursors keyed by the claim's shared
 Header allocation, Turn and acceptance sequence. It keeps a weak reference to
-the Header and up to 4,096 distinct names per cursor. A new Header allocation,
-an earlier horizon or eviction recovers previous names from authoritative Facts. Reading an unchanged
-horizon shares the immutable name set. New names are added outside the cache lock.
-No execution authority or durable state is inferred from this cache.
-Names are filtered against the freshly loaded catalog on every contribution.
+the Header and up to 4,096 distinct names per cursor. The cursor follows the last input.
+Steps without newer inputs share the immutable name set. New names are added
+outside the cache lock. Empty or entirely unavailable catalogs need no
+mention scan. If a role later appears, the next contribution recovers any
+missing input from authoritative Facts, as it does after Header replacement,
+a rewind past the cursor or eviction. Each contribution filters against the
+freshly loaded catalog. The cache confers no authority or durable state.
 
 The child Header freezes the role identity, persona, normalized configuration
 digest and effective Tool-name set. Descendants intersect ancestor restrictions;

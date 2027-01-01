@@ -147,6 +147,11 @@ impl MentionHistory {
         pending: &[SessionFact],
         cancellation: CancellationToken,
     ) -> ContributionResult<Arc<BTreeSet<String>>> {
+        let before_turn = context.accepted_fact_seq.saturating_sub(1);
+        let through = pending.last().map_or(
+            context.prepared_human_seq.max(before_turn),
+            SessionFact::seq,
+        );
         let matches = |item: &MentionCursor| {
             item.header.as_ptr() == Arc::as_ptr(&context.header)
                 && item.turn == context.turn_id
@@ -155,13 +160,13 @@ impl MentionHistory {
         let (cursor, mut mentions) = {
             let cache = self.0.lock().expect("Agent mention cache");
             match cache.iter().find(|item| matches(item)) {
-                Some(item) if item.through == context.horizon.fact_seq => {
-                    return Ok(item.names.clone());
-                }
-                Some(item) if item.through < context.horizon.fact_seq => {
+                Some(item) if item.through <= context.horizon.fact_seq => {
+                    if item.through >= through {
+                        return Ok(item.names.clone());
+                    }
                     (item.through, item.names.clone())
                 }
-                _ => (context.accepted_fact_seq.saturating_sub(1), Arc::default()),
+                _ => (before_turn, Arc::default()),
             }
         };
         cancellation
@@ -180,7 +185,7 @@ impl MentionHistory {
             header: Arc::downgrade(&context.header),
             turn: context.turn_id.clone(),
             accepted: context.accepted_fact_seq,
-            through: context.horizon.fact_seq,
+            through,
             names: mentions.clone(),
         });
         Ok(mentions)
@@ -312,12 +317,19 @@ impl BeforeStepContributor for Definitions {
         if entries.is_empty() {
             text.push_str("No definitions listed.\n");
         }
-        let names = self.mentions.read(context, pending, cancellation).await?;
+        let names = if entries.iter().any(|entry| entry.seed.is_some()) {
+            Some(self.mentions.read(context, pending, cancellation).await?)
+        } else {
+            None
+        };
         // The catalog is already ordered by name.
         let mut mentions = Vec::new();
         for entry in &entries {
             let available = if entry.seed.is_some() {
-                if names.contains(&entry.name) {
+                if names
+                    .as_ref()
+                    .is_some_and(|names| names.contains(&entry.name))
+                {
                     mentions.push(&entry.name);
                 }
                 "available"
@@ -579,10 +591,44 @@ mod tests {
                 .unwrap();
             assert!(Arc::ptr_eq(&cached, &repeated));
         }
+        assert!(
+            facts.0.lock().unwrap().is_empty(),
+            "the same input cut needs no reread"
+        );
+        context.horizon.fact_seq = 5;
+        let steer = SessionFact::new(
+            5,
+            5,
+            rsi_agent_session_protocol::SessionFactBody::InputMessageClaimed {
+                turn_id: context.turn_id.clone(),
+                step_id: context.step_id.clone(),
+                source: rsi_agent_session_protocol::InputMessageSource::Human {
+                    message_id: rsi_agent_session_protocol::MessageId::new("steer").unwrap(),
+                    attribution: None,
+                },
+                content: vec![rsi_agent_session_protocol::AgentMessageContent::Text {
+                    text: "@new".into(),
+                }],
+            },
+        )
+        .unwrap();
+        let advanced = definitions
+            .mentions
+            .read(&context, &[steer], CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(advanced.contains("new"));
+        context.horizon.fact_seq = 2;
+        let rewound = definitions
+            .mentions
+            .read(&context, &[], CancellationToken::new())
+            .await
+            .unwrap();
+        assert!(!rewound.contains("new"));
         assert_eq!(
             *facts.0.lock().unwrap(),
             [0],
-            "only the rewind needs a read"
+            "only rewinding past an input needs a read"
         );
         let previous_header = Arc::downgrade(&context.header);
         context.header = Arc::new((*context.header).clone());
@@ -620,6 +666,15 @@ mod tests {
         let output = prepare(&definitions, &context, &[]).await.unwrap();
         assert!(output.instructions.contains("No definitions listed."));
         assert!(!output.instructions.contains("Explicit Agent mentions"));
+        definitions.mentions.0.lock().unwrap().clear();
+        facts.0.lock().unwrap().clear();
+        prepare(&definitions, &context, &[]).await.unwrap();
+        assert!(definitions.mentions.0.lock().unwrap().is_empty());
+        assert!(facts.0.lock().unwrap().is_empty());
+        std::fs::write(&review, "---\ndescription: restored\n---\nPersona").unwrap();
+        let restored = prepare(&definitions, &context, &[]).await.unwrap();
+        assert!(restored.instructions.contains("Human input: [\"review\"]"));
+        assert_eq!(*facts.0.lock().unwrap(), [0]);
         for index in 0..40 {
             context.turn_id = TurnId::new(format!("turn-{index}")).unwrap();
             prepare(&definitions, &context, &[]).await.unwrap();
