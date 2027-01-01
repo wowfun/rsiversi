@@ -696,7 +696,11 @@ and ordinary candidates use source metadata without reading their mailbox.
 Continuation candidates retain pending-only cleanup under submission admission,
 even when their Session cannot be claimed. Cancellation stops new scan work;
 an admitted discard keeps its existing commit ownership.
-Preparation has at most four jobs and one job per root. New durable input
+An exhausted root listing stays idle until new work or the five-second
+fallback. A successful activation counts as exhaustive only when it
+consumes the last candidate. A skipped root, unfinished page or further
+candidate keeps normal discovery live. Preparation has at most four jobs
+and one job per root. New durable input
 requests another root scan even while the previous final page still has a
 blocked preparation; retained preparations continue to count against the bound.
 One reservation exclusively owns the page read or the exact root. The

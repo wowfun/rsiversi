@@ -180,6 +180,7 @@ struct FactReadRaceStore {
     fail_ready_roots: AtomicBool,
     fail_later_ready_pages: AtomicBool,
     repeat_ready_root: AtomicBool,
+    ready_page_reads: AtomicUsize,
     later_ready_page_reads: AtomicUsize,
     ready_page_limit: AtomicUsize,
     fail_wait_resumes: AtomicUsize,
@@ -279,6 +280,7 @@ impl FactReadRaceStore {
             fail_ready_roots: AtomicBool::new(false),
             fail_later_ready_pages: AtomicBool::new(false),
             repeat_ready_root: AtomicBool::new(false),
+            ready_page_reads: AtomicUsize::new(0),
             later_ready_page_reads: AtomicUsize::new(0),
             ready_page_limit: AtomicUsize::new(usize::MAX),
             fail_wait_resumes: AtomicUsize::new(0),
@@ -1234,6 +1236,7 @@ impl SessionStore for FactReadRaceStore {
         after: Option<&SessionId>,
         limit: usize,
     ) -> rsi_agent_store_protocol::Result<StoreSessionPage> {
+        self.ready_page_reads.fetch_add(1, Ordering::AcqRel);
         let held = self.hold_ready_page.lock().unwrap().take();
         if let Some(held) = held {
             held.await.unwrap();

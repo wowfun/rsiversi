@@ -764,9 +764,10 @@ impl AgentKernel {
         &self,
         root_session_id: &SessionId,
         cancellation: &CancellationToken,
-    ) -> TurnResult<bool> {
+    ) -> TurnResult<ready::RootProgress> {
+        use ready::RootProgress;
         if cancellation.is_cancelled() {
-            return Ok(false);
+            return Ok(RootProgress::Skipped);
         }
         let snapshot = self
             .inner
@@ -777,7 +778,7 @@ impl AgentKernel {
         let mut after = None;
         loop {
             if cancellation.is_cancelled() {
-                return Ok(false);
+                return Ok(RootProgress::Skipped);
             }
             let ready = self
                 .inner
@@ -788,7 +789,7 @@ impl AgentKernel {
             ready.validate(after.as_ref()).map_err(turn_store_error)?;
             for message in &ready.messages {
                 if cancellation.is_cancelled() {
-                    return Ok(false);
+                    return Ok(RootProgress::Skipped);
                 }
                 if message.target != MessageTarget::NextTurn {
                     return Err(TurnError::Invariant(
@@ -813,10 +814,10 @@ impl AgentKernel {
                     continue;
                 }
                 let Some(lane) = self.reserve_tree_lane(root_session_id) else {
-                    return Ok(false);
+                    return Ok(RootProgress::Skipped);
                 };
                 if cancellation.is_cancelled() {
-                    return Ok(false);
+                    return Ok(RootProgress::Skipped);
                 }
                 let header = read_validated_header_bounded(&self.inner, &message.session_id)
                     .await
@@ -832,7 +833,7 @@ impl AgentKernel {
                 let seq = message.control_seq;
                 let prepared = tokio::select! {
                     biased;
-                    () = cancellation.cancelled() => return Ok(false),
+                    () = cancellation.cancelled() => return Ok(RootProgress::Skipped),
                     result = self.prepare_resume_session(&message.session_id, Some(header)) => result?,
                 };
                 let prepared = if let Some(execution) = execution {
@@ -854,18 +855,20 @@ impl AgentKernel {
                         Some(cancellation),
                     )
                     .await;
-                if let Err(error) = claimed
-                    && !matches!(
-                        error,
-                        TurnError::ContinuationDisarmed | TurnError::StaleClaim
-                    )
-                {
-                    return Err(error);
-                }
-                return Ok(true);
+                let accepted = match claimed {
+                    Ok(_) => true,
+                    Err(TurnError::ContinuationDisarmed | TurnError::StaleClaim) => false,
+                    Err(error) => return Err(error),
+                };
+                return Ok(RootProgress::Activated {
+                    exhausted: accepted
+                        && after.is_none()
+                        && !ready.has_more
+                        && ready.messages.len() == 1,
+                });
             }
             if !ready.has_more {
-                return Ok(false);
+                return Ok(RootProgress::Skipped);
             }
             after = Some(
                 ready

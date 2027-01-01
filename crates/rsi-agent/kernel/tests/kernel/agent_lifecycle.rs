@@ -2049,6 +2049,72 @@ async fn shutdown_joins_an_admitted_ready_page_after_claim_cancellation() {
     drain.await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn an_exhausted_ready_page_wakes_for_new_input_and_the_fallback() {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let workers = kernel.start_workers();
+    let submit = |name: &'static str| {
+        kernel.submit_message(SubmitMessage {
+            session: fresh(header(name)),
+            message: mailbox_message(name),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextTurn,
+        })
+    };
+    submit("only-root").await.unwrap();
+    let _lease = kernel.register("ready-worker".into()).unwrap();
+    let first = kernel
+        .claim("ready-worker", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let mut next = std::pin::pin!(kernel.claim("ready-worker", CancellationToken::new()));
+    assert!(futures_util::poll!(&mut next).is_pending());
+    tokio::task::yield_now().await;
+    assert_eq!(
+        store.ready_page_reads.load(Ordering::Acquire),
+        1,
+        "activation consumed the sole ready candidate"
+    );
+
+    let (release, hold) = tokio::sync::oneshot::channel();
+    *store.hold_ready_page.lock().unwrap() = Some(hold);
+    tokio::time::advance(std::time::Duration::from_secs(5)).await;
+    assert!(futures_util::poll!(&mut next).is_pending());
+    tokio::task::yield_now().await;
+    assert_eq!(store.ready_page_reads.load(Ordering::Acquire), 2);
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    release.send(()).unwrap();
+    tokio::task::yield_now().await;
+    tokio::time::advance(std::time::Duration::from_secs(4)).await;
+    assert!(futures_util::poll!(&mut next).is_pending());
+    tokio::task::yield_now().await;
+    assert_eq!(
+        store.ready_page_reads.load(Ordering::Acquire),
+        3,
+        "I/O latency must not skip the next fallback"
+    );
+    submit("new-root").await.unwrap();
+    let second = tokio::time::timeout(std::time::Duration::from_secs(1), next)
+        .await
+        .expect("input must bypass the idle fallback")
+        .unwrap()
+        .unwrap();
+    assert_eq!(second.session_id().as_str(), "new-root");
+    kernel
+        .finish_turn(&first, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel
+        .finish_turn(&second, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel.shutdown(workers).await.unwrap();
+}
+
 async fn ready_page_fixture() -> (
     Arc<FactReadRaceStore>,
     AgentKernel,

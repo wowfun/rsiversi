@@ -31,6 +31,11 @@ pub(super) fn eligible(tree: &StoreAgentSubtreeSnapshot, message: &StoreReadyMes
     !target.has_open_turn && !target.has_active_activation
 }
 
+pub(super) enum RootProgress {
+    Skipped,
+    Activated { exhausted: bool },
+}
+
 #[derive(Default)]
 pub(super) struct ReadySchedulerState {
     cursor: Option<SessionId>,
@@ -39,6 +44,7 @@ pub(super) struct ReadySchedulerState {
     page: VecDeque<SessionId>,
     fetching: bool,
     retry_after: Option<Instant>,
+    exhausted_until: Option<Instant>,
     rescan_requested: bool,
     preparing: BTreeSet<SessionId>,
 }
@@ -69,11 +75,19 @@ impl ReadyReservation {
             ReadySlot::Root(root) => {
                 let result = self.kernel.activate_ready_root(root, &cancellation).await;
                 self.release(|scheduler| match result {
-                    Ok(activated) => {
-                        scheduler.rescan_requested |= !activated && cancellation.is_cancelled();
-                        activated
+                    Ok(RootProgress::Activated { exhausted }) => {
+                        if !exhausted {
+                            scheduler.exhausted_until = None;
+                        }
+                        true
+                    }
+                    Ok(RootProgress::Skipped) => {
+                        scheduler.exhausted_until = None;
+                        scheduler.rescan_requested |= cancellation.is_cancelled();
+                        false
                     }
                     Err(error) => {
+                        scheduler.exhausted_until = None;
                         scheduler.record_failure(&error);
                         if matches!(error, TurnError::Invariant(_)) {
                             scheduler.error = Some(error);
@@ -100,6 +114,7 @@ impl ReadyReservation {
                     Ok(page) => {
                         scheduler.retry_after = None;
                         scheduler.cursor = if page.has_more {
+                            scheduler.exhausted_until = None;
                             page.sessions.last().cloned()
                         } else {
                             None
@@ -108,6 +123,7 @@ impl ReadyReservation {
                         false
                     }
                     Err(error) => {
+                        scheduler.exhausted_until = None;
                         scheduler.retry_after =
                             Some(Instant::now() + READY_SCHEDULER_FALLBACK_INTERVAL);
                         let transient = matches!(error, StoreError::Io(_));
@@ -212,12 +228,20 @@ impl AgentKernel {
             && scheduler
                 .retry_after
                 .is_none_or(|deadline| Instant::now() >= deadline)
-            && (scheduler.preparing.is_empty()
+            && (scheduler.rescan_requested
                 || scheduler.cursor.is_some()
-                || scheduler.rescan_requested)
+                || (scheduler.preparing.is_empty()
+                    && scheduler
+                        .exhausted_until
+                        .is_none_or(|deadline| Instant::now() >= deadline)))
         {
             scheduler.rescan_requested = false;
             scheduler.fetching = true;
+            // Use the waiter's fallback interval, starting before Store I/O.
+            // Partial pages, skipped roots and remaining messages revoke it.
+            scheduler.exhausted_until = (scheduler.cursor.is_none()
+                && scheduler.preparing.is_empty())
+            .then(|| Instant::now() + READY_SCHEDULER_FALLBACK_INTERVAL);
             self.spawn_ready(ReadySlot::Page(scheduler.cursor.clone()), cancellation);
         }
         Ok(())
