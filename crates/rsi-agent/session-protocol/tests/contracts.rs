@@ -403,6 +403,10 @@ fn assert_retry_source(parent: &SessionHeader, child: &SessionHeader) {
     let preset = parent.agent_preset_id();
     let matches = |header: &SessionHeader| header.matches_spawn_source(parent, preset, &selection);
     assert!(matches(child));
+    let mut different_source = serde_json::to_value(parent).unwrap();
+    different_source["created_at_ms"] = json!(42);
+    let different_source = serde_json::from_value(different_source).unwrap();
+    assert!(!child.matches_spawn_source(&different_source, preset, &selection));
     assert!(matches(
         &child
             .clone()
