@@ -37,12 +37,25 @@ fn watched_build_cannot_silently_replace_its_captured_command() {
     let build = NativeAddonBuild::open(&path).unwrap();
     let original = fs::read_to_string(&path).unwrap();
     fs::write(root.path().join("input"), b"edited source").unwrap();
-    assert!(build.reopen().is_ok());
-    fs::write(&path, original.replace("build.sh", "another-command.sh")).unwrap();
+    assert_eq!(
+        build.watch_fingerprint().unwrap(),
+        Some(build.fingerprint().unwrap())
+    );
+    fs::write(&path, b"incomplete = ").unwrap();
     assert!(matches!(
-        build.reopen(),
-        Err(rsi::NativeAddonError::Conflict)
+        build.watch_fingerprint(),
+        Err(rsi::NativeAddonError::Invalid(_))
     ));
+    let unavailable = root.path().join("nonexistent");
+    fs::write(
+        &path,
+        format!("source_root = '{}'\n{original}", unavailable.display()),
+    )
+    .unwrap();
+    assert_eq!(build.watch_fingerprint().unwrap(), None);
+    assert!(NativeAddonBuild::open(&path).is_err());
+    fs::write(&path, original.replace("build.sh", "another-command.sh")).unwrap();
+    assert_eq!(build.watch_fingerprint().unwrap(), None);
     assert!(
         NativeAddonBuild::open(&path).is_ok(),
         "a new explicit capture owns the edited recipe"
@@ -150,7 +163,7 @@ async fn package_manifest_builds_from_an_explicit_workspace_root_and_pins_both_d
     fs::create_dir(workspace.join("plugin")).unwrap();
     fs::copy(workspace.join("old-plugin/addon.toml"), &path).unwrap();
     assert!(build.fingerprint().is_err());
-    assert!(build.reopen().is_err());
+    assert_eq!(build.watch_fingerprint().unwrap(), None);
     let replacement = NativeAddonBuild::open(&path).unwrap();
     fs::rename(&workspace, root.join("old-workspace")).unwrap();
     fs::create_dir_all(workspace.join("plugin")).unwrap();

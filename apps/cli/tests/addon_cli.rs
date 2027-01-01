@@ -173,6 +173,24 @@ fn invalid_source_grammar_is_rejected_before_opening_a_store() {
 }
 
 #[test]
+fn invalid_installation_state_prevents_the_build_command_even_without_enable() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let store = root.join("store");
+    success(&store, &["list"]);
+    fs::write(store.join("state.json"), b"broken").unwrap();
+    fs::write(root.join("addon.toml"), format!(
+        "format = 2\nscope = 'agent'\nid = 'fixture'\nplugin = 'fixture'\ntarget = '{}'\nartifact = 'object.bin'\n[build]\ncommand = ['/bin/sh', '-c', 'touch ran']\n",
+        rsi::native_addon_target()
+    )).unwrap();
+    let result = run(&store, &["build", "addon.toml"]);
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("store state"));
+    assert!(!root.join("ran").exists());
+    assert_eq!(fs::read(store.join("state.json")).unwrap(), b"broken");
+}
+
+#[test]
 fn explicit_build_command_reports_installation_and_opt_in_enable_separately() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
@@ -187,6 +205,9 @@ fn explicit_build_command_reports_installation_and_opt_in_enable_separately() {
     let first = success(&store, &["build", "addon.toml"]);
     assert_eq!(first["status"], "succeeded");
     assert_eq!(first["installed"]["revision"], "1");
+    assert_eq!(first["stdout"]["oldest_offset"], "0");
+    assert_eq!(first["stdout"]["next_offset"], "15");
+    assert_eq!(first["stderr"]["bytes_hex"], "");
     assert_eq!(
         first["stdout"]["bytes_hex"],
         hex::encode(b"compiler-output")
@@ -231,6 +252,7 @@ fn explicit_build_command_reports_installation_and_opt_in_enable_separately() {
     let text = String::from_utf8(text.stdout).unwrap();
     assert!(!text.contains(['\u{1b}', '\r']));
     assert!(text.contains("�[2Jcompiler�output"));
+    assert!(!text.contains("bytes_hex"));
 }
 
 #[path = "addon_cli/watch.rs"]

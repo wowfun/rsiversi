@@ -4,61 +4,38 @@ use rsi::{
     NativeAddonError, NativeAddonReceipt, NativeAddonRecord, NativeAddonStore,
 };
 use serde_json::{Value, json};
-use std::{
-    ffi::OsString,
-    sync::{
-        Arc,
-        atomic::{AtomicU8, Ordering},
-    },
-    time::Duration,
-};
+use std::{ffi::OsString, sync::Arc, time::Duration};
 use tokio_util::sync::CancellationToken;
 
 const MAXIMUM_REPORT_BYTES: usize = 512 * 1024;
 
 pub(super) async fn run(command: Command) -> u8 {
-    let stop = CancellationToken::new();
-    let signal_exit = Arc::new(AtomicU8::new(0));
-    let signals = match signals(stop.clone(), signal_exit.clone()) {
-        Ok(task) => task,
-        Err(error) => return super::report_error(&error),
-    };
-    let result = drive(command, &stop).await;
-    stop.cancel();
-    let _ = signals.await;
-    let exit = signal_exit.load(Ordering::Acquire);
-    match result {
-        Ok(code) => {
-            if exit == 0 {
-                code
-            } else {
-                exit
-            }
-        }
-        Err(error) => {
-            let reported = super::report_error(&error);
-            if exit == 0 { reported } else { exit }
-        }
+    match run_until_signal(command).await {
+        Ok(code) => code,
+        Err(error) => super::report_error(&error),
     }
 }
-fn signals(
-    stop: CancellationToken,
-    exit: Arc<AtomicU8>,
-) -> rsi::Result<tokio::task::JoinHandle<()>> {
+
+async fn run_until_signal(command: Command) -> rsi::Result<u8> {
     use tokio::signal::unix::{SignalKind, signal};
     let mut interrupt = signal(SignalKind::interrupt()).map_err(boot)?;
     let mut terminate = signal(SignalKind::terminate()).map_err(boot)?;
     let mut hangup = signal(SignalKind::hangup()).map_err(boot)?;
-    Ok(tokio::spawn(async move {
-        let code = tokio::select! {
-            () = stop.cancelled() => return,
-            _ = interrupt.recv() => 130,
-            _ = terminate.recv() => 143,
-            _ = hangup.recv() => 129,
-        };
-        exit.store(code, Ordering::Release);
-        stop.cancel();
-    }))
+    let stop = CancellationToken::new();
+    let work = drive(command, &stop);
+    tokio::pin!(work);
+    let code = tokio::select! {
+        biased;
+        _ = interrupt.recv() => 130,
+        _ = terminate.recv() => 143,
+        _ = hangup.recv() => 129,
+        result = &mut work => return result,
+    };
+    stop.cancel();
+    if let Err(error) = work.await {
+        super::report_error(&error);
+    }
+    Ok(code)
 }
 async fn drive(command: Command, stop: &CancellationToken) -> rsi::Result<u8> {
     let (path, watch) = match command.operation {
@@ -69,12 +46,12 @@ async fn drive(command: Command, stop: &CancellationToken) -> rsi::Result<u8> {
     let path = std::path::absolute(path).map_err(boot)?;
     let anchor = blocking(move || {
         let build = NativeAddonBuild::open(&path).map_err(boot)?;
-        build.fingerprint().map_err(boot)?;
         if watch && !build.has_watch_inputs() {
             return Err(RsiError::Boot(
                 "watch requires explicit build.watch inputs".into(),
             ));
         }
+        build.fingerprint().map_err(boot)?;
         Ok(Arc::new(build))
     })
     .await?;
@@ -85,9 +62,11 @@ async fn drive(command: Command, stop: &CancellationToken) -> rsi::Result<u8> {
     let root = command
         .root
         .unwrap_or_else(|| paths.config().join("native-addons"));
-    let store = blocking(move || {
+    let (anchor, store, expected) = blocking(move || {
         let root = rsi_files_native_fs::resolve_absolute_root_alias(&root, true).map_err(boot)?;
-        NativeAddonStore::open(root).map(Arc::new).map_err(boot)
+        let store = NativeAddonStore::open(root).map_err(boot)?;
+        let expected = store.enabled_record(anchor.id()).map_err(boot)?;
+        Ok((anchor, Arc::new(store), expected))
     })
     .await?;
     let writer = rsi_terminal::ManagementWriter::new(MAXIMUM_REPORT_BYTES, stop)?;
@@ -95,9 +74,10 @@ async fn drive(command: Command, stop: &CancellationToken) -> rsi::Result<u8> {
     let result = watch_or_build(
         &manager,
         &writer,
-        anchor,
-        store,
         LoopOptions {
+            anchor,
+            store,
+            expected,
             enable: command.enable,
             watch,
             output: command.output,
@@ -121,144 +101,128 @@ async fn blocking<T: Send + 'static>(
         .await
         .map_err(|_| RsiError::Run("native build filesystem worker failed".into()))?
 }
-struct Observation {
-    build: Arc<NativeAddonBuild>,
-    fingerprint: String,
-}
-async fn observe(
-    anchor: Arc<NativeAddonBuild>,
-) -> rsi::Result<std::result::Result<Observation, (bool, NativeAddonError)>> {
-    blocking(move || {
-        let result = (|| {
-            let build = anchor
-                .reopen()
-                .map_err(|error| (matches!(error, NativeAddonError::Conflict), error))?;
-            if build.id() != anchor.id() {
-                return Err((
-                    true,
-                    NativeAddonError::Invalid("watched addon identity changed"),
-                ));
-            }
-            let fingerprint = build.fingerprint().map_err(|error| (false, error))?;
-            Ok(Observation {
-                build: Arc::new(build),
-                fingerprint,
-            })
-        })();
-        Ok(result)
-    })
-    .await
-}
-async fn selected(
-    store: Arc<NativeAddonStore>,
-    id: rsi::NativeAddonId,
-) -> rsi::Result<Option<NativeAddonRecord>> {
-    blocking(move || {
-        Ok(store
-            .snapshot()
-            .map_err(boot)?
-            .enabled
-            .into_iter()
-            .find(|record| record.id() == &id))
-    })
-    .await
-}
 struct LoopOptions {
+    anchor: Arc<NativeAddonBuild>,
+    store: Arc<NativeAddonStore>,
+    expected: Option<NativeAddonRecord>,
     enable: bool,
     watch: bool,
     output: ManagementOutput,
 }
-async fn watch_or_build(
-    manager: &NativeAddonBuildManager,
+
+async fn wait_for_change(
+    options: &LoopOptions,
     writer: &rsi_terminal::ManagementWriter,
-    anchor: Arc<NativeAddonBuild>,
-    store: Arc<NativeAddonStore>,
-    options: LoopOptions,
+    mut previous: Option<String>,
     stop: &CancellationToken,
-) -> rsi::Result<u8> {
-    let mut expected = selected(store.clone(), anchor.id().to_owned()).await?;
-    let environment: Vec<(OsString, OsString)> = rsi::scrub_child_environment(std::env::vars_os());
-    let mut previous = None;
+) -> rsi::Result<bool> {
     let mut last_error = None;
-    let mut ticks = tokio::time::interval(Duration::from_secs(1));
-    ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
-        tokio::select! { biased; () = stop.cancelled() => return Ok(130), _ = ticks.tick() => {} }
-        let current = selected(store.clone(), anchor.id().to_owned()).await?;
-        if options.enable && current != expected {
+        tokio::select! {
+            biased;
+            () = stop.cancelled() => return Ok(false),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+        let anchor = options.anchor.clone();
+        let store = options.store.clone();
+        let enable = options.enable;
+        let (prior, observed, selected) = blocking(move || {
+            let observed = anchor
+                .watch_fingerprint()
+                .map(|input| input.map(|value| previous.as_ref() != Some(&value)));
+            let selected = if enable || matches!(observed, Ok(Some(true))) {
+                store.enabled_record(anchor.id()).map_err(boot)?
+            } else {
+                None
+            };
+            Ok((previous, observed, selected))
+        })
+        .await?;
+        previous = prior;
+        if options.enable && selected != options.expected {
             return Err(RsiError::Run(
                 "enabled selection changed outside this build; watch stopped".into(),
             ));
         }
-        let observed = match observe(anchor.clone()).await? {
-            Ok(value) => value,
-            Err((fatal, error)) => {
-                if !options.watch || fatal {
-                    return Err(boot(error));
-                }
+        match observed {
+            Ok(None) => return Err(boot(NativeAddonError::Conflict)),
+            Ok(Some(true)) => return Ok(true),
+            Ok(Some(false)) => last_error = None,
+            Err(error) => {
                 let error = error.to_string();
                 if last_error.as_ref() != Some(&error) {
                     notice(writer, options.output, &error).await?;
                     last_error = Some(error);
                 }
-                continue;
             }
+        }
+    }
+}
+
+async fn watch_or_build(
+    manager: &NativeAddonBuildManager,
+    writer: &rsi_terminal::ManagementWriter,
+    mut options: LoopOptions,
+    stop: &CancellationToken,
+) -> rsi::Result<u8> {
+    let mut environment: Vec<(OsString, OsString)> =
+        rsi::scrub_child_environment(std::env::vars_os());
+    loop {
+        let env = if options.watch {
+            environment.clone()
+        } else {
+            std::mem::take(&mut environment)
         };
-        if options.watch && !observed.build.has_watch_inputs() {
-            return Err(RsiError::Run(
-                "watch declaration no longer has explicit inputs".into(),
-            ));
-        }
-        last_error = None;
-        if previous.as_ref() == Some(&observed.fingerprint) {
-            continue;
-        }
-        let report = match manager
+        let previous = match manager
             .service()
             .run(
-                observed.build,
-                store.clone(),
-                environment.clone(),
+                options.anchor.clone(),
+                options.store.clone(),
+                env,
                 stop.clone(),
             )
             .await
         {
-            Ok(report) => report,
+            Ok(report) => {
+                let (enabled, enable_error) = if options.enable
+                    && report.status == NativeAddonBuildStatus::Succeeded
+                    && !stop.is_cancelled()
+                {
+                    enable_report(&report, &options.store, &mut options.expected).await?
+                } else {
+                    (None, None)
+                };
+                let exit = u8::from(
+                    report.status != NativeAddonBuildStatus::Succeeded || enable_error.is_some(),
+                );
+                writer
+                    .write(render(
+                        &report,
+                        enabled.as_ref(),
+                        enable_error.as_deref(),
+                        options.output,
+                    )?)
+                    .await?;
+                if !options.watch || enable_error.is_some() {
+                    return Ok(exit);
+                }
+                Some(report.source_fingerprint)
+            }
             Err(rsi::NativeAddonBuildError::Source(NativeAddonError::Conflict))
                 if options.watch =>
             {
-                previous = None;
                 notice(
                     writer,
                     options.output,
                     "build inputs changed before publication; waiting for current inputs",
                 )
                 .await?;
-                continue;
+                None
             }
             Err(error) => return Err(RsiError::Run(error.to_string())),
         };
-        previous = Some(report.source_fingerprint.clone());
-        let (enabled, enable_error) = if options.enable
-            && report.status == NativeAddonBuildStatus::Succeeded
-            && !stop.is_cancelled()
-        {
-            enable_report(&report, &store, &mut expected).await?
-        } else {
-            (None, None)
-        };
-        let exit =
-            u8::from(report.status != NativeAddonBuildStatus::Succeeded || enable_error.is_some());
-        writer
-            .write(render(
-                &report,
-                enabled.as_ref(),
-                enable_error.as_deref(),
-                options.output,
-            )?)
-            .await?;
-        if !options.watch || enable_error.is_some() {
-            return Ok(exit);
+        if !wait_for_change(&options, writer, previous, stop).await? {
+            return Ok(130);
         }
     }
 }
@@ -273,13 +237,13 @@ async fn enable_report(
         .and_then(|receipt| receipt.record.as_ref())
         .ok_or_else(|| RsiError::Run("build did not return an installed record".into()))?
         .clone();
-    let selected = record.clone();
-    let before = expected.clone();
+    let before = expected.take();
     let source = store.clone();
-    let result =
-        tokio::task::spawn_blocking(move || source.enable_exact(&selected, before.as_ref()))
-            .await
-            .map_err(|_| RsiError::Run("conditional enable worker failed".into()))?;
+    let (result, record) = tokio::task::spawn_blocking(move || {
+        (source.enable_exact(&record, before.as_ref()), record)
+    })
+    .await
+    .map_err(|_| RsiError::Run("conditional enable worker failed".into()))?;
     Ok(match result {
         Ok(receipt) => {
             *expected = Some(record);
@@ -297,30 +261,33 @@ fn render(
     enable_error: Option<&str>,
     output: ManagementOutput,
 ) -> rsi::Result<Vec<u8>> {
-    let stream = |value: &rsi_process::ProcessRead| json!({"bytes_hex":hex::encode(&value.bytes),"oldest_offset":value.oldest_offset.to_string(),"next_offset":value.next_offset.to_string(),"lossy":value.lossy});
-    let value = json!({
+    let mut value = json!({
         "version":1,"kind":"native_addon_build","status":report.status,"source_fingerprint":report.source_fingerprint,
         "exit_code":report.exit_code,"signal":report.signal,"installed":report.installed.as_ref().map(receipt),
         "enabled":enabled.map(receipt),"enable_error":enable_error,
-        "stdout":stream(&report.stdout),"stderr":stream(&report.stderr),
-        "enforcement":{"requested":report.enforcement.requested,"backend":report.enforcement.backend,"filesystem":report.enforcement.filesystem,"scratch":report.enforcement.scratch,"network":report.enforcement.network}
+    });
+    if matches!(output, ManagementOutput::Json) {
+        for (name, tail) in [("stdout", &report.stdout), ("stderr", &report.stderr)] {
+            value[name] = json!({
+                "bytes_hex":hex::encode(&tail.bytes),
+                "oldest_offset":tail.oldest_offset.to_string(),
+                "next_offset":tail.next_offset.to_string(),
+                "lossy":tail.lossy
+            });
+        }
+    }
+    let policy = &report.enforcement;
+    value["enforcement"] = json!({
+        "requested":policy.requested, "backend":policy.backend,
+        "filesystem":policy.filesystem, "scratch":policy.scratch, "network":policy.network
     });
     match output {
         ManagementOutput::Json => {
             rsi_counters::observe!(Serialization, serde_json::to_vec(&value)).map_err(boot)
         }
         ManagementOutput::Text => {
-            let mut summary = value;
-            summary
-                .as_object_mut()
-                .expect("build report object")
-                .remove("stdout");
-            summary
-                .as_object_mut()
-                .expect("build report object")
-                .remove("stderr");
             rsi_counters::observe!(Serialization);
-            let mut text = serde_json::to_string_pretty(&summary).map_err(boot)?;
+            let mut text = serde_json::to_string_pretty(&value).map_err(boot)?;
             for (name, tail) in [("stdout", &report.stdout), ("stderr", &report.stderr)] {
                 if !tail.bytes.is_empty() {
                     use std::fmt::Write as _;

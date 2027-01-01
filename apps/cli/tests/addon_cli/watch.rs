@@ -181,6 +181,20 @@ fn watch_builds_changed_inputs_suspends_invalid_edits_and_never_undoes_external_
     );
 }
 #[test]
+fn watch_reports_the_terminating_signal_after_the_first_build() {
+    for (signal, code) in [(libc::SIGTERM, 143), (libc::SIGHUP, 129)] {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        setup(&root);
+        let mut watch = Watching::start(&root, true, &[]);
+        assert_eq!(watch.event()["status"], "succeeded");
+        watch.signal(signal);
+        assert_eq!(watch.exit().code(), Some(code));
+        assert_eq!(fs::read(root.join("runs")).unwrap(), b"x");
+    }
+}
+
+#[test]
 fn signal_interrupts_unread_watch_output_and_preserves_published_receipt() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

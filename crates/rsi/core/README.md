@@ -1035,21 +1035,24 @@ command remains an explicit request to select the latest installed record.
 
 `rsi addon build MANIFEST [--root ABSOLUTE] [--enable] [--output text|json]`
 runs one managed build and reports installation separately from optional explicit
-enable. `rsi addon watch MANIFEST` accepts the same options and polls bounded
-explicit inputs once per second, building initially and after a changed fingerprint.
-The CLI freezes the caller's scrubbed child environment; credential variables
-and shell loader overrides are not forwarded to build commands.
-It requires a nonempty watch declaration. Unchanged command failures are not
-repeated; edited inputs permit another attempt. The captured source directory
-and complete build declaration remain fixed. Editing the manifest ends this
-authority and requires a new explicit invocation.
-An input parse/read failure suspends execution and is reported once until it
-changes; losing directory authority ends the watch. No OS watcher is installed.
+enable. Both build and watch check the installed index before running a command.
+The CLI freezes the caller's scrubbed child environment, excluding credentials
+and shell loader overrides.
 
-With `--enable`, an external change to the observed enabled record ends the watch
-and is never reverted. Each publication compares the exact installation receipt
-and previous selection. JSON reports preserve stdout/stderr bytes as hex and
-whole-stream offsets as decimal strings; text reports sanitize terminal controls.
+`rsi addon watch MANIFEST` accepts the same options and requires explicit inputs.
+After the initial build it polls once per second. It retries a failed command
+only on changed inputs. Each poll compares the retained declaration bytes before
+hashing the bounded input tree. Only changed declarations need parsing. A valid
+replacement or loss of directory authority ends the watch and requires a new
+invocation. An incomplete edit or input read error suspends execution and is
+reported once until it changes. Polling never opens a replacement source root
+or installs an OS watcher.
+
+Only `--enable` polls the selected record on idle ticks. An external change to
+that record ends an enabling watch and is never reverted. Each enable compares
+the exact installation receipt and previous selection. JSON reports preserve
+stdout/stderr bytes as hex and whole-stream offsets as decimal strings.
+Text reports sanitize terminal controls.
 SIGINT, SIGTERM and SIGHUP cancel and join build/output work. Output delivery is
 bounded and cancellable under backpressure. Interrupted or lost delivery requires
 inspecting source/runtime state before another explicit action; publication is

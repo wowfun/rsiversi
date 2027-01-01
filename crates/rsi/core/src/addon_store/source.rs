@@ -53,7 +53,7 @@ pub(super) struct Manifest {
     scope: crate::AddonScope,
     target: String,
     pub(super) artifact: PathBuf,
-    source_root: Option<PathBuf>,
+    pub(super) source_root: Option<PathBuf>,
     #[serde(default)]
     portable_services: Vec<String>,
     pub(super) build: Option<Build>,
@@ -71,6 +71,16 @@ const fn build_timeout() -> u64 {
     120
 }
 impl Manifest {
+    pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
+        rsi_counters::observe!(Encoding);
+        let text =
+            std::str::from_utf8(bytes).map_err(|_| NativeAddonError::Invalid("manifest UTF-8"))?;
+        rsi_counters::observe!(Serialization);
+        toml::from_str::<Manifest>(text)
+            .map_err(|_| NativeAddonError::Invalid("manifest syntax"))?
+            .validate()
+    }
+
     fn validate(mut self) -> Result<Self> {
         if self.format != 2 {
             return Err(NativeAddonError::Invalid("manifest format"));
@@ -123,16 +133,23 @@ impl Manifest {
 pub(super) struct ManifestSource {
     pub(super) manifest: Manifest,
     pub(super) bytes: Vec<u8>,
-    pub(super) directory: rsi_files_native_fs::Directory,
+    pub(super) source_directory: Option<rsi_files_native_fs::Directory>,
     pub(super) manifest_directory: rsi_files_native_fs::Directory,
-    pub(super) root: PathBuf,
     pub(super) path: PathBuf,
+}
+
+impl ManifestSource {
+    pub(super) fn directory(&self) -> &rsi_files_native_fs::Directory {
+        self.source_directory
+            .as_ref()
+            .unwrap_or(&self.manifest_directory)
+    }
 }
 
 pub(super) fn read(path: &Path) -> Result<(Manifest, File)> {
     let source = open_manifest(path)?;
     let artifact = rsi_files_native_fs::open_relative_file_no_follow(
-        &source.directory,
+        source.directory(),
         &source.manifest.artifact,
     )?;
     if !artifact.metadata()?.is_file() {
@@ -156,24 +173,17 @@ pub(super) fn open_manifest(path: &Path) -> Result<ManifestSource> {
     let directory = rsi_files_native_fs::open_absolute_directory_no_follow(parent)?;
     let file = rsi_files_native_fs::open_relative_file_no_follow(&directory, Path::new(name))?;
     let bytes = bounded_read(file, MAXIMUM_NATIVE_ADDON_MANIFEST_BYTES)?;
-    rsi_counters::observe!(Encoding);
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| NativeAddonError::Invalid("manifest UTF-8"))?;
-    rsi_counters::observe!(Serialization);
-    let manifest = toml::from_str::<Manifest>(text)
-        .map_err(|_| NativeAddonError::Invalid("manifest syntax"))?
-        .validate()?;
-    let root = manifest
+    let manifest = Manifest::parse(&bytes)?;
+    let source_directory = manifest
         .source_root
-        .clone()
-        .unwrap_or_else(|| parent.to_owned());
-    let source_directory = rsi_files_native_fs::open_absolute_directory_no_follow(&root)?;
+        .as_deref()
+        .map(rsi_files_native_fs::open_absolute_directory_no_follow)
+        .transpose()?;
     Ok(ManifestSource {
         manifest,
         bytes,
-        directory: source_directory,
+        source_directory,
         manifest_directory: directory,
-        root,
         path: path.to_owned(),
     })
 }

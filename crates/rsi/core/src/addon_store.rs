@@ -241,6 +241,10 @@ impl NativeAddonStore {
             enabled: state.enabled.into_values().collect(),
         })
     }
+    /// Reads the enabled record for one build, validating the installation index.
+    pub fn enabled_record(&self, id: &NativeAddonId) -> Result<Option<NativeAddonRecord>> {
+        Ok(self.read_state()?.enabled.remove(id))
+    }
     pub(crate) fn watch_stamp(&self) -> Result<StoreWatchStamp> {
         self.directory.watch_stamp()
     }
