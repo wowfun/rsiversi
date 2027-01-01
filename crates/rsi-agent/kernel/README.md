@@ -472,9 +472,11 @@ commit publishes one activity revision, including when an exact durable
 receipt resolves a lost acknowledgement. Retrying an existing receipt leaves
 that revision unchanged.
 
-The [activity revision](../turn-protocol/README.md) keeps the identity and
-starting revision of the current run of single-Session publications. A
-multi-Session commit ends the run. Retirement, runtime changes and Fact
+The [activity revision](../turn-protocol/README.md) keeps up to one activity
+selection's worth of consecutive single-Session runs in memory. A repeated
+publication for the same Session advances only the revision. A multi-Session
+commit clears the known suffix. Readers share a snapshot without a new
+watch or per-Session subscription. Retirement, runtime changes and Fact
 receipts use the same publication path. Fact receipts advance the revision
 before waking durability waiters. Ordinary publications update the revision
 and select the interested channels together. Both steps finish before waking

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use futures_util::stream::BoxStream;
 use rsi_agent_session_protocol::{SessionId, SessionProjectionSnapshot};
 use rsi_meta_contract::LocalContract;
-use std::fmt;
+use std::{collections::VecDeque, fmt, sync::Arc};
 
 /// Live metadata changes emitted after durable publication. Observers authorize
 /// Session visibility separately. Historical reads and replay never emit them.
@@ -82,15 +82,23 @@ pub struct ResidentActivityPage {
 pub struct ActivityRevision {
     /// Increases for every publication, regardless of subscriber count.
     pub number: u64,
-    /// Only this Session changed after the given position, up to and including this revision.
-    pub single_session: Option<(u64, SessionId)>,
+    /// Known suffix of single-Session runs, ordered by exclusive start.
+    /// Each entry ends at the next start or at `number` for the last run.
+    pub runs: Arc<VecDeque<(u64, SessionId)>>,
 }
 
 impl ActivityRevision {
-    /// The sole Session to refresh, if the entire interval has a known single writer.
-    pub fn only_change_since(&self, previous: u64) -> Option<&SessionId> {
-        let (start, session) = self.single_session.as_ref()?;
-        (*start <= previous && previous < self.number).then_some(session)
+    /// Sessions changed since an earlier revision, or None across a gap.
+    /// A Session can recur in separate runs.
+    pub fn changes_since(&self, previous: u64) -> Option<impl Iterator<Item = &SessionId>> {
+        if previous >= self.number {
+            return None;
+        }
+        let start = self
+            .runs
+            .iter()
+            .rposition(|(start, _)| *start <= previous)?;
+        Some(self.runs.range(start..).map(|(_, session)| session))
     }
 }
 

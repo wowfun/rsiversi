@@ -31,9 +31,11 @@ impl ActivityCache {
         }
         // The immutable Header survives even if refreshing the cut fails.
         let rows = Arc::make_mut(&mut self.rows);
-        if let Some(id) = revision.only_change_since(self.revision) {
-            if let Some((_, cut)) = rows.get_mut(id) {
-                *cut = Cut::Unknown;
+        if let Some(changes) = revision.changes_since(self.revision) {
+            for id in changes {
+                if let Some((_, cut)) = rows.get_mut(id) {
+                    *cut = Cut::Unknown;
+                }
             }
         } else {
             for (_, cut) in rows.values_mut() {

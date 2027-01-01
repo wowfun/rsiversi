@@ -163,8 +163,19 @@ impl SessionWatchHub {
 impl Registry {
     fn invalidate_activity(&mut self, session: Option<&SessionId>) {
         let revision = &mut self.revision;
-        if revision.single_session.as_ref().map(|(_, id)| id) != session {
-            revision.single_session = session.map(|id| (revision.number, id.clone()));
+        match session {
+            Some(id) if revision.runs.back().is_none_or(|(_, last)| last != id) => {
+                let runs = Arc::make_mut(&mut revision.runs);
+                if rsi_counters::observe!(
+                    Budgets,
+                    runs.len() == rsi_agent_store_protocol::MAXIMUM_ACTIVITY_SELECTION
+                ) {
+                    runs.pop_front();
+                }
+                runs.push_back((revision.number, id.clone()));
+            }
+            None => Arc::make_mut(&mut revision.runs).clear(),
+            Some(_) => {}
         }
         revision.number = revision.number.saturating_add(1);
     }
@@ -527,19 +538,34 @@ mod tests {
         assert_eq!(hub.revision(), None);
     }
     #[test]
-    fn only_consecutive_changes_to_the_same_session_can_keep_neighboring_cuts() {
+    fn interleaved_writers_expire_only_their_own_activity_cuts() {
         let hub = SessionWatchHub::default();
-        let a = SessionId::new("a").unwrap();
-        let b = SessionId::new("b").unwrap();
+        let [a, b, c] = ["a", "b", "c"].map(|name| SessionId::new(name).unwrap());
         hub.advanced(&a, 1, 0);
+        hub.runtime_changed(&b);
+        hub.runtime_changed(&b);
+        hub.retired(&c);
+        let snapshot = hub.revision().unwrap();
+        assert!(snapshot.changes_since(0).unwrap().eq([&a, &b, &c]));
+        assert!(snapshot.changes_since(2).unwrap().eq([&b, &c]));
+        assert!(snapshot.changes_since(3).unwrap().eq([&c]));
+        assert!(snapshot.changes_since(4).is_none());
+
+        for i in 0..rsi_agent_store_protocol::MAXIMUM_ACTIVITY_SELECTION {
+            hub.runtime_changed(if i % 2 == 0 { &a } else { &b });
+        }
+        let latest = hub.revision().unwrap();
+        assert!(latest.changes_since(3).is_none());
+        assert_eq!(
+            latest.changes_since(4).unwrap().count(),
+            rsi_agent_store_protocol::MAXIMUM_ACTIVITY_SELECTION
+        );
+        assert!(snapshot.changes_since(0).unwrap().eq([&a, &b, &c]));
+        hub.registry().invalidate_activity(None);
         hub.runtime_changed(&a);
-        assert_eq!(hub.revision().unwrap().only_change_since(0), Some(&a));
-        hub.retired(&b);
-        let revision = hub.revision().unwrap();
-        assert_eq!(revision.only_change_since(0), None);
-        assert_eq!(revision.only_change_since(1), None);
-        assert_eq!(revision.only_change_since(2), Some(&b));
-        assert_eq!(revision.only_change_since(3), None);
+        let after_gap = hub.revision().unwrap();
+        assert!(after_gap.changes_since(latest.number).is_none());
+        assert!(after_gap.changes_since(latest.number + 1).unwrap().eq([&a]));
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -669,7 +695,7 @@ mod tests {
             hub.revision().unwrap(),
             ActivityRevision {
                 number: 1,
-                single_session: None
+                ..ActivityRevision::default()
             }
         );
         assert_eq!(

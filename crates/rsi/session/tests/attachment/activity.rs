@@ -78,7 +78,7 @@ async fn a_failed_refresh_expires_only_the_changed_sessions_cut() {
 
     *roster.revision.lock().unwrap() = ActivityRevision {
         number: 2,
-        single_session: Some((0, b)),
+        runs: Arc::new([(0, b)].into()),
     };
     store.fail_next_activity_cuts(rsi_agent_store_protocol::StoreError::Io(
         "injected cut failure".into(),
@@ -93,9 +93,45 @@ async fn a_failed_refresh_expires_only_the_changed_sessions_cut() {
 
     *roster.revision.lock().unwrap() = ActivityRevision {
         number: 3,
-        single_session: Some((2, SessionId::new("outside-roster").unwrap())),
+        runs: Arc::new([(2, SessionId::new("outside-roster").unwrap())].into()),
     };
     assert_eq!(service.activity().await.unwrap().entries, initial.entries);
+    assert_eq!(
+        store.activity_read_counts(),
+        (before.0 + 2, before.1, before.2)
+    );
+    service.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn interleaved_writers_leave_an_unchanged_neighbor_readable_during_a_cut_failure() {
+    let store = Arc::new(MemoryStore::new());
+    let [a, b, c] = ["a", "b", "c"].map(|id| SessionId::new(id).unwrap());
+    for id in [&a, &b, &c] {
+        seed_attachment_history(&store, id).await;
+    }
+    let roster = Roster::new(vec![a.clone(), b, c.clone()]);
+    let service = activity_service(
+        store.clone(),
+        roster.clone(),
+        Arc::new(TreeApprovals::default()),
+    );
+    let baseline = service.activity().await.unwrap();
+    let before = store.activity_read_counts();
+    *roster.revision.lock().unwrap() = ActivityRevision {
+        number: 5,
+        runs: Arc::new([(0, a.clone()), (1, c), (4, a)].into()),
+    };
+    store.fail_next_activity_cuts(rsi_agent_store_protocol::StoreError::Io(
+        "unavailable cuts".into(),
+    ));
+    let page = service.activity().await.unwrap();
+    assert_eq!(page.entries[1], baseline.entries[1]);
+    for i in [0, 2] {
+        assert_eq!(page.entries[i].status, ActivityStatus::Unknown);
+        assert_eq!(page.entries[i].fact_seq, 0);
+    }
+    assert_eq!(service.activity().await.unwrap().entries, baseline.entries);
     assert_eq!(
         store.activity_read_counts(),
         (before.0 + 2, before.1, before.2)

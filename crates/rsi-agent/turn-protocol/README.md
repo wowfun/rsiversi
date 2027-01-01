@@ -625,12 +625,13 @@ after an uncertain write. A different domain's changes do not wake this watch.
 
 SessionProjections may expose an optional process-local durable activity revision
 without Store I/O, observer slots or generation retention. It changes after each
-Kernel commit. A provider may name the only Session changed since an earlier
-revision, including a run of publications for that Session. The hint covers
-published changes only. Consumers capture the revision before reading durable
-metadata and reuse other cuts only within that range. An unavailable or
-exhausted revision disables caching. Neither the revision nor the Session
-identity conveys authorization.
+Kernel commit. A provider can name the Sessions responsible for a contiguous
+suffix of published revisions. Each entry names the only Session changed from
+its exclusive start through the next start, or through the current revision.
+Consumers capture the revision before reading durable metadata. A reader whose
+previous revision is covered can reuse cuts outside the changed set. A gap
+expires all cuts. An unavailable or exhausted revision disables caching.
+Neither revisions nor Session identities convey authorization.
 
 Fresh continuation creation is uncharged. `reserve_initial` evaluates the pinned
 pure reserve command against a private baseline and atomically publishes its

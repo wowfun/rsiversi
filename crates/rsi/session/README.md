@@ -274,9 +274,9 @@ The service captures managed identities and cached rows under one lock,
 then releases it before checking visibility or calling the Store. The
 selected Session order carries through the durable cut read. A complete
 cache hit needs only the initial [Kernel revision](../../rsi-agent/turn-protocol/README.md).
-If only one Session has changed since the cached revision, only its durable
-cut expires. Otherwise a revision change expires all cuts. Expiry applies
-to unselected rows as well. The immutable route survives a failed refresh,
+Expire only the Sessions named by a complete interval of changes since the
+cached revision. If the interval is unavailable, expire all cuts. Expiry
+applies to unselected rows as well. The immutable route survives a failed refresh,
 and the next request retries the cut.
 Misses use batches of at most
 64 Sessions. Each batch has one durable read snapshot. Successful misses publish
