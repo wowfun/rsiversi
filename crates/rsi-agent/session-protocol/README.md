@@ -294,7 +294,10 @@ reusing a native message ID conflicts instead of changing the prior acceptance.
 
 `StepPrepared` records the optional application source.
 A ready source records its process generation and the admitted tool names,
-application registrations and native result owners. The captured runtime owns
+application registrations and native result owners. The captured bindings
+are shared through publication and execution. A narrower Step keeps only
+the selected bindings. Fact admission verifies membership against that
+Step's validated selection. The captured runtime owns
 the schemas used for execution; `ModelIntent` request evidence owns their durable
 inspection representation and may reference an earlier identical section.
 `StepPrepared` does not persist a second schema catalog. When request evidence is

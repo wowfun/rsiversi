@@ -689,11 +689,12 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
             names: vec!["ext_echo".into()].into(),
             application: Some(ApplicationToolView::Ready {
                 generation: "gen-1".into(),
-                tools: vec![ApplicationToolBinding {
+                tools: [ApplicationToolBinding {
                     name: "ext_echo".into(),
                     owner: "tool-c1-r1".into(),
                     registration: "reg-echo-1".into(),
-                }],
+                }]
+                .into(),
             }),
             prompt: None,
         },

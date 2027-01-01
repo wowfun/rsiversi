@@ -9,7 +9,7 @@ use rsi_agent_composition_protocol::{
 };
 use rsi_agent_session_protocol::{
     ContributionId, DomainRequestId, DomainStateView, ModelSelection, StepId, StepToolName,
-    ToolRejection, step_tool_index,
+    ToolRejection,
 };
 
 pub(super) const STAGE_DEADLINE: Duration = Duration::from_secs(30);
@@ -684,14 +684,9 @@ impl Driver {
             service.first_prompt(claim.header(), claim.turn_id(), &selection.model, text);
         }
         if let Some(names) = &selected {
-            let application = composition.request_tool_view().cloned().map(|mut view| {
-                if let rsi_agent_session_protocol::ApplicationToolView::Ready { tools, .. } =
-                    &mut view
-                {
-                    tools.retain(|row| step_tool_index(names, &row.name).is_some());
-                }
-                view
-            });
+            let application = composition
+                .request_tool_view()
+                .map(|view| view.selected(names));
             facts.push(SessionFactBody::StepPrepared {
                 turn_id: claim.turn_id().clone(),
                 step_id: snapshot.step_id().clone(),

@@ -30,6 +30,13 @@ struct EmptyTools {
 
 #[async_trait]
 impl ToolRuntime for EmptyTools {
+    fn registration_owner(&self, name: &str) -> Option<&str> {
+        self.definitions
+            .iter()
+            .find(|tool| tool.name() == name)
+            .map(ToolDefinition::name)
+    }
+
     fn visit_definitions(&self, visitor: &mut dyn FnMut(&rsi_tools_protocol::ToolDefinition)) {
         for definition in &self.definitions {
             visitor(definition);
@@ -174,7 +181,7 @@ async fn request_guidance_is_bounded_replaced_and_removed_without_changing_the_p
         empty_native.request_tool_view(),
         Some(&rsi_agent_session_protocol::ApplicationToolView::Ready {
             generation: "native".into(),
-            tools: Vec::new(),
+            tools: Arc::default(),
         })
     );
     assert_eq!(first.request_instruction().unwrap().text, "first");
@@ -588,6 +595,62 @@ fn catalog_pin(definitions: Vec<ToolDefinition>) -> (AgentCompositionPin, Arc<Em
     )
     .unwrap();
     (pin, tools)
+}
+
+#[test]
+fn request_catalog_binds_each_definition_once_and_shares_the_selected_view() {
+    use rsi_agent_composition_protocol::{RequestToolCatalog, RequestToolRoute};
+    let (pin, _) = catalog_pin(Vec::new());
+    let capture = |definitions: &[&str], registrations: &[(&str, &str)]| {
+        let mut catalog = RequestToolCatalog::empty("app");
+        catalog.registrations = registrations
+            .iter()
+            .map(|&(name, id)| (name.into(), id.into()))
+            .collect();
+        catalog.runtime = Arc::new(EmptyTools {
+            definitions: definitions
+                .iter()
+                .map(|&name| ToolDefinition::new(name, "", true.into()).unwrap())
+                .collect(),
+            ..Default::default()
+        });
+        pin.clone()
+            .with_request_catalog(catalog, &header("cached-tools"))
+    };
+    let pairs = [("alpha", "one"), ("beta", "two"), ("gamma", "three")];
+    assert!(capture(&["alpha"], &pairs).is_err());
+    assert!(capture(&["delta"], &pairs[..1]).is_err());
+    assert!(capture(&["alpha", "alpha"], &pairs[..2]).is_err());
+    assert!(capture(&["alpha", "beta"], &[("alpha", "one"), ("beta", "one")]).is_err());
+
+    let requested = capture(&["gamma", "alpha", "beta"], &pairs).unwrap();
+    let tools = requested.tools();
+    for (name, _) in pairs {
+        assert!(matches!(
+            requested.request_tool_route(name),
+            RequestToolRoute::Application(_)
+        ));
+        assert_eq!(tools.registration_owner(name), Some(name));
+    }
+    assert!(matches!(
+        requested.request_tool_route("other"),
+        RequestToolRoute::Native(_)
+    ));
+    let view = requested.request_tool_view().unwrap();
+    let all = view.selected(&[
+        "alpha".into(),
+        "beta".into(),
+        "gamma".into(),
+        "other".into(),
+    ]);
+    assert!(std::ptr::eq(view.bindings(), all.bindings()));
+    let some = view.selected(&["alpha".into(), "gamma".into()]);
+    let rows = some.bindings();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].registration, "one");
+    assert_eq!(rows[1].registration, "three");
+    assert!(view.selected(&[]).bindings().is_empty());
+    assert_eq!(view.bindings().len(), 3);
 }
 
 #[test]

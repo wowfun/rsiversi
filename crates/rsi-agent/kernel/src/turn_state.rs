@@ -228,11 +228,12 @@ fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> 
                     ));
                 }
                 turn.selected_tools = Some(Arc::clone(names));
-                turn.application = application
-                    .as_ref()
-                    .map(rsi_agent_session_protocol::ApplicationToolView::bindings)
-                    .filter(|rows| !rows.is_empty())
-                    .map(Arc::from);
+                turn.application = match application {
+                    Some(rsi_agent_session_protocol::ApplicationToolView::Ready {
+                        tools, ..
+                    }) if !tools.is_empty() => Some(Arc::clone(tools)),
+                    _ => None,
+                };
             }
         }
         SessionFactBody::StepEnded { step_id, .. } => {

@@ -105,11 +105,12 @@ fn application_bindings_retain_only_selected_unambiguous_identities() {
             application: Some(ApplicationToolView::Ready {
                 generation: "worker".into(),
 
-                tools: vec![ApplicationToolBinding {
+                tools: [ApplicationToolBinding {
                     name: "read".into(),
                     registration: "occurrence".into(),
                     owner: "owner".into(),
-                }],
+                }]
+                .into(),
             }),
         },
     )

@@ -260,7 +260,7 @@ impl AgentCompositionPin {
     /// Rejects a collision, an unbound definition or a catalog beyond the model's budget.
     pub fn with_request_catalog(
         mut self,
-        catalog: RequestToolCatalog,
+        mut catalog: RequestToolCatalog,
         header: &SessionHeader,
     ) -> Result<Self> {
         let instruction = if catalog.instructions.is_empty() {
@@ -280,7 +280,7 @@ impl AgentCompositionPin {
             Some(instruction)
         };
         rsi_counters::observe!(Verification);
-        let mut bindings = Vec::new();
+        let mut bindings = Vec::with_capacity(catalog.registrations.len());
         let mut owners = BTreeSet::new();
         let mut bind = |definition: &ToolDefinition| -> Result<()> {
             let name = definition.name();
@@ -295,17 +295,18 @@ impl AgentCompositionPin {
                     "inadmissible request tool definition".into(),
                 ));
             }
-            let registration = catalog.registrations.get(name).ok_or_else(|| {
-                AgentCompositionError::InvalidInput("missing application registration".into())
-            })?;
-            let owner = catalog.runtime.registration_owner(name).ok_or_else(|| {
+            let (name, registration) =
+                catalog.registrations.remove_entry(name).ok_or_else(|| {
+                    AgentCompositionError::InvalidInput("missing application registration".into())
+                })?;
+            let owner = catalog.runtime.registration_owner(&name).ok_or_else(|| {
                 AgentCompositionError::InvalidInput("missing request tool owner".into())
             })?;
             owners.insert(owner.to_owned());
             bindings.push(ApplicationToolBinding {
-                registration: registration.clone(),
+                registration,
                 owner: owner.to_owned(),
-                name: name.to_owned(),
+                name,
             });
             Ok(())
         };
@@ -316,25 +317,29 @@ impl AgentCompositionPin {
             }
         });
         admission?;
-        if bindings.len() != catalog.registrations.len() {
+        if !catalog.registrations.is_empty() {
             return Err(AgentCompositionError::InvalidInput(
                 "unbound application registration".into(),
             ));
         }
-        bindings.sort_by(|a, b| a.name.cmp(&b.name));
-        let names: Vec<_> = bindings.iter().map(|b| b.name.clone()).collect();
+        bindings.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let tools: Arc<[ApplicationToolBinding]> = if bindings.is_empty() {
+            Arc::default()
+        } else {
+            bindings.into()
+        };
         let view = ApplicationToolView::Ready {
             generation: catalog.generation,
-            tools: bindings,
+            tools: Arc::clone(&tools),
         };
-        view.validate(&names)
+        view.validate()
             .map_err(|e| AgentCompositionError::InvalidInput(e.to_string()))?;
-        if !names.is_empty() {
+        if !tools.is_empty() {
             let binding = Arc::make_mut(&mut self.binding);
             binding.set_tools(Arc::new(RequestTools {
                 preset: Arc::clone(&binding.tools),
                 additional: catalog.runtime,
-                names: names.into_iter().collect(),
+                bindings: tools,
                 owners,
             }));
         }
@@ -417,12 +422,9 @@ impl AgentCompositionPin {
         if registered == ToolScheduling::Exclusive
             && let Some(app) = &self.binding.application
             && let Some(callbacks) = &app.callbacks
-            && let Ok(index) = app
-                .view
-                .bindings()
-                .binary_search_by(|b| b.name.as_str().cmp(call.name))
+            && let Some(binding) = ApplicationToolBinding::find(app.view.bindings(), call.name)
             && callbacks
-                .parallel_safe(&app.view.bindings()[index].registration, call, stop)
+                .parallel_safe(&binding.registration, call, stop)
                 .await
         {
             ToolScheduling::ParallelSafe
@@ -435,12 +437,7 @@ impl AgentCompositionPin {
     #[must_use]
     pub fn request_tool_route(&self, name: &str) -> RequestToolRoute<'_> {
         if let Some(application) = &self.binding.application {
-            if application
-                .view
-                .bindings()
-                .binary_search_by(|binding| binding.name.as_str().cmp(name))
-                .is_ok()
-            {
+            if ApplicationToolBinding::find(application.view.bindings(), name).is_some() {
                 let middleware = if application
                     .callbacks
                     .as_ref()
@@ -462,12 +459,12 @@ impl AgentCompositionPin {
 struct RequestTools {
     preset: Arc<dyn ToolRuntime>,
     additional: Arc<dyn ToolRuntime>,
-    names: BTreeSet<String>,
+    bindings: Arc<[ApplicationToolBinding]>,
     owners: BTreeSet<String>,
 }
 impl RequestTools {
     fn by_name(&self, name: &str) -> &dyn ToolRuntime {
-        if self.names.contains(name) {
+        if ApplicationToolBinding::find(&self.bindings, name).is_some() {
             self.additional.as_ref()
         } else {
             self.preset.as_ref()

@@ -883,11 +883,7 @@ impl TurnControl {
         &self,
         name: &str,
     ) -> Option<&rsi_agent_session_protocol::ApplicationToolBinding> {
-        let rows = self.application.as_deref()?;
-        let index = rows
-            .binary_search_by(|binding| binding.name.as_str().cmp(name))
-            .ok()?;
-        Some(&rows[index])
+        rsi_agent_session_protocol::ApplicationToolBinding::find(self.application.as_deref()?, name)
     }
 
     fn new(accepted_at_ms: u64, accepted_seq: u64) -> Self {

@@ -565,6 +565,38 @@ fn automatic_compaction_confirmation_belongs_to_one_naturally_settled_effect() {
 }
 
 #[test]
+fn turn_keeps_the_prepared_application_registration_until_the_next_selection() {
+    use rsi_agent_session_protocol::{ApplicationToolBinding, ApplicationToolView, StepId};
+    let step = StepId::new("step").unwrap();
+    let mut turn = TurnControl::new(1, 1);
+    turn.current_step = Some(step.clone());
+    let tools: Arc<[_]> = [ApplicationToolBinding {
+        name: "read".into(),
+        owner: "app".into(),
+        registration: "first".into(),
+    }]
+    .into();
+    let prepared = |application| SessionFactBody::StepPrepared {
+        turn_id: TurnId::new("turn").unwrap(),
+        step_id: step.clone(),
+        names: ["read".into()].into(),
+        application,
+        prompt: None,
+    };
+    let view = ApplicationToolView::Ready {
+        generation: "worker".into(),
+        tools: tools.clone(),
+    };
+    apply_executor_body(&mut turn, &prepared(Some(view)), 2).unwrap();
+    assert!(std::ptr::eq(
+        turn.application_binding("read").unwrap(),
+        tools.as_ptr()
+    ));
+    apply_executor_body(&mut turn, &prepared(None), 3).unwrap();
+    assert!(turn.application_binding("read").is_none());
+}
+
+#[test]
 fn producing_step_selection_fences_model_and_nested_program_intents() {
     let turn_id = TurnId::new("selected-step").unwrap();
     let mut turn = TurnControl::new(1, 1);

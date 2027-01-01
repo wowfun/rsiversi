@@ -3138,7 +3138,7 @@ impl SessionFactBody {
                         .map_err(|error| SessionError::Invalid(error.to_string()))?;
                 }
                 if let Some(view) = application {
-                    view.validate(names)?;
+                    view.validate_selected(names)?;
                 }
                 Ok(())
             }

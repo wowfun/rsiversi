@@ -21,11 +21,12 @@ fn application_crash_facts(turn: &TurnId, started: bool) -> Vec<Arc<SessionFact>
             application: Some(ApplicationToolView::Ready {
                 generation: "old-worker".into(),
 
-                tools: vec![ApplicationToolBinding {
+                tools: [ApplicationToolBinding {
                     name: "read".into(),
                     owner: "tool-owner".into(),
                     registration: "exact-registration".into(),
-                }],
+                }]
+                .into(),
             }),
         },
     ];
