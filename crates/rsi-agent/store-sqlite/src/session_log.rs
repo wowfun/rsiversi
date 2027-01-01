@@ -1012,6 +1012,8 @@ struct TailBuffers {
     log: Vec<u8>,
     // End of the last complete compressed block, including the four-byte header.
     prefix_end: usize,
+    // A cache hit can still contain a prefix decoded from storage.
+    restored: bool,
 }
 
 impl TailBuffers {
@@ -2451,6 +2453,7 @@ fn append_records_to_state(
             let buffers = match frame {
                 TailFrame::Stored(bytes) => TailBuffers {
                     raw: decode_frame(&bytes, existing, added)?,
+                    restored: true,
                     ..TailBuffers::default()
                 },
                 TailFrame::Active(mut tail) => {
@@ -2458,7 +2461,7 @@ fn append_records_to_state(
                     tail.buffers
                 }
             };
-            if seal {
+            if seal && buffers.restored {
                 check_tail_records(&buffers.raw, &meta)?;
             }
             buffers
@@ -4387,7 +4390,7 @@ mod frame_tests {
                 TailBuffers {
                     log: Vec::with_capacity(ACTIVE_TAIL_BYTES / 2),
                     raw,
-                    prefix_end: 0
+                    ..TailBuffers::default()
                 }
             )
             .is_none()

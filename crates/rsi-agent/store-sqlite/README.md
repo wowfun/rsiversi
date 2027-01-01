@@ -459,8 +459,11 @@ hot index in spare space after the raw tail, then restores the tail length.
 The same 2 MiB writer limit covers both retained capacities. On a miss it
 decodes the entire bounded stream into space for both the committed bytes
 and the incoming batch. The decoded length must match the index before
-appending. Sealing checks record framing, Fact and control coordinates
-and counts against the index. It coalesces the decoded records into a
+appending. A seal checks framing, Fact and control coordinates and counts
+against the index whenever the tail contains a prefix restored from storage,
+including after another append. For an exact cache hit built entirely by
+the writer, the record bytes and index entries were produced together.
+Sealing can coalesce those bytes directly into a
 single `.log.zst` frame of about 512 KiB. Records of 36 KiB or more own
 dedicated sealed frames. The writer borrows admitted records and assembles
 one raw frame at a time. The Store admits contiguous suffixes against the

@@ -81,6 +81,43 @@ async fn crash_during_multi_frame_seal_recovers_the_committed_tail() {
 }
 
 #[tokio::test]
+async fn sealing_rechecks_restored_prefixes_even_after_an_active_append() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let batch = multi_frame_batch();
+    let id = batch.session_id.clone();
+    let next = batch.expected_seq + batch.facts.len() as u64 + 1;
+    store.append(batch).await.unwrap();
+    let check = |restored| {
+        let mut writer = store.test_catalog().writer.lock().unwrap();
+        let active = writer.append.active.take();
+        let tx = writer.connection.as_mut().unwrap().transaction().unwrap();
+        let state = session_log::query_write_state(&tx, &id, active, |_, _| Ok(()))
+            .unwrap()
+            .unwrap();
+        assert!(matches!(
+            state.tail_frame,
+            Some(session_log::TailFrame::Active(_))
+        ));
+        let records = state.index.tail.facts.len() + state.index.tail.controls.len();
+        assert!(records > 0);
+        session_log::PARSED.set(0);
+        let staged = session_log::stage_session_log(&tx, &id, state, Vec::new(), None, 0).unwrap();
+        assert!(staged.is_some());
+        assert_eq!(
+            session_log::PARSED.get(),
+            if restored { records } else { 0 }
+        );
+        tx.rollback().unwrap();
+    };
+    check(false);
+    // The rollback discarded the active buffers. Append to the durable tail,
+    // then seal the new cache hit containing that restored prefix.
+    store.append(active_batch("active", next)).await.unwrap();
+    check(true);
+}
+
+#[tokio::test]
 async fn active_tail_is_published_only_after_commit_and_replaced_by_the_next_session() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
