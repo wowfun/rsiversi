@@ -4069,6 +4069,7 @@ dependencies = [
  "async-trait",
  "getrandom 0.3.4",
  "hex",
+ "memchr",
  "rsi-execution",
  "rsi-files-native-fs",
  "rsi-files-protocol",
@@ -5185,6 +5186,7 @@ name = "rsi-shell-native"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "memchr",
  "rsi-jobs",
  "rsi-meta",
  "rsi-process",
