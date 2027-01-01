@@ -430,9 +430,11 @@ and execution. The stream grammar assigns contiguous block indices in source
 order. Argument runs join their call by that index. For each run, check the
 call's cumulative UTF-8 bytes against the Tool input bound before allocating
 or appending that run. An oversized call rejects the whole projection.
-IDs, names and argument runs borrow the settlement. A consumer can visit
-fragments directly, even for interleaved calls. Only a consumer asking for
-contiguous text joins a fragmented call, reserving its exact size once.
+IDs, names and a single packed run borrow the settlement. A consumer can
+read the parts of a run directly, joining them once only if it needs
+contiguous text. When another block interrupts a call, append its resumed
+input to one buffer for that call. A caller takes the completed string
+without copying it. The packed stream owns original fragment boundaries.
 The executor borrows the view until Tool preparation consumes it. A live execution seal gives the completed
 ToolCalls response a private [argument issuer](../../rsi-tools/protocol/README.md).
 Only the call projection can bind the exact block's decoded input.

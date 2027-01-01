@@ -139,7 +139,7 @@ impl Transcript {
                 self.calls
             )
             .ok()?;
-            for fragment in call.fragments() {
+            for fragment in call.argument_parts() {
                 escape(&mut text, fragment, limit)?;
             }
             text.push_str("\n</tool-call>");

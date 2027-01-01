@@ -486,10 +486,15 @@ pub struct RequestedToolCall<'a> {
     id: &'a str,
     name: &'a str,
     kind: rsi_ai_protocol::ToolCallKind,
-    runs: SmallVec<[&'a [SmolStr]; 1]>,
-    bytes: usize,
+    input: CallInput<'a>,
     issuer: Option<&'a ToolArgumentIssuer>,
     block: u32,
+}
+
+#[derive(Debug)]
+enum CallInput<'a> {
+    Run(&'a [SmolStr], usize),
+    Interleaved(String),
 }
 
 impl<'a> RequestedToolCall<'a> {
@@ -511,24 +516,27 @@ impl<'a> RequestedToolCall<'a> {
         self.kind
     }
 
-    /// Original argument fragments in order, excluding intervening sibling events.
-    pub fn fragments(&self) -> impl Iterator<Item = &'a str> + '_ {
-        self.runs
-            .iter()
-            .flat_map(|&run| run.iter().map(SmolStr::as_str))
+    /// Exact argument text in order, excluding sibling blocks.
+    pub fn argument_parts(&self) -> impl Iterator<Item = &str> {
+        let (run, joined): (&[SmolStr], _) = match &self.input {
+            CallInput::Run(run, _) => (run, None),
+            CallInput::Interleaved(text) => (&[], Some(text.as_str())),
+        };
+        run.iter().map(SmolStr::as_str).chain(joined)
     }
 
-    /// Borrows a single fragment, joining only when contiguous text is required.
+    /// Borrows contiguous input. Only a packed run of multiple fragments needs joining.
     #[must_use]
-    pub fn arguments(&self) -> Cow<'a, str> {
-        if let [run] = self.runs.as_slice()
-            && let [one] = *run
-        {
-            return Cow::Borrowed(one.as_str());
+    pub fn arguments(&self) -> Cow<'_, str> {
+        match &self.input {
+            CallInput::Run([one], _) => Cow::Borrowed(one.as_str()),
+            CallInput::Run(run, bytes) => {
+                let mut text = String::with_capacity(*bytes);
+                text.extend(run.iter().map(SmolStr::as_str));
+                Cow::Owned(text)
+            }
+            CallInput::Interleaved(text) => Cow::Borrowed(text),
         }
-        let mut text = String::with_capacity(self.bytes);
-        text.extend(self.fragments());
-        Cow::Owned(text)
     }
 
     /// Only a locally sealed execution has an issuer. A proof cannot be used to issue a call.
@@ -550,8 +558,11 @@ impl<'a> RequestedToolCall<'a> {
                 ToolCall {
                     id,
                     name,
-                    arguments: serde_json::Value::String(self.arguments().into_owned())
-                        .try_into()?,
+                    arguments: serde_json::Value::String(match self.input {
+                        CallInput::Interleaved(text) => text,
+                        CallInput::Run(..) => self.arguments().into_owned(),
+                    })
+                    .try_into()?,
                 },
             )?,
         };
@@ -569,7 +580,11 @@ impl<'a> RequestedToolCall<'a> {
         } else {
             rsi_counters::observe!(Counting, run.iter().map(SmolStr::len).sum())
         };
-        let actual = self.bytes + bytes;
+        let prior = match &self.input {
+            CallInput::Run(_, size) => *size,
+            CallInput::Interleaved(text) => text.len(),
+        };
+        let actual = prior + bytes;
         if rsi_counters::observe!(Budgets, actual > MAXIMUM_TOOL_JSON_BYTES) {
             return Err(SessionError::TooLarge {
                 kind: "model Tool arguments",
@@ -577,8 +592,22 @@ impl<'a> RequestedToolCall<'a> {
                 maximum: MAXIMUM_TOOL_JSON_BYTES,
             });
         }
-        self.bytes = actual;
-        self.runs.push(run);
+        match &mut self.input {
+            CallInput::Run([], _) => self.input = CallInput::Run(run, bytes),
+            CallInput::Run(first, _) => {
+                let mut text = String::with_capacity(actual);
+                text.extend(first.iter().chain(run).map(SmolStr::as_str));
+                self.input = CallInput::Interleaved(text);
+            }
+            CallInput::Interleaved(text) => {
+                if let [one] = run {
+                    text.push_str(one);
+                } else {
+                    text.reserve(bytes);
+                    text.extend(run.iter().map(SmolStr::as_str));
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -706,7 +735,7 @@ impl ModelAttemptLog {
     /// Projects requested calls in source order. Interrupted attempts yield no calls.
     pub fn tool_calls(&self) -> Result<impl ExactSizeIterator<Item = RequestedToolCall<'_>>> {
         use rsi_ai_protocol::ContentStart;
-        let mut calls = SmallVec::<[_; 1]>::new();
+        let mut calls = SmallVec::<[_; 2]>::new();
         if !matches!(
             self.terminal(),
             LanguageEvent::Finished {
@@ -733,8 +762,7 @@ impl ModelAttemptLog {
                         id,
                         name,
                         kind: *kind,
-                        runs: SmallVec::new(),
-                        bytes: 0,
+                        input: CallInput::Run(&[], 0),
                         issuer: self.0.issuer.as_ref(),
                         block: *index,
                     });
@@ -2015,12 +2043,10 @@ mod tests {
                 assert_eq!(calls.len(), 2);
                 let first = calls.next().unwrap();
                 assert_eq!(first.id, "z");
-                assert_eq!(
-                    first.fragments().collect::<Vec<_>>(),
-                    ["{", r#""x":"#, r#""水""#, " ", "}"]
-                );
-                assert_eq!(first.arguments(), r#"{"x":"水" }"#);
-                assert!(matches!(first.arguments(), Cow::Owned(_)));
+                let joined = first.arguments();
+                assert_eq!(joined, r#"{"x":"水" }"#);
+                assert!(matches!(joined, Cow::Borrowed(_)));
+                assert_eq!(first.argument_parts().count(), 1);
                 let single = calls.next().unwrap();
                 assert_eq!(single.id, "a");
                 assert!(matches!(single.arguments(), Cow::Borrowed("{}")));
@@ -2029,6 +2055,47 @@ mod tests {
                 assert_eq!(calls.len(), 0);
             }
         }
+    }
+
+    #[test]
+    fn one_run_stays_borrowed_and_interleaved_freeform_moves_into_the_call() {
+        let events = [
+            LanguageEvent::ContentStarted {
+                index: 0,
+                content: ContentStart::ToolCall {
+                    id: "p".into(),
+                    name: "edit".into(),
+                    kind: rsi_ai_protocol::ToolCallKind::Freeform,
+                },
+            },
+            arguments(0, "add "),
+            call(1, "c"),
+            arguments(1, "{"),
+            arguments(1, "}"),
+            LanguageEvent::ContentFinished { index: 1 },
+            arguments(0, "水\n"),
+            LanguageEvent::ContentFinished { index: 0 },
+            LanguageEvent::Finished {
+                reason: FinishReason::ToolCalls,
+                replay: None,
+            },
+        ];
+        let log = ModelAttemptLog::from_events(events.into_iter().map(|e| (1, e)), true).unwrap();
+        let mut calls = log.tool_calls().unwrap();
+        let patch = calls.next().unwrap();
+        let Cow::Borrowed(input) = patch.arguments() else {
+            panic!("inspection copied the joined input");
+        };
+        let original = input.as_ptr();
+        let call = patch.into_invocation("effect").unwrap().into_call();
+        let text = call.arguments.as_str().unwrap();
+        assert_eq!(text, "add 水\n");
+        assert_eq!(text.as_ptr(), original);
+        let packed = calls.next().unwrap();
+        assert!(packed.argument_parts().eq(["{", "}"]));
+        assert_eq!(packed.arguments(), "{}");
+        let call = packed.into_invocation("effect").unwrap().into_call();
+        assert_eq!(*call.arguments, serde_json::json!({}));
     }
 
     #[test]
@@ -2062,7 +2129,8 @@ mod tests {
             } else {
                 let mut calls = log.tool_calls().unwrap();
                 assert_eq!(calls.next().unwrap().arguments(), "{}");
-                let joined = calls.next().unwrap().arguments();
+                let last = calls.next().unwrap();
+                let joined = last.arguments();
                 assert_eq!(joined.len(), LIMIT);
                 assert!(joined.ends_with("界!"));
             }
