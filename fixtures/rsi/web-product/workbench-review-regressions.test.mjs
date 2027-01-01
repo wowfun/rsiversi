@@ -3664,7 +3664,7 @@ const mockMux = {
         return {target:req.target,body:{facts:[{seq:5,timestamp_ms:new Date(2026,11,31,23,50).getTime(),type:"input_message_claimed",
           source:{type:"completion"},content:[{type:"text",text:"Release review completed."}]}]}};
       }
-      if (req.target === "side-process" && req.input.before === 8 && req.input.limit === 1) {
+      if (["side-process","sess_a"].includes(req.target) && req.input.before === 8 && req.input.limit === 1) {
         return {target:req.target,body:{facts:[{seq:7,timestamp_ms:91,type:"step_prepared",
           prompt:{sections:[{producer:"example",text:"Side prompt <strong>plain</strong>"}]}}]}};
       }
@@ -4114,6 +4114,7 @@ Object.assign(window.__E2E__, {
     await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
     await checkReviewHeaders(browser, serverOrigin, locale, {userAgent:webWinUa});
+    await checkTrajectorySources(context, serverOrigin, locale);
     await checkTrajectoryInspection(context, serverOrigin, locale);
     await checkTrajectoryLoading(context, serverOrigin, locale);
     await checkTrajectoryRequests(context, serverOrigin, locale);
@@ -28233,6 +28234,66 @@ async function checkReviewHeaders(browser, origin, locale, options) {
     }), "expanded output starts below the controls");
     await output.click();
     assert.equal(await row.locator("details[open]").count(),1);
+  } finally { await page.close(); }
+}
+
+async function checkTrajectorySources(context, origin, locale) {
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({width:390,height:844});
+    await openWorkbench(page, origin);
+    await page.evaluate(() => {
+      const {controller} = window.__E2E__;
+      const context = {role:"system",turnId:"run",factSeq:6,text:"",notice:{kind:"context",source:"job"}};
+      controller.store.setState(s => ({...s,viewMode:"trajectory",
+        inheritedEntries:[{...context,id:"previous"}], entries:[
+          {...context,id:"job"},
+          {...context,id:"prompt",factSeq:7,notice:{kind:"system_prompt"}},
+        ]}));
+    });
+    const count = () => page.evaluate(()=>window.__E2E__.rpcLog.filter(c=>c.path.endsWith("/session/history/12/read")).length);
+    const row = id => page.locator('[data-entry-id='+id+']');
+    const toggle = id => row(id).locator('.rsi-record-toggle');
+    await toggle("job").waitFor();
+    assert.equal(await count(),0);
+    await toggle("job").press("Enter");
+    assert.equal(await row("job").locator(".rsi-history-notice").count(),0,"one disclosure per source");
+    const detail = page.locator("#rsi-trajectory-detail");
+    await detail.locator("pre").waitFor();
+    assert.match(await detail.innerText(),/Build completed.*<script>/);
+    assert.equal(await detail.locator("script").count(),0);
+    assert.equal(await toggle("job").getAttribute("aria-controls"),"rsi-trajectory-detail");
+    assert(await toggle("job").evaluate(button=>button===document.activeElement));
+    const raw = row("job").locator('[data-trajectory=source]');
+    await raw.press("Enter");
+    await detail.getByText(/input_message_claimed/).waitFor();
+    assert(await raw.evaluate(button=>button===document.activeElement));
+    await raw.press("Enter");
+    assert.match(await detail.innerText(),/^Build completed/);
+    assert.equal(await count(),1,"source and raw JSON share the recorded Fact");
+    await toggle("prompt").click();
+    await detail.locator("pre").waitFor();
+    assert.equal(await detail.locator("strong").innerText(),"example");
+    assert.equal(await detail.locator("pre").innerText(),"Side prompt <strong>plain</strong>");
+    assert.equal(await toggle("job").getAttribute("aria-expanded"),"false");
+    assert.equal(await count(),2);
+    assert(await row("prompt").evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-source-"+locale+".png")});
+    await toggle("prompt").press("Space");
+    assert.equal(await detail.count(),0);
+    await toggle("previous").press("Enter");
+    await detail.getByText(/previous/).waitFor();
+    assert.equal(await count(),2,"inherited records cannot look up a local Fact");
+    await page.evaluate(() => {
+      const env = window.__E2E__;
+      env.controller.recordedFact = (_,signal) => new Promise(resolve => {
+        signal.addEventListener("abort", () => { env.sourceAborted = true; resolve({}); },{once:true});
+      });
+    });
+    await toggle("job").press("Enter");
+    await toggle("job").press("Enter");
+    assert(await page.evaluate(()=>window.__E2E__.sourceAborted));
+    assert.equal(await detail.count(),0);
   } finally { await page.close(); }
 }
 

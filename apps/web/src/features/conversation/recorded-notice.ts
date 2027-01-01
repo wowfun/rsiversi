@@ -77,7 +77,7 @@ export function turnTrigger(entry:ConversationEntry) {
   return entry.notice?.kind === "context" ? triggers[entry.notice.source] : undefined;
 }
 
-function showSource(body:HTMLElement, type:ConversationNotice["kind"], fact:Record<string,unknown>) {
+export function showSource(body:HTMLElement, type:ConversationNotice["kind"], fact:Record<string,unknown>) {
   const doc = body.ownerDocument;
   if (type === "system_prompt" && fact.type === "step_prepared") {
     body.replaceChildren();

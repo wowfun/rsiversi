@@ -1503,6 +1503,11 @@ to the body in wide tables. In compact tables put the controls above the
 message so the body can use the time and inspector columns too. Keep an
 imported record's source visible. Opening a long record keeps its disclosure
 control in view. That cell keeps new reply text hidden while collapsed.
+Opening a context or system prompt record goes directly to its inspector.
+Show the source as plain text, with producer names for prompt sections.
+One on-demand read supplies both that view and the raw JSON. Collapse,
+replacement and unmount cancel the read. Inherited rows may only show
+the local projection.
 The toolbar clears the selected-tab indicator by one CSS pixel. Keep the
 inspector action in its own column so it never obscures a preview or elapsed
 time. Reveal it on focus or

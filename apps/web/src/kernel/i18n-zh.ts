@@ -578,6 +578,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "trajectory.hideSubcalls": "隐藏子调用",
     "trajectory.showSubcalls": "显示子调用",
     "trajectory.turn": "第 {number} 轮",
+    "trajectory.source": "原文",
     "trajectory.code": "代码",
     "trajectory.arguments": "参数",
     "trajectory.raw": "原始 JSON",

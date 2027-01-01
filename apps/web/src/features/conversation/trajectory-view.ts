@@ -1,4 +1,4 @@
-import { noticeLabel } from "./recorded-notice.ts";
+import { noticeLabel, showSource } from "./recorded-notice.ts";
 import { syncTurnOutcome } from "./work-disclosure.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { ConversationEntry, ModelRequest, WorkbenchController } from "../../models/session-store.ts";
@@ -673,24 +673,31 @@ export function createTrajectoryView(
   };
 }
 
-function program(body:HTMLElement, args:Record<string,unknown>) {
+function sourceView(
+  body:HTMLElement, kind:"program"|"source", source:HTMLElement, data:Record<string,unknown>,
+) {
   const doc = body.ownerDocument;
   const section = doc.createElement("div");
-  section.className = "rsi-record-program";
+  section.className = "rsi-record-" + kind;
   const control = doc.createElement("button");
   control.type = "button";
-  control.dataset.trajectory = "program";
+  control.dataset.trajectory = kind;
   control.setAttribute("aria-controls", body.id);
   body.before(control);
-  const code = recordedCode(doc, args.code as string, "ts");
+  const label = kind === "program" ? "trajectory.code" : "trajectory.source";
   let raw: HTMLElement | undefined;
   function show(json:boolean) {
-    control.textContent = json ? t("trajectory.code") : "{} " + t("trajectory.raw");
-    section.replaceChildren(json ? (raw ??= jsonTree(doc,args)) : code);
+    control.textContent = json ? t(label) : "{} " + t("trajectory.raw");
+    section.replaceChildren(json ? (raw ??= jsonTree(doc,data)) : source);
   }
-  control.onclick = () => show(!!code.parentNode);
+  control.onclick = () => show(!!source.parentNode);
   show(false);
   return section;
+}
+
+function sourceNotice(entry:ConversationEntry) {
+  const kind = entry.notice?.kind;
+  return entry.role === "system" && (kind === "context" || kind === "system_prompt") ? kind : undefined;
 }
 
 async function showFact(
@@ -707,10 +714,16 @@ async function showFact(
   try {
     const source = await controller.recordedFact(seq, signal);
     if (signal.aborted) return;
-    if (entry.role === "tool") {
+    const notice = sourceNotice(entry);
+    if (notice) {
+      const text = doc.createElement("div");
+      showSource(text,notice,source);
+      targetBody.replaceChildren(sourceView(targetBody,"source",text,source));
+    } else if (entry.role === "tool") {
       if (source.type !== "tool_intent" || source.effect_id !== entry.effectId) throw new Error();
       const args = source.arguments as Record<string,unknown>;
-      const input = script && typeof args?.code === "string" ? program(targetBody,args) : jsonTree(doc,args);
+      const input = script && typeof args?.code === "string"
+        ? sourceView(targetBody,"program",recordedCode(doc,args.code,"ts"),args) : jsonTree(doc,args);
       const label = doc.createElement("strong");
       label.textContent = t("trajectory.arguments");
       targetBody.replaceChildren(label,input);
@@ -882,6 +895,7 @@ function createRow(
     toggle?.setAttribute("aria-expanded",String(open));
     content?.show(open);
   }
+  const inspectOnly = entry.role === "request" || !!sourceNotice(entry);
   let toggle:HTMLButtonElement|undefined;
   let preview:HTMLElement|undefined;
   if (entry.role === "tool") {
@@ -915,14 +929,14 @@ function createRow(
     toggle.append(badge,preview);
     main.append(toggle);
     show(entry.role !== "request" && expanded.has(entry));
-    toggle.onclick = entry.role === "request" ? () => inspect(row)
+    toggle.onclick = inspectOnly ? () => inspect(row)
       : () => show(!expanded.has(entry));
   }
   if (entry.role === "request" || (entry.role !== "user" && !entry.streaming)) {
     inspector = doc.createElement("div");
     inspector.className = "rsi-record-inspector";
     more.append(inspector);
-    if (entry.role === "request") inspectButton = toggle;
+    if (inspectOnly) inspectButton = toggle;
     else {
       const script = entry.role === "tool" && entry.toolName === "run_code" && entry.intentSeq;
       inspectButton = doc.createElement("button");

@@ -583,6 +583,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "trajectory.hideSubcalls": "Hide subcalls",
     "trajectory.showSubcalls": "Show subcalls",
     "trajectory.turn": "Turn {number}",
+    "trajectory.source": "Source",
     "trajectory.code": "Code",
     "trajectory.arguments": "Arguments",
     "trajectory.raw": "Raw JSON",
