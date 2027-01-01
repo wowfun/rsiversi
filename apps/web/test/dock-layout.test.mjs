@@ -433,6 +433,61 @@ test("a peer layout change invalidates only the saved list until the next edit o
   assert.deepEqual(saved.read().map(row=>row[0]),["second"]);
 });
 
+test("opening an unpinned Start page alone cannot remove another window's saved tab", t => {
+  const saved = storage(t);
+  const local = createDockStore();
+  local.selectSession("shared");
+  const peer = createDockStore();
+  peer.selectSession("shared");
+  peer.selectRightTab(review);
+  local.onStorage({key:"rsi.sidebar-right.v2"});
+  local.toggleRight();
+  local.toggleRight();
+  assert.equal(saved.writes.length,1);
+  assert.deepEqual(saved.read()[0][3],["review"]);
+  local.selectRightTab(files);
+  local.closeTab(files);
+  assert.deepEqual(saved.read(),[],"closing the last saved tab returns to the default");
+});
+
+test("temporary panes leave a peer's edit to the same Session intact", t => {
+  const saved = storage(t);
+  const local = createDockStore();
+  local.selectSession("shared");
+  local.selectRightTab(files);
+  local.openBrowserTab();
+  assert.equal(saved.read()[0][4],-1,"the selected Files tab is no longer visible");
+  const peer = createDockStore();
+  peer.selectSession("shared");
+  peer.selectRightTab(review);
+  const before = saved.read();
+  const writes = saved.writes.length;
+  local.onStorage({key:"rsi.sidebar-right.v2"});
+
+  const read = t.mock.method(localStorage,"getItem");
+  const encode = t.mock.method(JSON,"stringify");
+  local.openDocument({type:"file",id:"file",path:"61",textPath:"a",name:"a"});
+  const document = local.store.getSnapshot().rightTab;
+  local.openChatTab({id:"chat",title:"Draft"});
+  local.syncTerminalTabs(["term"],"term");
+  const browser = {kind:"browser",id:local.openBrowserTab()};
+  local.moveTab(browser,files);
+  local.floatTab(document);
+  local.closeTab(document);
+  local.toggleRight();
+  local.toggleRight();
+  assert.equal(read.mock.callCount(),0);
+  assert.equal(encode.mock.callCount(),0);
+  assert.equal(saved.writes.length,writes);
+  assert.deepEqual(saved.read(),before);
+
+  local.openDocument({type:"plan",id:"current",seq:12});
+  assert.equal(saved.writes.length,writes+1);
+  const restored = createDockStore();
+  restored.selectSession("shared");
+  assert.equal(restored.store.getSnapshot().rightTab.id,"plan-12");
+});
+
 test("restore reads only the selected layout and keeps a malformed neighbor isolated", t => {
   const saved = storage(t);
   const first = JSON.stringify(["root-1",true,false,["files"],0,-1,0.5,[]]);

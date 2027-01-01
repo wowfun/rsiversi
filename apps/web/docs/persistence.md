@@ -226,8 +226,11 @@ storage and malformed or oversized checkpoints.
 When another window changes this key or clears storage, drop the cached
 checkpoints. Keep live panes in place. The next layout edit or Session
 selection reads the current list so an edit in one Session preserves
-other Sessions' saved layouts. Simultaneous writes to this preference
-use the last value stored by the browser.
+other Sessions' saved layouts. Opening, moving or closing a temporary
+tab without changing any saved tab, position, split, pin or visibility
+does not serialize a layout or replace a peer's edit to the same Session.
+Switching from a saved tab to a temporary tab changes the saved selection.
+Simultaneous writes to this preference use the last value stored by the browser.
 
 Replacing one side chat with another in the same position leaves the
 checkpoint unchanged. Skip serialization and discard geometry history

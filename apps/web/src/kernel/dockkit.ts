@@ -68,7 +68,7 @@ export type ChatDockTab = {
 };
 
 export type RightDockTab =
-  | { kind:"document"; id:string }
+  | { kind:"document"; id:string; readonly planSeq?:number }
   | { kind:"terminal"; id:string }
   | { kind: "builtin"; tab: BuiltinRightDockTab }
   | { kind: "browser"; id: string }
@@ -314,22 +314,47 @@ const MAX_LAYOUT_BYTES = 4096;
 type Saved = [id:string, open:boolean, pinned:boolean, keys:string[], primary:number, secondary:number,
   ratio:number, floats:[number,number,number,number,number][]];
 
+function documentTab(doc:InspectorDocument):RightDockTab {
+  return doc.type === "plan" ? {kind:"document",id:doc.id,planSeq:doc.seq} : {kind:"document",id:doc.id};
+}
+
+function savedTab(tab:RightDockTab | null) {
+  return tab?.kind === "builtin" || (tab?.kind === "document" && tab.planSeq !== undefined) ? tab : null;
+}
+
+// Tabs and floating rectangles keep their identity until replaced. Compare only
+// the entries that can appear in another window after a reload.
+function sameSavedOrder<T extends RightDockTab | FloatingTab>(a:readonly T[], b:readonly T[]) {
+  if (a === b) return true;
+  const included = (item:T) => savedTab("rect" in item ? item.tab : item);
+  let i = 0;
+  let j = 0;
+  while (i < a.length || j < b.length) {
+    while (i < a.length && !included(a[i]!)) i++;
+    while (j < b.length && !included(b[j]!)) j++;
+    if (a[i++] !== b[j++]) return false;
+  }
+  return true;
+}
+
+function sameSavedLayout(a:SessionLayout, b:SessionLayout) {
+  const primary = savedTab(b.rightTab);
+  const secondary = savedTab(b.secondaryTab);
+  return a.guidePinned === b.guidePinned && a.splitRatio === b.splitRatio &&
+    savedTab(a.rightTab) === primary && savedTab(a.secondaryTab) === secondary &&
+    (!(primary || secondary) || a.rightOpen === b.rightOpen) &&
+    sameSavedOrder(a.openTabs,b.openTabs) && sameSavedOrder(a.floating,b.floating);
+}
+
 function checkpoint(id:string, s:SessionLayout):Saved | undefined {
   const keys:string[] = [];
   let primary = -1;
   let secondary = -1;
   const positions = s.floating.length ? new Map<RightDockTab,number>() : undefined;
-  let plans:Map<string,number> | undefined;
-  for (const doc of s.documents) {
-    if (doc.type === "plan") (plans ??= new Map()).set(doc.id,doc.seq);
-  }
-  for (const tab of s.openTabs) {
-    if (tab.kind === "builtin") keys.push(tab.tab);
-    else if (tab.kind === "document") {
-      const seq = plans?.get(tab.id);
-      if (seq === undefined) continue;
-      keys.push("plan-" + seq);
-    } else continue;
+  for (const item of s.openTabs) {
+    const tab = savedTab(item);
+    if (!tab) continue;
+    keys.push(tab.kind === "builtin" ? tab.tab : "plan-" + tab.planSeq);
     const index = keys.length - 1;
     if (tab === s.rightTab) primary = index;
     else if (tab === s.secondaryTab) secondary = index;
@@ -365,8 +390,9 @@ function restore(line: string, width: number, height: number): SessionLayout | u
     if (typeof key !== "string") return;
     const match = /^plan-([1-9]\d*)$/.exec(key);
     if (!match || !Number.isSafeInteger(Number(match[1]))) return;
-    documents.push({id:key,type:"plan",seq:Number(match[1])});
-    openTabs.push({kind:"document",id:key});
+    const plan: InspectorDocument = {id:key,type:"plan",seq:Number(match[1])};
+    documents.push(plan);
+    openTabs.push(documentTab(plan));
   }
   const floating: FloatingTab[] = [];
   for (const rect of rectangles) {
@@ -424,10 +450,12 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     fullscreen:false, isCompactViewport:width < SIDEBAR_DRAWER_BREAKPOINT, sidebarMode:initialMode,
   });
 
-  function save(s:DockLayoutState) {
-    if (!sessionId || s.rightAutoOpenedByPlugin) return;
-    saved ??= readLayouts();
+  function save(previous:DockLayoutState, s:DockLayoutState) {
+    if (!sessionId || s.rightAutoOpenedByPlugin || sameSavedLayout(previous,s)) return;
     const entry = checkpoint(sessionId,s);
+    // Opening an unpinned Start alone still leaves the layout at its default.
+    if (!entry && !checkpoint(sessionId,previous)) return;
+    saved ??= readLayouts();
     const data = entry && JSON.stringify(entry);
     if (saved.get(sessionId) === data) return;
     const removed = saved.delete(sessionId);
@@ -455,7 +483,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     future.length = 0;
     past.push(geometry(state));
     if (past.length > 80) past.shift();
-    save(next);
+    save(state,next);
   }
 
   function change(update:(state:DockLayoutState) => DockLayoutState, layout = false) {
@@ -466,10 +494,10 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       if (!drag) record(state,next);
     } else {
       const tabsChanged = state.openTabs !== next.openTabs;
+      // Non-geometry changes can append tabs, replace Start, or remove tabs.
       if (tabsChanged && (drag || past.length || future.length) &&
-          state.openTabs.some(tab => !next.openTabs.includes(tab))) resetHistory();
-      if (tabsChanged || state.rightOpen !== next.rightOpen ||
-          state.rightTab !== next.rightTab || state.secondaryTab !== next.secondaryTab) save(next);
+          state.openTabs.some((tab,i) => next.openTabs[i] !== tab)) resetHistory();
+      save(state,next);
     }
     store.setState(next);
   }
@@ -481,7 +509,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     to.push(geometry(state));
     const openTabs = [...prior.openTabs, ...state.openTabs.filter(tab => !prior.openTabs.includes(tab) && !isGuideTab(tab))];
     const next = {...state,...prior,openTabs,rightOpen:state.rightOpen || state.floating.length > prior.floating.length};
-    save(next);
+    save(state,next);
     store.setState(next);
     return true;
   }
@@ -592,7 +620,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
     },
     openDocument(document:InspectorDocument,options?:OpenTabOptions) {
       change(s => {
-        const next = place(s,{kind:"document",id:document.id},options);
+        const next = place(s,documentTab(document),options);
         const index = s.documents.findIndex(item => item.id === document.id);
         const previous = s.documents[index];
         if (!previous) return {...next, documents:[...s.documents,document]};
