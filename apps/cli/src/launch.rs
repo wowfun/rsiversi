@@ -1,3 +1,4 @@
+use super::cli::{ConfigCommand, Parse};
 use super::{OsString, PathBuf, RsiError, boot};
 use rsi::{HomeOverrides, LaunchConfiguration};
 use rsi_host::HostPaths;
@@ -83,14 +84,25 @@ pub(super) fn maintain() -> rsi::Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_command(options: &Options, command: &super::Parse) -> rsi::Result<()> {
-    if !(options.reset_config || options.reset_state) {
+pub(super) fn validate_command(options: &Options, command: &Parse) -> rsi::Result<()> {
+    let reset = options.reset_config || options.reset_state;
+    if (reset || options.watch) && matches!(command, Parse::Import(_)) {
+        return Err(RsiError::Boot(
+            "import: import cannot be combined with reset or watch".into(),
+        ));
+    }
+    if !reset {
         return Ok(());
     }
-    let refused = matches!(command, super::Parse::WebControl(_));
+    if matches!(command, Parse::Config(ConfigCommand::Paths { .. })) {
+        return Err(RsiError::Boot(
+            "config paths is read-only and cannot reset homes".into(),
+        ));
+    }
+    let refused = matches!(command, Parse::WebControl(_));
     #[cfg(any(target_os = "linux", windows))]
     let refused =
-        refused || matches!(command, super::Parse::Host(host) if !host.operation.selects_profile());
+        refused || matches!(command, Parse::Host(host) if !host.operation.selects_profile());
     if refused {
         return Err(RsiError::Boot(
             "reset requires an application, config command, or host start/serve/restart".into(),
@@ -162,28 +174,23 @@ pub(super) fn parse(
     Ok((options, arguments.collect()))
 }
 
-pub(super) fn run_config(arguments: &[OsString]) -> u8 {
-    let result = (|| -> rsi::Result<()> {
-        let startup = current()?;
-        let command = arguments
-            .first()
-            .and_then(|argument| argument.to_str())
-            .unwrap_or("show");
-        if command == "paths" {
-            if !(arguments.len() == 1 || (arguments.len() == 2 && arguments[1] == "--legacy")) {
-                return Err(super::cli::usage("config paths accepts only --legacy"));
-            }
-            if startup.options.reset_config || startup.options.reset_state {
-                return Err(super::cli::usage(
-                    "config paths is read-only and cannot reset homes",
-                ));
-            }
+pub(super) fn run_config(command: ConfigCommand) -> u8 {
+    execute_config(command).map_or_else(|error| super::report_error(&error), |()| 0)
+}
+
+fn execute_config(command: ConfigCommand) -> rsi::Result<()> {
+    let startup = current()?;
+    if !matches!(command, ConfigCommand::Paths { .. }) {
+        maintain()?;
+    }
+    match command {
+        ConfigCommand::Paths { legacy } => {
             let mut value = serde_json::json!({
                 "config": startup.paths.config(), "data": startup.paths.data(),
                 "state": startup.paths.state(), "cache": startup.paths.cache(),
                 "tmp": startup.paths.tmp(),
             });
-            if arguments.len() == 2 {
+            if legacy {
                 value["legacy_credentials"] =
                     serde_json::json!(rsi_installation::legacy_credentials());
             }
@@ -192,60 +199,40 @@ pub(super) fn run_config(arguments: &[OsString]) -> u8 {
                 rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&value))
                     .map_err(boot)?
             );
-            return Ok(());
         }
-        if arguments.len() > 1 {
-            return Err(super::cli::usage(
-                "config accepts one operation: init, show, validate or paths [--legacy]",
-            ));
+        ConfigCommand::Init => {
+            let path = if startup.options.reset_config {
+                startup.paths.config().join(rsi::LAUNCH_FILE)
+            } else {
+                LaunchConfiguration::initialize(startup.paths.config())?
+            };
+            println!("{}", path.display());
         }
-        if !matches!(command, "init" | "show" | "validate") {
-            return Err(super::cli::usage(
-                "unknown config operation; use init, show, validate or paths [--legacy]",
-            ));
+        ConfigCommand::Show => {
+            let document = startup.configuration()?;
+            let value = serde_json::json!({
+                "config_home": startup.paths.config(),
+                "data_home": startup.paths.data(),
+                "state_home": startup.paths.state(),
+                "cache_home": startup.paths.cache(),
+                "tmp_home": startup.paths.tmp(),
+                "configuration": document,
+            });
+            println!(
+                "{}",
+                rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&value))
+                    .map_err(boot)?
+            );
         }
-        maintain()?;
-        match command {
-            "init" => {
-                let path = if startup.options.reset_config {
-                    startup.paths.config().join(rsi::LAUNCH_FILE)
-                } else {
-                    LaunchConfiguration::initialize(startup.paths.config())?
-                };
-                println!("{}", path.display());
-            }
-            "show" => {
-                let document = startup.configuration()?;
-                let value = serde_json::json!({
-                    "config_home": startup.paths.config(),
-                    "data_home": startup.paths.data(),
-                    "state_home": startup.paths.state(),
-                    "cache_home": startup.paths.cache(),
-                    "tmp_home": startup.paths.tmp(),
-                    "configuration": document,
-                });
-                println!(
-                    "{}",
-                    rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&value))
-                        .map_err(boot)?
-                );
-            }
-            "validate" => {
-                startup.configuration()?;
-                println!(
-                    "valid\t{}",
-                    startup.paths.config().join(rsi::LAUNCH_FILE).display()
-                );
-            }
-            _ => {
-                return Err(super::cli::usage(
-                    "unknown config operation; use init, show or validate",
-                ));
-            }
+        ConfigCommand::Validate => {
+            startup.configuration()?;
+            println!(
+                "valid\t{}",
+                startup.paths.config().join(rsi::LAUNCH_FILE).display()
+            );
         }
-        Ok(())
-    })();
-    result.map_or_else(|error| super::report_error(&error), |()| 0)
+    }
+    Ok(())
 }
 
 #[cfg(test)]

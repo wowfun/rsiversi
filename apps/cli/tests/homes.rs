@@ -8,6 +8,8 @@ fn information_and_usage_errors_do_not_start_the_async_runtime() {
         (vec!["agent-preset", "default", "--help"], 0),
         (vec!["tui", "--help"], 0),
         (vec!["agent-preset", "unknown"], 2),
+        (vec!["plugin", "list", "extra"], 2),
+        (vec!["core", "recover", "extra"], 2),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_rsi"))
             .env("TOKIO_WORKER_THREADS", "invalid")
@@ -20,6 +22,40 @@ fn information_and_usage_errors_do_not_start_the_async_runtime() {
             "{args:?}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+}
+
+#[test]
+fn rejected_importer_cannot_reset_configuration_or_initialize_the_store() {
+    let root = tempfile::tempdir().unwrap();
+    let config = root.path().join("config");
+    std::fs::create_dir(&config).unwrap();
+    let launch = config.join("rsi.toml");
+    let original = b"default_application = 'personal'\n";
+    std::fs::write(&launch, original).unwrap();
+    for options in [
+        &[][..],
+        &["pkg/export", "--program", "relative", "spec"],
+        &["pkg/export", "--program", "relative", "--help"],
+    ] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rsi"));
+        for name in ["config", "data", "state", "cache", "tmp"] {
+            command
+                .arg(format!("--{name}-home"))
+                .arg(root.path().join(name));
+        }
+        let output = command
+            .args(["--reset-config", "plugin", "install", "--importer"])
+            .args(options)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(if options.contains(&"--help") { 0 } else { 2 })
+        );
+        assert_eq!(std::fs::read(&launch).unwrap(), original);
+        assert_eq!(std::fs::read_dir(&config).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 1);
     }
 }
 

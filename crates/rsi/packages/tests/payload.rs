@@ -835,8 +835,20 @@ fn importer_role_and_protocol_are_admitted_before_selection() {
             .is_err()
     );
     let resolved = store
-        .package_importer("bridge", &digest, "process", "import-generation")
+        .package_importer("bridge", None, "process", "import-generation")
         .unwrap();
     assert_eq!(resolved.arguments[1], "import-generation");
+    assert_eq!(resolved.package.digest(), digest);
+    store.uninstall(&["bridge".into()]).unwrap();
+    assert!(
+        store
+            .package_importer("bridge", None, "process", "absent")
+            .is_err()
+    );
+    let pinned = store
+        .package_importer("bridge", Some(&digest), "process", "exact")
+        .unwrap();
+    assert!(Arc::ptr_eq(&resolved.package, &pinned.package));
+    assert_eq!(pinned.arguments[1], "exact");
     assert_eq!(std::fs::read(&resolved.arguments[0]).unwrap(), b"host");
 }

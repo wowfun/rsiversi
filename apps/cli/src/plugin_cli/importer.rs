@@ -1,97 +1,58 @@
 use super::error;
+use rsi::PackageImport;
 use rsi_packages::{PackageStore, Resolution};
-use std::{ffi::OsString, path::PathBuf, sync::Arc};
+use std::{ffi::OsString, path::Path, sync::Arc};
 use tokio_util::sync::CancellationToken;
 #[cfg(test)]
 use {serde_json::json, std::time::Duration};
 
-struct Invocation {
-    package: String,
-    export: String,
-    program: PathBuf,
-    specifications: Vec<String>,
-}
-fn parse(arguments: &[OsString]) -> rsi::Result<Invocation> {
-    if !(4..=131).contains(&arguments.len()) || arguments[1] != "--program" {
-        return Err(error(
-            "expected PACKAGE/EXPORT --program ABSOLUTE_EXE SPEC...",
-        ));
+pub(super) fn parse(mut arguments: impl Iterator<Item = OsString>) -> rsi::Result<PackageImport> {
+    let usage = || error("expected PACKAGE/EXPORT --program ABSOLUTE_EXE SPEC...");
+    let importer = arguments.next().ok_or_else(usage)?;
+    if arguments.next().is_none_or(|arg| arg != "--program") {
+        return Err(usage());
     }
-    let (package, export) = arguments[0]
+    let program = arguments.next().ok_or_else(usage)?;
+    let (package, export) = importer
         .to_str()
         .and_then(|value| value.split_once('/'))
         .ok_or_else(|| error("importer must be PACKAGE/EXPORT"))?;
-    rsi_packages::validate_identifier(package).map_err(error)?;
-    rsi_packages::validate_identifier(export).map_err(error)?;
-    let program = PathBuf::from(&arguments[2]);
-    if !program.is_absolute() {
-        return Err(error("importer program must be absolute"));
-    }
-    let specifications = arguments[3..]
-        .iter()
+    let specifications = arguments
         .map(|value| {
             value
-                .to_str()
-                .filter(|value| !value.is_empty() && !value.contains('\0'))
-                .map(str::to_owned)
-                .ok_or_else(|| error("invalid import specification"))
+                .into_string()
+                .map_err(|_| error("invalid import specification"))
         })
-        .collect::<rsi::Result<Vec<_>>>()?;
-    if specifications.len() > 128
-        || specifications.iter().map(String::len).sum::<usize>() > 64 * 1024
-    {
-        return Err(error("import specification capacity"));
-    }
-    Ok(Invocation {
-        package: package.into(),
-        export: export.into(),
-        program,
-        specifications,
-    })
+        .collect::<rsi::Result<_>>()?;
+    PackageImport::new(package, export, program.into(), specifications)
 }
 
 pub(super) async fn install(
     store: Arc<PackageStore>,
-    arguments: &[OsString],
-    temporary_root: &std::path::Path,
+    invocation: PackageImport,
+    temporary_root: &Path,
 ) -> rsi::Result<Resolution> {
     let stop = CancellationToken::new();
-    let work = install_inner(store, arguments, stop.clone(), temporary_root);
+    let workspace = std::env::current_dir().map_err(error)?;
+    let work = rsi::import_packages(
+        store,
+        invocation,
+        &workspace,
+        temporary_root,
+        rsi_serve::supported_protocols(),
+        stop.clone(),
+    );
     tokio::pin!(work);
-    tokio::select! {
-        result = &mut work => result,
+    let admission = tokio::select! {
+        result = &mut work => result?,
         signal = tokio::signal::ctrl_c() => {
             stop.cancel();
             let result = work.await;
             signal.map_err(error)?;
-            result
+            result?
         }
-    }
-}
-async fn install_inner(
-    store: Arc<PackageStore>,
-    arguments: &[OsString],
-    stop: CancellationToken,
-    temporary_root: &std::path::Path,
-) -> rsi::Result<Resolution> {
-    let invocation = parse(arguments)?;
-    rsi::import_packages(
-        store,
-        rsi::PackageImport {
-            digest: None,
-            package: invocation.package,
-            export: invocation.export,
-            program: invocation.program,
-            options: None,
-            workspace: std::env::current_dir().map_err(error)?,
-            temporary_root: temporary_root.into(),
-            specifications: invocation.specifications,
-        },
-        rsi_serve::supported_protocols(),
-        stop,
-    )
-    .await
-    .map(|admission| admission.resolution)
+    };
+    Ok(admission.resolution)
 }
 
 #[cfg(test)]
@@ -141,7 +102,13 @@ mod tests {
             "fixture".into(),
         ];
         let scratch = root.path().join("scratch");
-        let accepted = install(store.clone(), &args, &scratch).await.unwrap();
+        let accepted = install(
+            store.clone(),
+            parse(args.iter().cloned()).unwrap(),
+            &scratch,
+        )
+        .await
+        .unwrap();
         assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
         let digest = accepted.packages["imported"].digest.clone();
         assert_eq!(
@@ -149,7 +116,15 @@ mod tests {
             hash(b"verified native importer publication")
         );
         args[3] = "escape".into();
-        assert!(install(store.clone(), &args, &scratch).await.is_err());
+        assert!(
+            install(
+                store.clone(),
+                parse(args.iter().cloned()).unwrap(),
+                &scratch
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(
             store.resolution().unwrap().packages["imported"].digest,
             digest
@@ -159,7 +134,14 @@ mod tests {
         args.push(marker.clone().into_os_string());
         let stop = CancellationToken::new();
         let (cancelled, ()) = tokio::join!(
-            install_inner(store.clone(), &args, stop.clone(), &scratch),
+            rsi::import_packages(
+                store.clone(),
+                parse(args.into_iter()).unwrap(),
+                root.path(),
+                &scratch,
+                rsi_serve::supported_protocols(),
+                stop.clone(),
+            ),
             async {
                 tokio::time::timeout(Duration::from_secs(10), async {
                     while !marker.exists() {

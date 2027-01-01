@@ -17,7 +17,7 @@ Applications:\n\
 \n\
 Commands:\n\
   run             Run a named Application Profile (addons: Linux)\n\
-  config          Initialize, show or validate configuration\n\
+  config          Initialize, inspect or validate configuration and paths\n\
   core            Upgrade the core or recover an upgrade (Windows/Linux)\n\
   import          Import owned data from existing homes\n\
   plugin          Install and manage application packages\n\
@@ -91,11 +91,12 @@ Commands:\n\
 pub(super) const BOOT_FAILURE_EXIT_CODE: u8 = 2;
 
 pub(super) enum Parse {
-    Core(Vec<OsString>),
-    Import(Vec<OsString>),
+    #[cfg(any(target_os = "linux", windows))]
+    Core(super::core_cli::Command),
+    Import(super::import_cli::Command),
     WebControl(bool),
-    Plugin(Vec<OsString>),
-    Config(Vec<OsString>),
+    Plugin(super::plugin_cli::Command),
+    Config(ConfigCommand),
     #[cfg(unix)]
     Addon(super::addon_cli::Command),
     #[cfg(not(unix))]
@@ -671,7 +672,7 @@ fn set_host_flag(flag: &mut bool, name: &str) -> rsi::Result<()> {
 pub(super) const CORE_HELP: &str = "Usage: rsi core upgrade [--local PACKAGE_DIRECTORY] [--allow-capability-drop]\n       rsi core recover\nUpgrade verifies the core package and its declared edition/capabilities before stopping the Host or probing candidate bytes.\nPass --allow-capability-drop to explicitly allow downgrading from a full edition to a slim core edition.\nRecorded installations update core, uninstaller, launcher and installation record together.\nUnrecorded executables retain single-file upgrades. Recovery restores previous artifacts and Host state.\n--local requires a core package directory with package.json, not a bare executable.\n";
 pub(super) const IMPORT_HELP: &str = "Usage: rsi [GLOBAL HOMES] import --config-home OLD_CONFIG --data-home OLD_DATA --state-home OLD_STATE [--dry-run]\n       rsi [GLOBAL HOMES] import recover\nStop both Hosts first. Preflight, stage and back up owned data; preserve unrelated files.\n";
 pub(super) const PLUGIN_HELP: &str = "Usage: rsi plugin list\n       rsi plugin install NAME [NAME ...]\n       rsi plugin install --local DIR [DIR ...]\n       rsi plugin install --importer PACKAGE/EXPORT --program ABSOLUTE_EXE SPEC...\n       rsi plugin uninstall NAME [NAME ...]\n       rsi plugin gc\nEach local directory contains package.json and its declared files.\n";
-const CONFIG_HELP: &str = "Usage: rsi config init|show|validate|paths [--legacy]\nUse global home options to select the configuration and state directories.\n";
+pub(super) const CONFIG_HELP: &str = "Usage: rsi config init|show|validate\n       rsi config paths [--legacy]\nUse global home options to select the configuration and state directories.\n";
 pub(super) const RUN_HELP: &str = "Usage: rsi [GLOBAL OPTIONS] run PROFILE [-- APPLICATION ARGUMENTS]\nUse rsi APPLICATION --help for a built-in application's options.\nCustom Profile help does not load or execute the Profile.\n";
 
 fn wants_help(arguments: &[OsString]) -> bool {
@@ -681,117 +682,103 @@ fn wants_help(arguments: &[OsString]) -> bool {
         .any(|arg| arg == "--help" || arg == "-h")
 }
 
-fn command_usage(command: &str, message: &str) -> RsiError {
-    let help = match command {
-        "config" => CONFIG_HELP,
-        "core" => CORE_HELP,
-        "import" => IMPORT_HELP,
-        "plugin" => PLUGIN_HELP,
-        "host" => HOST_HELP,
-        "profile" => PROFILE_HELP,
-        "agent-store" => AGENT_STORE_HELP,
-        "agent-preset" => AGENT_PRESET_HELP,
-        "addon" => super::addon_cli::HELP,
-        _ => HELP,
+#[derive(Clone, Copy)]
+pub(super) enum ConfigCommand {
+    Init,
+    Show,
+    Validate,
+    Paths { legacy: bool },
+}
+
+fn parse_config(arguments: &[OsString]) -> rsi::Result<Parse> {
+    let command = match arguments {
+        [op] if op == "init" => ConfigCommand::Init,
+        [op] if op == "show" => ConfigCommand::Show,
+        [op] if op == "validate" => ConfigCommand::Validate,
+        [op] if op == "paths" => ConfigCommand::Paths { legacy: false },
+        [op, flag] if op == "paths" && flag == "--legacy" => ConfigCommand::Paths { legacy: true },
+        [op, ..] if op == "paths" => {
+            return Err(RsiError::Boot(format!(
+                "config paths accepts only --legacy\n{CONFIG_HELP}"
+            )));
+        }
+        _ => {
+            return Err(RsiError::Boot(format!(
+                "invalid config command\n{CONFIG_HELP}"
+            )));
+        }
     };
-    RsiError::Boot(format!("{message}\n{help}"))
+    Ok(Parse::Config(command))
 }
 
 fn management_help(first: &str, rest: &[OsString]) -> rsi::Result<Option<&'static str>> {
-    if matches!(
-        first,
-        "agent-store" | "agent-preset" | "profile" | "host" | "addon"
-    ) && wants_help(rest)
-    {
-        let token = |index: usize| rest.get(index).and_then(|arg| arg.to_str()).unwrap_or("");
-        let help = |value: &str| matches!(value, "--help" | "-h");
-        let valid = help(token(0))
-            || match first {
-                "agent-store" => matches!(token(0), "verify" | "compact"),
-                "agent-preset" => {
-                    matches!(token(0), "list" | "show" | "path" | "copy" | "delete")
-                        || (token(0) == "default"
-                            && (help(token(1)) || matches!(token(1), "get" | "set" | "clear")))
-                }
-                "profile" => {
-                    matches!(token(0), "application" | "host")
-                        && (help(token(1))
-                            || matches!(token(1), "list" | "show" | "path" | "copy" | "delete")
-                            || (token(0) == "host" && token(1) == "preview")
-                            || (cfg!(unix) && matches!(token(1), "preview-edit" | "commit-edit")))
-                }
-                "host" => matches!(
-                    token(0),
-                    "start" | "serve" | "restart" | "stop" | "status" | "reload"
-                ),
-                "addon" => matches!(
-                    token(0),
-                    "list"
-                        | "install"
-                        | "uninstall"
-                        | "enable"
-                        | "disable"
-                        | "build"
-                        | "watch"
-                        | "refresh"
-                ),
-                _ => false,
-            };
-        if !valid {
-            return Err(command_usage(
-                first,
-                &format!("unknown {first} command path"),
-            ));
-        }
-        return Ok(Some(match first {
-            "agent-store" => AGENT_STORE_HELP,
-            "agent-preset" if token(0) == "default" => AGENT_PRESET_DEFAULT_HELP,
-            "agent-preset" => AGENT_PRESET_HELP,
-            "profile" => PROFILE_HELP,
-            "host" => HOST_HELP,
-            "addon" => super::addon_cli::HELP,
-            _ => unreachable!(),
-        }));
-    }
-    Ok(None)
-}
-
-fn parse_maintenance(first: &str, rest: Vec<OsString>) -> rsi::Result<Parse> {
-    let valid_operation = rest
-        .first()
-        .and_then(|arg| arg.to_str())
-        .is_some_and(|operation| {
-            matches!(operation, "--help" | "-h")
-                || match first {
-                    "config" => matches!(operation, "init" | "show" | "validate" | "paths"),
-                    "core" => matches!(operation, "upgrade" | "recover"),
-                    "import" => matches!(
-                        operation,
-                        "recover" | "--config-home" | "--data-home" | "--state-home" | "--dry-run"
-                    ),
-                    "plugin" => matches!(operation, "list" | "install" | "uninstall" | "gc"),
-                    _ => false,
-                }
-        });
-    if !valid_operation {
-        return Err(command_usage(
-            first,
-            &format!("unknown or missing {first} command path"),
-        ));
-    }
-    let help_requested = wants_help(&rest);
-    let (help, command) = match first {
-        "config" => (CONFIG_HELP, Parse::Config(rest)),
-        "core" => (CORE_HELP, Parse::Core(rest)),
-        "import" => (IMPORT_HELP, Parse::Import(rest)),
-        "plugin" => (PLUGIN_HELP, Parse::Plugin(rest)),
-        _ => unreachable!("matched command"),
+    let token = |index: usize| rest.get(index).and_then(|arg| arg.to_str()).unwrap_or("");
+    let help = |value: &str| matches!(value, "--help" | "-h");
+    let op = token(0);
+    let (usage, valid) = match first {
+        "config" => (
+            CONFIG_HELP,
+            matches!(op, "init" | "show" | "validate" | "paths"),
+        ),
+        "core" => (CORE_HELP, matches!(op, "upgrade" | "recover")),
+        "import" => (
+            IMPORT_HELP,
+            matches!(
+                op,
+                "recover" | "--config-home" | "--data-home" | "--state-home" | "--dry-run"
+            ),
+        ),
+        "plugin" => (
+            PLUGIN_HELP,
+            matches!(op, "list" | "install" | "uninstall" | "gc"),
+        ),
+        "agent-store" => (AGENT_STORE_HELP, matches!(op, "verify" | "compact")),
+        "agent-preset" if op == "default" => (
+            AGENT_PRESET_DEFAULT_HELP,
+            help(token(1)) || matches!(token(1), "get" | "set" | "clear"),
+        ),
+        "agent-preset" => (
+            AGENT_PRESET_HELP,
+            matches!(op, "list" | "show" | "path" | "copy" | "delete"),
+        ),
+        "profile" => (
+            PROFILE_HELP,
+            matches!(op, "application" | "host")
+                && (help(token(1))
+                    || matches!(token(1), "list" | "show" | "path" | "copy" | "delete")
+                    || (op == "host" && token(1) == "preview")
+                    || (cfg!(unix) && matches!(token(1), "preview-edit" | "commit-edit"))),
+        ),
+        "host" => (
+            HOST_HELP,
+            matches!(
+                op,
+                "start" | "serve" | "restart" | "stop" | "status" | "reload"
+            ),
+        ),
+        "addon" => (
+            super::addon_cli::HELP,
+            matches!(
+                op,
+                "list"
+                    | "install"
+                    | "uninstall"
+                    | "enable"
+                    | "disable"
+                    | "build"
+                    | "watch"
+                    | "refresh"
+            ),
+        ),
+        _ => return Ok(None),
     };
-    Ok(if help_requested {
-        Parse::Help(help)
+    if valid || help(op) {
+        Ok(Some(usage))
     } else {
-        command
-    })
+        Err(RsiError::Boot(format!(
+            "unknown {first} command path\n{usage}"
+        )))
+    }
 }
 
 pub(super) fn parse_cli(arguments: impl IntoIterator<Item = OsString>) -> rsi::Result<Parse> {
@@ -807,12 +794,6 @@ pub(super) fn parse_cli(arguments: impl IntoIterator<Item = OsString>) -> rsi::R
         return Ok(Parse::Version);
     }
     let rest: Vec<_> = arguments.collect();
-    if let Some(help) = management_help(&first, &rest)? {
-        return Ok(Parse::Help(help));
-    }
-    if matches!(first.as_str(), "config" | "core" | "import" | "plugin") {
-        return parse_maintenance(&first, rest);
-    }
     if first == "web"
         && let Some(operation) = rest.first().and_then(|arg| arg.to_str())
         && matches!(operation, "stop" | "status")
@@ -834,8 +815,8 @@ pub(super) fn parse_cli(arguments: impl IntoIterator<Item = OsString>) -> rsi::R
             arguments: rest,
         }));
     }
-    let mut arguments = rest.into_iter();
     if first == "run" {
+        let mut arguments = rest.into_iter();
         let profile = arguments
             .next()
             .ok_or_else(|| usage("run requires an Application Profile name"))?;
@@ -849,36 +830,33 @@ pub(super) fn parse_cli(arguments: impl IntoIterator<Item = OsString>) -> rsi::R
             arguments: arguments.collect(),
         }));
     }
-    if first == "addon" {
+    if wants_help(&rest)
+        && let Some(help) = management_help(&first, &rest)?
+    {
+        return Ok(Parse::Help(help));
+    }
+    match first.as_str() {
+        "config" => parse_config(&rest),
+        "import" => super::import_cli::parse(rest).map(Parse::Import),
+        "plugin" => super::plugin_cli::parse(rest).map(Parse::Plugin),
+        #[cfg(any(target_os = "linux", windows))]
+        "core" => super::core_cli::parse(rest).map(Parse::Core),
+        #[cfg(not(any(target_os = "linux", windows)))]
+        "core" => Err(RsiError::Boot(format!(
+            "core maintenance requires Windows or Linux\n{CORE_HELP}"
+        ))),
         #[cfg(unix)]
-        return super::addon_cli::parse(arguments);
+        "addon" => super::addon_cli::parse(rest.into_iter()),
         #[cfg(not(unix))]
-        return Ok(
-            if arguments
-                .take_while(|argument| argument != "--")
-                .any(|argument| matches!(argument.to_str(), Some("--help" | "-h")))
-            {
-                Parse::Help(super::addon_cli::HELP)
-            } else {
-                Parse::AddonUnsupported
-            },
-        );
+        "addon" => Ok(Parse::AddonUnsupported),
+        "profile" => parse_profile_command(rest.into_iter()),
+        "host" => parse_host_command(rest.into_iter()),
+        "agent-preset" => parse_agent_preset(rest.into_iter()),
+        "agent-store" => parse_agent_store(rest.into_iter()),
+        _ => Err(usage(format!(
+            "unknown command `{first}`; select an Application Profile with rsi run NAME"
+        ))),
     }
-    if first == "profile" {
-        return parse_profile_command(arguments);
-    }
-    if first == "host" {
-        return parse_host_command(arguments);
-    }
-    if first == "agent-preset" {
-        return parse_agent_preset(arguments);
-    }
-    if first == "agent-store" {
-        return parse_agent_store(arguments);
-    }
-    Err(usage(format!(
-        "unknown command `{first}`; select an Application Profile with rsi run NAME"
-    )))
 }
 
 pub(super) fn usage(message: impl Into<String>) -> RsiError {

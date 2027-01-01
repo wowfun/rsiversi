@@ -115,7 +115,9 @@ remaining dependencies; `plugin gc` reclaims only unused generations.
 
 Reset is an exclusive maintenance operation, not recursive home deletion.
 Reset options are global and precede the application or command. Host stop/status/
-reload and Web stop/status reject reset flags before maintenance. Help does not
+reload, Web stop/status, import and read-only `config paths` reject reset flags
+before maintenance. Invalid maintenance syntax leaves the homes untouched.
+Help does not
 resolve homes or perform maintenance. Tokens after the application, including
 `--reset-state`, remain that application's literal arguments.
 `--reset-config` archives launch/Profile selection and Settings while preserving

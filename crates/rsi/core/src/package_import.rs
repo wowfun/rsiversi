@@ -12,55 +12,55 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-/// A caller's explicit importer and workspace authority.
+/// Admitted importer selection and ordered package specifications.
 #[derive(Debug)]
 pub struct PackageImport {
-    /// Installed importer package.
-    pub package: String,
-    /// Exact importer for a configured profile; CLI invocations use the selected generation.
+    package: String,
+    export: String,
+    program: PathBuf,
+    specifications: Vec<String>,
+    /// Configured profiles can pin the importer to an exact generation.
     pub digest: Option<String>,
-    /// Named importer export.
-    pub export: String,
-    /// Independently resolved executable.
-    pub program: PathBuf,
-    /// Invoking workspace used to resolve explicit relative sources.
-    pub workspace: PathBuf,
-    /// Explicit absolute parent for a private per-operation scratch directory.
-    pub temporary_root: PathBuf,
-    /// Ordered package specifications.
-    pub specifications: Vec<String>,
     /// Optional configuration interpreted by the selected importer.
     pub options: Option<serde_json::Value>,
 }
 impl PackageImport {
-    fn validate(&self) -> crate::Result<()> {
-        if let Some(options) = &self.options
-            && (!options.is_object()
-                || rsi_counters::observe!(Serialization, serde_json::to_vec(options))
-                    .map_err(error)?
-                    .len()
-                    > 64 * 1024)
-        {
-            return Err(error("invalid importer options"));
+    /// Admit the invocation without accessing homes or the package store.
+    pub fn new(
+        package: &str,
+        export: &str,
+        program: PathBuf,
+        specifications: Vec<String>,
+    ) -> crate::Result<Self> {
+        rsi_packages::validate_identifier(package).map_err(error)?;
+        rsi_packages::validate_identifier(export).map_err(error)?;
+        if !program.is_absolute() {
+            return Err(error("importer program must be absolute"));
         }
-        rsi_packages::validate_identifier(&self.package).map_err(error)?;
-        rsi_packages::validate_identifier(&self.export).map_err(error)?;
-        if !self.workspace.is_absolute()
-            || !self.temporary_root.is_absolute()
-            || !self.program.is_absolute()
-            || self.specifications.is_empty()
-            || self.specifications.len() > 128
-            || self
-                .specifications
-                .iter()
-                .any(|s| s.is_empty() || s.contains('\0'))
-            || self.specifications.iter().map(String::len).sum::<usize>() > 64 * 1024
-        {
-            return Err(error("invalid package import selection"));
+        if !(1..=128).contains(&specifications.len()) {
+            return Err(error("import specification capacity"));
         }
-        Ok(())
+        let mut bytes = 0;
+        for spec in &specifications {
+            bytes += spec.len();
+            if bytes > 64 * 1024 {
+                return Err(error("import specification capacity"));
+            }
+            if spec.is_empty() || spec.contains('\0') {
+                return Err(error("invalid import specification"));
+            }
+        }
+        Ok(Self {
+            package: package.into(),
+            export: export.into(),
+            program,
+            specifications,
+            digest: None,
+            options: None,
+        })
     }
 }
+
 /// Published resolution and names produced by this importer operation.
 #[derive(Debug)]
 pub struct PackageAdmission {
@@ -116,10 +116,12 @@ fn imported(value: serde_json::Value) -> crate::Result<Imported> {
 pub async fn import_packages(
     store: Arc<PackageStore>,
     invocation: PackageImport,
+    workspace: &Path,
+    temporary_root: &Path,
     protocols: Vec<rsi_api_protocol::ProtocolDescriptor>,
     stop: CancellationToken,
 ) -> crate::Result<PackageAdmission> {
-    let prepared = prepare_import(&store, invocation, &stop)
+    let prepared = prepare_import(&store, invocation, workspace, temporary_root, &stop)
         .await?
         .ok_or_else(|| error("import cancelled"))?;
     prepared
@@ -136,11 +138,15 @@ pub async fn import_packages(
 pub async fn stage_packages(
     store: Arc<PackageStore>,
     invocation: PackageImport,
+    workspace: &Path,
+    temporary_root: &Path,
     protocols: Vec<rsi_api_protocol::ProtocolDescriptor>,
     stop: CancellationToken,
     profile: String,
 ) -> crate::Result<Option<rsi_packages::StagedPackages>> {
-    let Some(prepared) = prepare_import(&store, invocation, &stop).await? else {
+    let Some(prepared) =
+        prepare_import(&store, invocation, workspace, temporary_root, &stop).await?
+    else {
         return Ok(None);
     };
     let producer = stop.clone();
@@ -209,45 +215,46 @@ impl PreparedImport {
 async fn prepare_import(
     store: &Arc<PackageStore>,
     invocation: PackageImport,
+    workspace: &Path,
+    temporary_root: &Path,
     stop: &CancellationToken,
 ) -> crate::Result<Option<PreparedImport>> {
-    invocation.validate()?;
-    let selected = match invocation.digest {
-        Some(digest) => digest,
-        None => {
-            store
-                .resolution()
+    if !workspace.is_absolute() || !temporary_root.is_absolute() {
+        return Err(error(
+            "package import requires absolute workspace and scratch roots",
+        ));
+    }
+    if let Some(options) = &invocation.options
+        && (!options.is_object()
+            || rsi_counters::observe!(Serialization, serde_json::to_vec(options))
                 .map_err(error)?
-                .packages
-                .remove(&invocation.package)
-                .ok_or_else(|| error("importer package is not installed"))?
-                .digest
-        }
-    };
-    let scratch = import_scratch(&invocation.temporary_root)?;
-    let root =
-        crate::normalize_launch_path(scratch.path(), &std::env::current_dir().map_err(error)?)?;
+                .len()
+                > 64 * 1024)
+    {
+        return Err(error("invalid importer options"));
+    }
+    let scratch = import_scratch(temporary_root)?;
+    let root = scratch.path();
     let generation = format!(
         "import-{}",
-        scratch
-            .path()
-            .file_name()
+        root.file_name()
             .and_then(|name| name.to_str())
             .ok_or_else(|| error("temporary path is not UTF-8"))?
     );
-    let verification = {
-        let store = Arc::clone(store);
-        let (name, digest, export, identity) = (
-            invocation.package.clone(),
-            selected.clone(),
-            invocation.export.clone(),
-            generation.clone(),
-        );
-        tokio::task::spawn_blocking(move || {
-            store.package_importer(&name, &digest, &export, &identity)
-        })
-    };
-    let resolved = verification.await.map_err(error)?.map_err(error)?;
+    let store = Arc::clone(store);
+    let (resolved, generation) = tokio::task::spawn_blocking(move || {
+        store
+            .package_importer(
+                &invocation.package,
+                invocation.digest.as_deref(),
+                &invocation.export,
+                &generation,
+            )
+            .map(|resolved| (resolved, generation))
+    })
+    .await
+    .map_err(error)?
+    .map_err(error)?;
     if stop.is_cancelled() {
         return Ok(None);
     }
@@ -257,17 +264,17 @@ async fn prepare_import(
         program: invocation.program,
         arguments: resolved.arguments,
         cwd: resolved.cwd,
-        environment: private_environment(&root)?,
+        environment: private_environment(root)?,
         generation,
     };
-    let running = start_importer(&root, launch, resolved.package.clone()).await?;
+    let running = start_importer(root, launch, resolved.package.clone()).await?;
     let result = async {
         let connection = running.lookup_local::<rsi_extension::ExtensionContract>()
             .ok_or_else(|| error("importer failed to activate"))?;
         let cancellation = stop.child_token();
         let mut payload = json!({"format":1,"staging":stage,
-            "workspace":invocation.workspace,"specifications":invocation.specifications,
-            "importer":{"package":invocation.package,"digest":selected,"dependencies":resolved.package.manifest().dependencies}});
+            "workspace":workspace,"specifications":invocation.specifications,
+            "importer":{"package":resolved.package.manifest().name,"digest":resolved.package.digest(),"dependencies":resolved.package.manifest().dependencies}});
         if let Some(options) = invocation.options { payload["options"] = options; }
         let request = connection.request("package.import", payload, cancellation.clone());
         let result = tokio::select! {
@@ -288,7 +295,7 @@ async fn prepare_import(
         return Ok(None);
     }
     let imported = result?;
-    let (sources, names) = imported_sources(&imported, &stage, &root)?;
+    let (sources, names) = imported_sources(&imported, &stage, root)?;
     if stop.is_cancelled() {
         return Ok(None);
     }
@@ -446,6 +453,29 @@ async fn start_importer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn importer_selection_enforces_names_program_and_utf8_limits_before_io() {
+        let exe = std::env::current_exe().unwrap();
+        let admit = |specs| PackageImport::new("tools", "install", exe.clone(), specs);
+        assert!(admit(vec!["x".repeat(512); 128]).is_ok());
+        for invalid in [
+            vec![],
+            vec!["x".into(); 129],
+            vec![String::new()],
+            vec!["nul\0here".into()],
+            vec!["é".repeat(32768), "1".into()],
+        ] {
+            assert!(admit(invalid).is_err());
+        }
+        for (package, export, program) in [
+            ("../pkg", "install", exe.clone()),
+            ("tools", "", exe),
+            ("tools", "install", PathBuf::from("relative")),
+        ] {
+            assert!(PackageImport::new(package, export, program, vec!["x".into()]).is_err());
+        }
+    }
+
     #[test]
     fn import_scratch_uses_the_selected_parent_and_removes_only_its_children() {
         let root = tempfile::tempdir().unwrap();

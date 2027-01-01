@@ -18,74 +18,67 @@ fn local_dir_source(path: &Path, cwd: &Path) -> rsi::Result<rsi_packages::Instal
 
 use super::cli::PLUGIN_HELP as HELP;
 
-pub(super) async fn run(arguments: &[OsString]) -> u8 {
-    let result: rsi::Result<()> = async {
-        let command = match arguments.first().and_then(|arg| arg.to_str()) {
-            Some("list" | "gc") if arguments.len() == 1 => arguments[0].to_str().unwrap(),
-            Some("install") if arguments.get(1).is_some_and(|arg| arg == "--importer") => {
-                "importer"
-            }
-            Some("install")
-                if arguments.get(1).is_some_and(|arg| arg == "--local")
-                    && (3..=130).contains(&arguments.len()) =>
+pub(super) enum Command {
+    List,
+    Collect,
+    Import(rsi::PackageImport),
+    Local(Vec<PathBuf>),
+    Install(Vec<String>),
+    Uninstall(Vec<String>),
+}
+
+pub(super) fn parse(arguments: Vec<OsString>) -> rsi::Result<Command> {
+    let mut args = arguments.into_iter();
+    let operation = args.next();
+    let operands = args.as_slice();
+    match operation.as_ref().and_then(|arg| arg.to_str()) {
+        Some("list") if operands.is_empty() => Ok(Command::List),
+        Some("gc") if operands.is_empty() => Ok(Command::Collect),
+        Some("install") if operands.first().is_some_and(|arg| arg == "--importer") => {
+            importer::parse(args.skip(1)).map(Command::Import)
+        }
+        Some("install") if operands.first().is_some_and(|arg| arg == "--local") => {
+            if !(1..=128).contains(&operands[1..].len())
+                || operands[1..].iter().any(|arg| arg.is_empty())
             {
-                "local"
+                return Err(error(HELP));
             }
-            Some("install" | "uninstall")
-                if (2..=129).contains(&arguments.len())
-                    && arguments[1..]
-                        .iter()
-                        .all(|arg| arg.to_str().is_some_and(|name| !name.starts_with('-'))) =>
-            {
-                arguments[0].to_str().unwrap()
-            }
-            _ => return Err(error(HELP)),
-        };
-        super::launch::maintain()?;
-        let paths = super::launch::paths()?;
-        let store = PackageStore::open(&paths.data().join("packages")).map_err(error)?;
-        let resolution = if command == "importer" {
-            importer::install(std::sync::Arc::new(store), &arguments[2..], paths.tmp()).await?
-        } else if command == "local" {
-            let cwd = std::env::current_dir().map_err(error)?;
-            let sources = arguments[2..]
-                .iter()
-                .map(|arg| local_dir_source(Path::new(arg), &cwd))
-                .collect::<rsi::Result<Vec<_>>>()?;
-            store
-                .install(
-                    &sources,
-                    &[],
-                    &rsi_serve::supported_protocols(),
-                    &format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-                )
-                .map_err(error)?
-        } else if command == "install" {
-            let names = arguments[1..]
-                .iter()
-                .map(|arg| arg.to_str().unwrap().to_owned())
-                .collect();
-            let repository =
-                download::configured(super::launch::current()?.configuration()?.repository)?;
-            download::install(
-                &store,
-                paths.tmp(),
-                repository,
-                names,
-                &rsi_serve::supported_protocols(),
-                &format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
-            )
-            .await?
-        } else if command == "uninstall" {
-            store
-                .uninstall(
-                    &arguments[1..]
-                        .iter()
-                        .map(|arg| arg.to_str().unwrap().to_owned())
-                        .collect::<Vec<_>>(),
-                )
-                .map_err(error)?
-        } else if command == "gc" {
+            Ok(Command::Local(args.skip(1).map(PathBuf::from).collect()))
+        }
+        Some(op @ ("install" | "uninstall")) if (1..=128).contains(&operands.len()) => {
+            let names = args
+                .map(|arg| {
+                    let name = arg.into_string().map_err(|_| error(HELP))?;
+                    if name.starts_with('-') {
+                        return Err(error(HELP));
+                    }
+                    rsi_packages::validate_identifier(&name).map_err(error)?;
+                    Ok(name)
+                })
+                .collect::<rsi::Result<_>>()?;
+            Ok(if op == "install" {
+                Command::Install(names)
+            } else {
+                Command::Uninstall(names)
+            })
+        }
+        _ => Err(error(HELP)),
+    }
+}
+
+pub(super) async fn run(command: Command) -> u8 {
+    execute(command)
+        .await
+        .map_or_else(|error| super::report_error(&error), |()| 0)
+}
+
+async fn execute(command: Command) -> rsi::Result<()> {
+    let startup = super::launch::current()?;
+    let paths = &startup.paths;
+    let store = PackageStore::open(&paths.data().join("packages")).map_err(error)?;
+    let resolution = match command {
+        Command::List => store.resolution().map_err(error)?,
+        Command::Collect => {
             println!(
                 "{}",
                 rsi_counters::observe!(
@@ -95,18 +88,45 @@ pub(super) async fn run(arguments: &[OsString]) -> u8 {
                 .map_err(error)?
             );
             return Ok(());
-        } else {
-            store.resolution().map_err(error)?
-        };
-        println!(
-            "{}",
-            rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&resolution))
+        }
+        Command::Import(invocation) => {
+            importer::install(std::sync::Arc::new(store), invocation, paths.tmp()).await?
+        }
+        Command::Local(directories) => {
+            let cwd = std::env::current_dir().map_err(error)?;
+            let sources = directories
+                .iter()
+                .map(|path| local_dir_source(path, &cwd))
+                .collect::<rsi::Result<Vec<_>>>()?;
+            store
+                .install(
+                    &sources,
+                    &[],
+                    &rsi_serve::supported_protocols(),
+                    &format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+                )
                 .map_err(error)?
-        );
-        Ok(())
-    }
-    .await;
-    result.map_or_else(|error| super::report_error(&error), |()| 0)
+        }
+        Command::Install(names) => {
+            let repository = download::configured(startup.configuration()?.repository)?;
+            download::install(
+                &store,
+                paths.tmp(),
+                repository,
+                names,
+                &rsi_serve::supported_protocols(),
+                &format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+            )
+            .await?
+        }
+        Command::Uninstall(names) => store.uninstall(&names).map_err(error)?,
+    };
+    println!(
+        "{}",
+        rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&resolution))
+            .map_err(error)?
+    );
+    Ok(())
 }
 
 #[cfg(any(target_os = "linux", windows))]

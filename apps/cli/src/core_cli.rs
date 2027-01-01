@@ -21,42 +21,45 @@ pub(super) fn ensure_no_pending(detached_child: bool) -> rsi::Result<()> {
     }
     Ok(())
 }
-pub(super) async fn run(arguments: &[OsString]) -> u8 {
-    let Some(command) = parse_command(arguments) else {
-        return super::report_error(&error(HELP));
-    };
+pub(super) async fn run(command: Command) -> u8 {
     execute(command)
         .await
         .map_or_else(|failure| super::report_error(&failure), |()| 0)
 }
-fn parse_command(arguments: &[OsString]) -> Option<Command> {
-    match arguments.first().and_then(|arg| arg.to_str()) {
-        Some("recover") if arguments.len() == 1 => Some(Command::Recover),
-        Some("upgrade") => {
-            let mut local = None;
-            let mut allow_capability_drop = false;
-            let mut index = 1;
-            while index < arguments.len() {
-                let arg = &arguments[index];
-                if arg == "--local" && local.is_none() && index + 1 < arguments.len() {
-                    local = Some(PathBuf::from(&arguments[index + 1]));
-                    index += 2;
-                } else if arg == "--allow-capability-drop" && !allow_capability_drop {
-                    allow_capability_drop = true;
-                    index += 1;
-                } else {
-                    return None;
-                }
-            }
-            Some(Command::Upgrade {
-                local,
-                allow_capability_drop,
-            })
-        }
-        _ => None,
+
+pub(super) fn parse(arguments: Vec<OsString>) -> rsi::Result<Command> {
+    let mut args = arguments.into_iter();
+    match args.next().as_ref().and_then(|arg| arg.to_str()) {
+        Some("recover") if args.len() == 0 => return Ok(Command::Recover),
+        Some("upgrade") => {}
+        _ => return Err(error(HELP)),
     }
+    let mut local = None;
+    let mut allow_capability_drop = false;
+    while let Some(option) = args.next() {
+        match option.to_str() {
+            Some("--local") if local.is_none() => {
+                let path = args
+                    .next()
+                    .filter(|path| {
+                        !path.is_empty() && path != "--allow-capability-drop" && path != "--local"
+                    })
+                    .ok_or_else(|| error(HELP))?;
+                local = Some(PathBuf::from(path));
+            }
+            Some("--allow-capability-drop") if !allow_capability_drop => {
+                allow_capability_drop = true;
+            }
+            _ => return Err(error(HELP)),
+        }
+    }
+    Ok(Command::Upgrade {
+        local,
+        allow_capability_drop,
+    })
 }
-enum Command {
+
+pub(super) enum Command {
     Upgrade {
         local: Option<PathBuf>,
         allow_capability_drop: bool,
@@ -95,22 +98,19 @@ fn check_upgrade_capabilities(
     ))
 }
 async fn execute(command: Command) -> rsi::Result<()> {
-    super::launch::maintain()?;
-    let paths = super::launch::paths()?;
+    let paths = &super::launch::current()?.paths;
     let executable = std::env::current_exe().map_err(error)?;
     let package = if let Command::Upgrade {
         local,
         allow_capability_drop,
-    } = &command
+    } = command
     {
-        ensure_no_pending(false)?;
-        let allow = *allow_capability_drop;
         let package = super::plugin_cli::install_core(local.as_deref(), move |manifest| {
             check_upgrade_capabilities(
                 rsi::BuildEdition::CURRENT,
                 rsi::COMPILED_CAPABILITIES,
                 manifest,
-                allow,
+                allow_capability_drop,
             )
             .map_err(|detail| format!("core: {detail}"))
         })
@@ -119,20 +119,19 @@ async fn execute(command: Command) -> rsi::Result<()> {
     } else {
         None
     };
-    let host = ServiceHostPaths::from_host_paths(&paths).map_err(error)?;
+    let host = ServiceHostPaths::from_host_paths(paths).map_err(error)?;
     let startup = HostStartupLease::try_acquire(&host).map_err(error)?;
-    if matches!(command, Command::Recover) {
+    let Some(package) = package else {
         let transaction = CoreUpgrade::recover(
             executable
                 .parent()
                 .ok_or_else(|| error("missing installation directory"))?,
-            &paths,
+            paths,
         )
         .map_err(error)?;
-        restore(transaction, &paths, &host, &startup).await?;
+        restore(transaction, paths, &host, &startup).await?;
         return Ok(());
-    }
-    let package = package.expect("upgrade acquired a package");
+    };
     let candidate = package
         .export("core", rsi_packages::ExportKind::Executable)
         .map_err(error)?;
@@ -152,7 +151,7 @@ async fn execute(command: Command) -> rsi::Result<()> {
         &executable,
         &candidate,
         digest,
-        &paths,
+        paths,
         previous.is_some(),
         &package,
     )
@@ -169,11 +168,11 @@ async fn execute(command: Command) -> rsi::Result<()> {
     }
     let result = async {
         transaction.promote().map_err(error)?;
-        start_replacement_host(&transaction.executable(), &paths, &startup).await
+        start_replacement_host(&transaction.executable(), paths, &startup).await
     }
     .await;
     if let Err(failure) = result {
-        return match restore(transaction, &paths, &host, &startup).await {
+        return match restore(transaction, paths, &host, &startup).await {
             Ok(()) => Err(error(format!(
                 "new core activation failed; previous installation restored: {failure}"
             ))),
@@ -316,7 +315,7 @@ mod tests {
 
     #[test]
     fn upgrade_command_parser_accepts_allow_capability_drop_in_either_order() {
-        let parsed = parse_command(&[
+        let parsed = parse(vec![
             OsString::from("upgrade"),
             OsString::from("--local"),
             OsString::from("/tmp/core"),
@@ -331,12 +330,12 @@ mod tests {
             }
         ));
         assert!(
-            parse_command(&[
+            parse(vec![
                 OsString::from("upgrade"),
                 OsString::from("--allow-capability-drop"),
                 OsString::from("--allow-capability-drop"),
             ])
-            .is_none()
+            .is_err()
         );
     }
 }

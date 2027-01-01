@@ -84,10 +84,14 @@ The [extension contract](../../rsi-extension/README.md) owns transport, trust an
 canonical publication semantics.
 
 CLI `import_packages` and application `stage_packages` share importer preparation.
-Its caller freezes the importer, executable, workspace, scratch parent, requested specs, an
-optional importer-defined JSON options object of at most 64 KiB, and
-available protocols. The operation retains the exact importer, supervises
-private random staging below the selected scratch parent, settles the process, then admits its complete output into
+`PackageImport::new` admits the package and export identifiers, absolute
+executable and 1–128 nonempty, NUL-free specifications totaling at most
+64 KiB. The caller supplies the absolute workspace and scratch parent at
+execution along with available protocols. Configured importers may pin a
+digest and supply an importer-defined JSON options object of at most 64 KiB.
+The operation uses the [package lease](../packages/README.md) as the
+importer identity, supervises private random staging below the selected
+scratch parent, settles the process, then admits its complete output into
 PackageStore in one publication. Cancellation reaches staging and publication.
 Stage cancellation is confirmed after cleanup; it never masks an unrelated
 Store admission error.

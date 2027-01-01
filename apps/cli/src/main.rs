@@ -190,7 +190,7 @@ fn run_main(arguments: Vec<OsString>) -> u8 {
     }
     #[cfg(any(target_os = "linux", windows))]
     if let Err(error) = match &parsed {
-        Parse::Core(_)
+        Parse::Core(core_cli::Command::Recover)
         | Parse::Host(HostCommand {
             operation: HostOperation::Stop | HostOperation::Status,
             ..
@@ -234,16 +234,11 @@ fn run_command(parsed: Parse) -> u8 {
         }
         Parse::DefaultApplication => run_async(run_application(None)),
         Parse::Application(command) => run_async(run_application(Some(command))),
-        Parse::Config(arguments) => launch::run_config(&arguments),
-        Parse::Import(arguments) => import_cli::run(&arguments),
+        Parse::Config(command) => launch::run_config(command),
+        Parse::Import(command) => import_cli::run(command),
         #[cfg(any(target_os = "linux", windows))]
-        Parse::Core(arguments) => run_async(core_cli::run(&arguments)),
-        #[cfg(not(any(target_os = "linux", windows)))]
-        Parse::Core(arguments) => {
-            drop(arguments);
-            report_error(&RsiError::Boot("core maintenance requires Windows or Linux".into()))
-        },
-        Parse::Plugin(arguments) => run_async(plugin_cli::run(&arguments)),
+        Parse::Core(command) => run_after_maintenance(core_cli::run(command)),
+        Parse::Plugin(command) => run_after_maintenance(plugin_cli::run(command)),
         Parse::WebControl(stop) => run_async(application::web_control(stop)),
         Parse::Profile(command) => run_after_maintenance(run_profile(&command)),
         #[cfg(any(target_os = "linux", windows))]

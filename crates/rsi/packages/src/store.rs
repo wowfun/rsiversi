@@ -807,6 +807,11 @@ impl PackageStore {
         active.insert(digest.to_owned(), Arc::downgrade(&lease));
         Ok(lease)
     }
+    fn selected_process_lease(&self, name: &str) -> Result<Arc<PackageLease>> {
+        let _writer = self.root.lock("writer.lock", true)?;
+        let digest = self.selected_digest_unlocked(name)?;
+        self.acquire_process_unlocked(name, &digest)
+    }
     /// Pins the currently selected closure under one lock before resolving the process.
     pub fn selected_process_extension(
         &self,
@@ -814,11 +819,7 @@ impl PackageStore {
         export: &str,
         generation: &str,
     ) -> Result<ResolvedProcessExtension> {
-        let package = {
-            let _writer = self.root.lock("writer.lock", true)?;
-            let digest = self.selected_digest_unlocked(name)?;
-            self.acquire_process_unlocked(name, &digest)?
-        };
+        let package = self.selected_process_lease(name)?;
         self.resolve_extension(package, export, generation, ExportKind::ProcessExtension)
     }
     /// Resolves only an exact leased generation, independent of current selections.
@@ -836,20 +837,19 @@ impl PackageStore {
             ExportKind::ProcessExtension,
         )
     }
-    /// Resolves an exact installed importer with its complete process lifetime lease.
+    /// Pins the selected importer or a caller-specified exact generation.
     pub fn package_importer(
         &self,
         name: &str,
-        digest: &str,
+        digest: Option<&str>,
         export: &str,
         generation: &str,
     ) -> Result<ResolvedProcessExtension> {
-        self.resolve_extension(
-            self.acquire_for_process(name, digest)?,
-            export,
-            generation,
-            ExportKind::PackageImporter,
-        )
+        let package = match digest {
+            Some(digest) => self.acquire_for_process(name, digest)?,
+            None => self.selected_process_lease(name)?,
+        };
+        self.resolve_extension(package, export, generation, ExportKind::PackageImporter)
     }
     fn resolve_extension(
         &self,

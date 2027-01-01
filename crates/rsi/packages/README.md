@@ -67,10 +67,11 @@ payload of this package or an exact direct dependency. It never selects an
 executable or inherits an environment. Descriptor parsing and reference admission
 run before resolution publication; host interface requirements remain in the
 manifest. Consumers resolve paths from the leased closure, never current names.
-`selected_process_extension` reads the current selection and pins its complete
-closure together under the Store writer lock. The returned process and any
-other consumers of that digest share the live process lease. Callers already
-holding an exact digest use `process_extension` directly.
+`selected_process_extension` and `package_importer` without an explicit
+digest read the current selection and pin its complete closure together under
+one Store writer lock. An exact digest selects the corresponding generation
+independently of the current selection. Consumers of that digest share the
+live process lease.
 The `package_importer` export uses the same descriptor grammar with the additional
 `rsi.packages.importer` v1 requirement. Its consumer owns a short-lived process
 scope. `package.import` receives format 1, an absolute private staging directory,

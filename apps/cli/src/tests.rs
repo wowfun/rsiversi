@@ -56,6 +56,39 @@ fn maintenance_help_is_resolved_before_home_initialization() {
 }
 
 #[test]
+fn maintenance_syntax_is_decided_before_dispatch() {
+    for command in [
+        &["config", "paths", "--legacy", "--legacy"][..],
+        &["config", "init", "--legacy"],
+        &["config", "show", "--", "--help"],
+        &["import", "recover", "extra"],
+        &["import", "--dry-run", "--dry-run"],
+        &["import", "--data-home", "source"],
+        &["plugin", "install", "--local"],
+        &["plugin", "install", "--importer"],
+        &["plugin", "uninstall", "--local"],
+        &["plugin", "gc", "extra"],
+        &["core", "recover", "extra"],
+        &["core", "upgrade", "--local", "--allow-capability-drop"],
+        &["core", "upgrade", "--local", ""],
+    ] {
+        assert!(parse(command).is_err(), "{command:?}");
+    }
+    for command in [
+        &["config", "paths", "--legacy"][..],
+        &["config", "show"],
+        &["import", "recover"],
+        &["plugin", "install", "--local", "source"],
+        &["plugin", "install", "one", "two"],
+        &["plugin", "uninstall", "one"],
+        #[cfg(any(target_os = "linux", windows))]
+        &["core", "upgrade", "--local", "dir"],
+    ] {
+        assert!(parse(command).is_ok(), "{command:?}");
+    }
+}
+
+#[test]
 fn nested_help_precedes_option_values_but_respects_literal_arguments() {
     for arguments in [
         vec!["core", "upgrade", "--local", "--help"],
@@ -68,10 +101,7 @@ fn nested_help_precedes_option_values_but_respects_literal_arguments() {
     for command in ["core", "config", "import", "plugin"] {
         assert!(parse(&[command, "unknown", "--help"]).is_err());
     }
-    assert!(!matches!(
-        parse(&["core", "upgrade", "--", "--help"]).unwrap(),
-        Parse::Help(_)
-    ));
+    assert!(parse(&["core", "upgrade", "--", "--help"]).is_err());
 }
 
 #[cfg(any(target_os = "linux", windows))]
@@ -436,6 +466,8 @@ fn management_help_requires_valid_command_paths_and_never_consumes_literal_help(
 #[test]
 fn missing_and_unknown_command_paths_use_the_owning_help() {
     for (name, expected) in [
+        ("config", cli::CONFIG_HELP),
+        ("import", cli::IMPORT_HELP),
         ("core", cli::CORE_HELP),
         ("host", cli::HOST_HELP),
         ("plugin", cli::PLUGIN_HELP),

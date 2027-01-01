@@ -33,6 +33,10 @@ remain literal. Unknown command paths remain errors with the owning command help
 invocation without loading the Profile. Internal protocol probes stay hidden.
 Collect process arguments once. The installation probe and fixed helpers
 inspect them by reference before launch options take ownership.
+The launcher parses configuration, import, plugin and core maintenance
+arguments before dispatch. An invalid operation, option or importer invocation
+cannot start an async runtime, open the package store or trigger a reset.
+Commands still resolve external files and installed packages at execution.
 
 `agent-preset default get|set|clear` reads or updates the Settings selection
 without opening shipped preset files. A saved ID may name a future preset.
