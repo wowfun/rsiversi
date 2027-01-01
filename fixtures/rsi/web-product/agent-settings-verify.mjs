@@ -53,7 +53,8 @@ try {
       const history = direct('history_search') || !!program?.parameters?.$defs?.history_search;
       catalog.push({prompt:turn.prompt, history, program:!!program, read:direct('read'), write:direct('write'),
         depth:has('Delegation depth'), role:has('Check data assumptions'),
-        emptyRoles:has('No definitions listed.')});
+        emptyRoles:has('No definitions listed.'), activePlan:has('Plan mode is enabled.'),
+        inactivePlan:has('Plan mode is disabled.'), reviewPlan:has('save it with plan_write')});
       if (!turn.completedTool && ['Enable search', 'Disable search'].includes(turn.prompt)) {
         await settings('rsi.history', {agent_search_enabled:turn.prompt === 'Enable search'});
       }
@@ -103,6 +104,7 @@ try {
   }
   const model = {deployment:'fixture', model:'fixture-model'};
   assert(!catalog.some(row => row.emptyRoles), 'empty role catalog should not add prompt text');
+  assert(!catalog.some(row => row.activePlan || row.inactivePlan), 'unmodified Plan policy should not add prompt text');
   const roles = join(service.workspace,'.agents','agents');
   await mkdir(roles,{recursive:true});
   await writeFile(join(roles,'review.md'),'---\ndescription: Check data assumptions\n---\nRead the evidence.');
@@ -132,6 +134,7 @@ try {
   assert(plan.some(e => e.type === 'tool_result' && e.result.content[0].text.includes('L1: verified')));
   const planned = catalog.filter(r => r.prompt === 'Read during plan');
   assert(planned.length && planned.every(r => !r.program && r.read && !r.write && !r.role && !r.depth));
+  assert(planned.every(r => r.activePlan && r.reviewPlan && !r.inactivePlan));
   await turn('Denied writer', read, {name:'write', input:{file_path:'forbidden',content:'no'}});
   await turn('Denied program', read, {name:'run_code', input:{description:'test',code:'await tools.write({file_path:"forbidden",content:"no"})'}});
   assert(!existsSync(join(service.workspace,'forbidden')));

@@ -29,9 +29,12 @@ attachment-only task. It publishes the verified attachments followed by any
 task text, once together with the enabled state. An attached `off` is rejected
 before the mode changes.
 It steers a running conversation or starts work in an idle or new one. Before each model
-retry series, the plugin supplies the current mode through the existing
-[`StepPrepared` instruction slot](../context/README.md). Each preparation replaces
-the preceding guidance, including explicit deactivation. Retries reuse the prepared guidance, and
+retry series, the plugin uses the existing
+[`StepPrepared` instruction slot](../context/README.md). A disabled baseline
+needs no guidance. An active Step asks for a concrete plan, with a handoff
+only when the preset offers both review Tools and policy allows them.
+The model's selected Tools already describe its available operations.
+Disabling Plan during the Session replaces active guidance with explicit deactivation. Retries reuse the prepared guidance, and
 terminal cleanup clears it. Repeated preparations therefore do not accumulate
 copies of plan instructions in model history or request evidence.
 An exact allowlisted name is outside the policy in both modes. For every

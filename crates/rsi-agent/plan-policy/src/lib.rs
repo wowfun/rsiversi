@@ -173,26 +173,37 @@ impl BeforeStepContributor for PlanPolicy {
         if cancellation.is_cancelled() {
             return Err(ContributionError::Closed);
         }
-        let (_, enabled) = self
+        let (revision, enabled) = self
             .state
             .current(&context.captured.domains)
             .map_err(invalid)?;
-        let text = if enabled {
-            format!(
-                "Plan mode is enabled. {} Only these Tools are allowed: {}. Existing sandbox and approval requirements still apply. The user can disable plan mode with /plan off.",
-                if self.review_tools {
-                    "Explore, save a concrete plan with plan_write, then use request_plan_execution for the human review before execution."
-                } else {
-                    "Explore and present a concrete plan to the user before execution."
-                },
-                self.allowed.join(", ")
-            )
+        if !enabled {
+            return Ok(if revision.get() <= 1 {
+                BeforeStepOutput::default()
+            } else {
+                BeforeStepOutput {
+                    instructions: "Plan mode is disabled. Its instructions no longer apply.".into(),
+                    ..BeforeStepOutput::default()
+                }
+            });
+        }
+
+        let filter = self.filter();
+        let handoff = self.review_tools
+            && [review::WRITE, review::REQUEST].iter().all(|name| {
+                filter.admits(name)
+                    && rsi_agent_session_protocol::step_tool_index(context.tools, name).is_some()
+            });
+        let task = if handoff {
+            "Explore and prepare a concrete plan. If available, save it with plan_write and use request_plan_execution for human review before execution."
         } else {
-            "Plan mode is disabled. Follow the user's request under the existing sandbox and approval requirements.".into()
+            "Explore and present a concrete plan to the user before execution."
         };
         Ok(BeforeStepOutput {
-            instructions: text,
-            tools: enabled.then(|| self.filter()),
+            instructions: format!(
+                "Plan mode is enabled. {task} Existing sandbox and approval requirements still apply. The user can disable plan mode with /plan off."
+            ),
+            tools: Some(filter),
             ..BeforeStepOutput::default()
         })
     }

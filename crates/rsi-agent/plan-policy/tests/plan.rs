@@ -413,11 +413,11 @@ async fn check_actual_draft(review_tools: bool) {
         )
         .await
         .unwrap();
-    let current = kernel
+    let mut current = kernel
         .contribution_context(&claim, Vec::new(), CancellationToken::new())
         .await
         .unwrap();
-    let instructions = prepared_instructions(&pin, &current).await;
+    let instructions = prepared_instructions(&pin, &current, &[]).await;
     assert!(instructions.starts_with("Plan mode is disabled."));
     assert!(!instructions.contains("Plan mode is enabled."));
     let identity =
@@ -449,6 +449,10 @@ async fn check_actual_draft(review_tools: bool) {
             .value(),
         &false
     );
+    let baseline = &mut Arc::make_mut(&mut current.domains)[0];
+    assert!(baseline.revision.get() > 1);
+    baseline.revision = rsi_agent_session_protocol::DomainRevision::new(1);
+    assert!(prepared_instructions(&pin, &current, &[]).await.is_empty());
     drop((executor, pin, context, current));
     kernel.shutdown(workers).await.unwrap();
     fixture.stop().await;
@@ -494,7 +498,17 @@ async fn assert_enabled_plan(
             .unwrap();
         assert!(matches!(result, ToolPolicyDecision::Deny { .. }));
     }
-    let text = prepared_instructions(pin, context).await;
+    let review = ["plan_write", "request_plan_execution"];
+    for tools in [&[][..], &review[..1], &review[1..]] {
+        let text = prepared_instructions(pin, context, tools).await;
+        assert!(text.starts_with("Plan mode is enabled."));
+        assert!(!text.contains("plan_write") && !text.contains("request_plan_execution"));
+        assert!(
+            !text.contains("file_read"),
+            "allowlist entries may be absent"
+        );
+    }
+    let text = prepared_instructions(pin, context, &review).await;
     assert!(text.starts_with("Plan mode is enabled."));
     for name in ["plan_write", "request_plan_execution"] {
         assert_eq!(
@@ -508,7 +522,12 @@ async fn assert_enabled_plan(
 async fn prepared_instructions(
     pin: &rsi_agent_composition_protocol::AgentCompositionPin,
     context: &rsi_agent_composition_protocol::ContributionContext,
+    offered: &[&str],
 ) -> String {
+    let tools = offered
+        .iter()
+        .map(|&name| rsi_agent_session_protocol::StepToolName::new(name).unwrap())
+        .collect::<Vec<_>>();
     let entry = pin
         .contributions()
         .entries()
@@ -531,7 +550,7 @@ async fn prepared_instructions(
         previous: None,
         captured: context,
         request_id: &request_id,
-        tools: &[],
+        tools: &tools,
     };
     let output = unit
         .prepare(&captured, CancellationToken::new())
