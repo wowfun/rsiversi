@@ -49,7 +49,11 @@ numbered lines are in `content[0].text` and the line count is in
 Tool declaration.
 Top-level `await` works. A top-level `return` is a syntax error. To report
 the result of an SDK call, end with the expression `await tools.name(args)`.
-The final expression supplies the JSON result. Console output goes to stderr.
+The final expression supplies the JSON result. The worker reserves its
+original stdout for frames. JavaScript sees the diagnostic stream on
+`process.stdout` and `process.stderr`. Native console methods keep Node
+formatting and write to that stream. Writes directly to file descriptor 1,
+including output inherited by a subprocess, can disrupt the frame protocol.
 Non-JSON locals and oversized scope snapshots are discarded independently
 of that result.
 If restored state cannot fit the next request frame, the call starts fresh.

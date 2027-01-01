@@ -1,12 +1,14 @@
 'use strict';
 // The Process sandbox owns isolation. The REPL supplies lexical scope and
 // top-level await, including the final expression's completion value.
+// Bind the frame writer before exposing the diagnostic stream to Console and user code.
+const write = process.stdout.write.bind(process.stdout);
+Object.defineProperty(process, 'stdout', { get: () => process.stderr });
 const { builtinModules, stripTypeScriptTypes } = require('node:module');
 const { start: startRepl, REPL_MODE_STRICT } = require('node:repl');
 const { PassThrough } = require('node:stream');
 const { isModuleNamespaceObject } = require('node:util/types');
 const { runInContext } = require('node:vm');
-const write = process.stdout.write.bind(process.stdout);
 const maximum = 1024 * 1024;
 let length = 0, next = 1, started = false, finished = false;
 const pending = new Map();
@@ -105,7 +107,6 @@ async function start(message) {
     process.stdin.destroy();
   }
 }
-for (const name of ['log', 'info', 'warn', 'error', 'debug']) console[name] = (...values) => process.stderr.write(values.map(String).join(' ') + '\n');
 process.stdin.on('readable', () => {
   try {
     for (;;) {

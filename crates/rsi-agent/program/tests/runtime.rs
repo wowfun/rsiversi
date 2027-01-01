@@ -432,6 +432,41 @@ replies.every((row, i) => !row.is_error && row.value.i === i && row.value.text =
 }
 #[tokio::test]
 #[ignore = "requires explicit RSI_TEST_NODE native integration"]
+async fn console_and_stdout_diagnostics_leave_rpc_frames_intact() {
+    let fixture = Fixture::new().await;
+    let mut program = fixture
+        .prepare(
+            r"
+const logged = console.log('row %d', 7);
+console.dir({marker: 42});
+const c = await import('node:console');
+c.table([{kind: 'entry'}]);
+await new Promise(resolve => process.stdout.write(Buffer.from('done'), resolve));
+({answer:(await tools.echo({n:6})).value.n, logged:typeof logged})
+",
+            Arc::new(Echo),
+        )
+        .await;
+    program.start().unwrap();
+    assert_eq!(
+        *program.result().await.unwrap(),
+        json!({"answer":6,"logged":"undefined"})
+    );
+    let read = fixture
+        .jobs
+        .wait(&fixture.scope, program.job_id(), 0, 0)
+        .await
+        .unwrap();
+    assert_eq!(read.job.status, JobStatus::Completed);
+    let text = String::from_utf8(read.stderr.bytes).unwrap();
+    for expected in ["row 7", "marker: 42", "entry", "done"] {
+        assert!(text.contains(expected), "missing {expected} in {text:?}");
+    }
+    fixture.close().await;
+}
+
+#[tokio::test]
+#[ignore = "requires explicit RSI_TEST_NODE native integration"]
 async fn stderr_tail_keeps_whole_stream_coordinates() {
     let fixture = Fixture::new().await;
     let mut program = fixture
