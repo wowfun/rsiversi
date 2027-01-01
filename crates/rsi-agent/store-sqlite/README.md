@@ -127,7 +127,13 @@ reader snapshot. An index that fits in the preceding tail can use that
 same space until the next tail is decoded. Larger indexes and sealed
 segments use separate buffers. The decoder limits each reused slice to
 the new frame's declared raw length.
-Header reads and recent-session lists use the stored watermarks.
+An attachment or execution read may reuse the last published Header selected
+by either operation on this Store. The slot shares one immutable Header within
+the 4 KiB decode-cache limit. It excludes editable blanks. The reader
+selects the live row before publishing it under the same guard that excludes
+retiring identities at commit. Contention falls back to a normal point read.
+A tombstone leaves unrelated Headers usable, including on reopen. Summary
+and recent-session reads select current metadata including both watermarks.
 The process reuses at most 2,048 immutable decoded headers with exact
 encoded keys of at most 4 KiB each (8 MiB of keys). Larger headers retain
 the full durable input limit and skip both the lookup and the retained key.

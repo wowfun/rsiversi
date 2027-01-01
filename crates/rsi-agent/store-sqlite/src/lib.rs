@@ -329,6 +329,7 @@ impl ForkBoundaryCache {
 
 struct StoreInner {
     retirement_started: AtomicBool,
+    last_published: Mutex<Option<SessionHeader>>,
     reference_audit: std::sync::OnceLock<reference_validation::ReferenceAudit>,
     #[cfg(feature = "test-support")]
     purge_admission_fault: Mutex<Option<bool>>,
@@ -742,6 +743,7 @@ impl SqliteStore {
         let store = Self {
             inner: Arc::new(StoreInner {
                 retirement_started: AtomicBool::new(false),
+                last_published: Mutex::new(None),
                 reference_audit: std::sync::OnceLock::new(),
                 #[cfg(feature = "test-support")]
                 purge_admission_fault: Mutex::new(None),

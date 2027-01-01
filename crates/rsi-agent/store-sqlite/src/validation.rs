@@ -357,7 +357,7 @@ pub(super) enum HeaderFields {
     Summary,
 }
 
-const MAXIMUM_CACHED_HEADER_BYTES: usize = 4 * 1024;
+pub(super) const MAXIMUM_CACHED_HEADER_BYTES: usize = 4 * 1024;
 type CachedHeaderMap = hashlink::LruCache<Box<[u8]>, SessionHeader>;
 static HEADER_CACHE: std::sync::LazyLock<rsi_counters::RwLock<CachedHeaderMap>> =
     std::sync::LazyLock::new(|| rsi_counters::RwLock::new(hashlink::LruCache::new(2048)));

@@ -384,6 +384,36 @@ async fn access_batch_keeps_retiring_and_purged_errors_in_selection_order() {
     }
 }
 
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn a_tombstone_keeps_unrelated_attachments_warm() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let retired = seed(&store, "retired-header", 1).await;
+    let target = retired.targets[0].session_id.clone();
+    let live = seed(&store, "live-header", 1)
+        .await
+        .targets
+        .remove(0)
+        .session_id;
+    let header = store.header(&live).await.unwrap();
+    store.begin_purge(retired).await.unwrap().unwrap();
+    store.begin_store_measurements();
+    assert_eq!(store.header(&live).await.unwrap(), header);
+    assert!(store.take_store_measurements().reader.is_empty());
+    assert!(matches!(
+        store.header(&target).await,
+        Err(StoreError::NotFound(_))
+    ));
+    drop(store);
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    store.begin_store_measurements();
+    assert_eq!(store.header(&live).await.unwrap(), header);
+    assert_eq!(store.header(&live).await.unwrap(), header);
+    assert_eq!(store.take_store_measurements().reader.len(), 1);
+}
+
 #[tokio::test]
 async fn warm_integrity_proof_does_not_dispatch_an_extra_reader_after_purge() {
     let root = private_tempdir();
@@ -1315,6 +1345,38 @@ async fn seed_header(store: &dyn SessionStore, header: SessionHeader, turns: u64
         }],
     }
 }
+async fn assert_retired_reads(store: &SqliteStore, id: &SessionId) {
+    assert!(matches!(
+        store.header(id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.attachment_header(id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        store.prepare_session(id).await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert!(matches!(
+        store
+            .contains_model_intent(
+                id,
+                &TurnId::new("turn-0").unwrap(),
+                &rsi_agent_session_protocol::EffectId::new("model").unwrap()
+            )
+            .await,
+        Err(StoreError::NotFound(_))
+    ));
+    assert_eq!(
+        store
+            .session_activity_summaries(std::slice::from_ref(id))
+            .await
+            .unwrap(),
+        vec![None]
+    );
+}
+
 #[tokio::test]
 async fn purge_restarts_between_bounded_batches_and_rejects_old_proofs_and_resurrection() {
     let root = private_tempdir();
@@ -1328,6 +1390,7 @@ async fn purge_restarts_between_bounded_batches_and_rejects_old_proofs_and_resur
     let row = summaries[0].as_ref().unwrap();
     assert_eq!((row.durable_fact_seq, row.durable_control_seq), (400, 200));
     let pin = store.prepare_session(&id).await.unwrap();
+    assert!(store.attachment_header(&id).await.is_ok());
     assert!(
         store
             .preview_purge(&request)
@@ -1344,31 +1407,7 @@ async fn purge_restarts_between_bounded_batches_and_rejects_old_proofs_and_resur
             .unwrap()
             .complete
     );
-    assert!(matches!(
-        store.header(&id).await,
-        Err(StoreError::NotFound(_))
-    ));
-    assert!(matches!(
-        store.prepare_session(&id).await,
-        Err(StoreError::NotFound(_))
-    ));
-    assert!(matches!(
-        store
-            .contains_model_intent(
-                &id,
-                &TurnId::new("turn-0").unwrap(),
-                &rsi_agent_session_protocol::EffectId::new("model").unwrap()
-            )
-            .await,
-        Err(StoreError::NotFound(_))
-    ));
-    assert_eq!(
-        store
-            .session_activity_summaries(std::slice::from_ref(&id))
-            .await
-            .unwrap(),
-        vec![None]
-    );
+    assert_retired_reads(&store, &id).await;
     let mut reused = request.clone();
     reused.targets[0].fact_seq += 1;
     assert!(matches!(
@@ -1411,10 +1450,7 @@ async fn purge_restarts_between_bounded_batches_and_rejects_old_proofs_and_resur
         })
         .await;
     assert!(matches!(restored, Err(StoreError::NotFound(_))));
-    assert!(matches!(
-        store.header(&id).await,
-        Err(StoreError::NotFound(_))
-    ));
+    assert_retired_reads(&store, &id).await;
 }
 #[tokio::test]
 async fn purge_refuses_changed_versions_and_extra_reference_edges_before_retirement() {

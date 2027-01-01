@@ -457,8 +457,21 @@ impl StoreMaintenance for SqliteStore {
                 owner
                     .retirement_started
                     .store(true, std::sync::atomic::Ordering::Release);
+                // Exclude publication of a pre-commit Header until the tombstone
+                // is visible, including a commit that loses its acknowledgement.
+                let mut slot = owner
+                    .last_published
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                slot.take_if(|header| {
+                    request
+                        .targets
+                        .iter()
+                        .any(|target| &target.session_id == header.session_id())
+                });
                 let promoted_any =
                     journal.commit(|| owner.blanks.commit(transaction, &promoted))?;
+                drop(slot);
                 #[cfg(feature = "test-support")]
                 if fault == Some(true) {
                     owner

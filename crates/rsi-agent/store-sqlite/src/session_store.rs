@@ -11,7 +11,7 @@ use rsi_agent_session_protocol::{
     MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery, QueueSlot, auto_review::TranscriptPage,
 };
 use rsi_agent_store_protocol::{
-    MailboxRead, MailboxSelection, StoreInboxControlState, StoreMailboxSelection,
+    MailboxRead, MailboxSelection, StoreAttachment, StoreInboxControlState, StoreMailboxSelection,
     StoreSelectedMessage, admit_page_record,
 };
 use std::ops::ControlFlow;
@@ -463,6 +463,20 @@ impl SqliteStore {
         Ok(header)
     }
 
+    async fn read_attachment(&self, id: &SessionId) -> Result<StoreAttachment> {
+        if let Ok(slot) = self.inner.last_published.try_lock()
+            && let Some(header) = slot.as_ref()
+            && header.session_id() == id
+            && !self.inner.reader_admission.is_closed()
+        {
+            return Ok(StoreAttachment::Published(header.clone()));
+        }
+
+        self.read_summary_row(id, HeaderFields::Identity)
+            .await
+            .map(Into::into)
+    }
+
     async fn read_summary_row(
         &self,
         session_id: &SessionId,
@@ -472,9 +486,22 @@ impl SqliteStore {
             return Ok(super::blanks::blank_summary(header));
         }
         let session_id = session_id.clone();
+        let retain = matches!(fields, HeaderFields::Identity).then(|| Arc::clone(&self.inner));
         self.with_reader_named(StoreOperation::Header, move |connection| {
             let mut statement = validation::live_headers(connection)?;
-            HeaderReader::ONE.read_selected(&mut statement, &session_id, fields)
+            // Select and publish under one guard so an old reader cannot put a
+            // retired Header back. A busy slot never delays a reader.
+            let slot = retain
+                .as_ref()
+                .and_then(|owner| owner.last_published.try_lock().ok());
+            let row = HeaderReader::ONE.read_selected(&mut statement, &session_id, fields)?;
+            if let Some(mut slot) = slot
+                && !row.is_blank()
+                && row.header.encoded_len() <= validation::MAXIMUM_CACHED_HEADER_BYTES
+            {
+                *slot = Some(row.header.clone());
+            }
+            Ok(row)
         })
         .await
     }
@@ -1316,13 +1343,14 @@ impl SessionStore for SqliteStore {
     }
 
     async fn header(&self, session_id: &SessionId) -> Result<SessionHeader> {
-        let row = self
-            .read_summary_row(session_id, HeaderFields::Identity)
-            .await?;
-        if row.is_blank() {
-            return Err(StoreError::NotFound(session_id.to_string()));
+        match self.read_attachment(session_id).await? {
+            StoreAttachment::Published(header) => Ok(header),
+            StoreAttachment::Blank(_) => Err(StoreError::NotFound(session_id.to_string())),
         }
-        Ok(row.header)
+    }
+
+    async fn attachment_header(&self, session_id: &SessionId) -> Result<StoreAttachment> {
+        self.read_attachment(session_id).await
     }
 
     async fn session_summary(&self, session_id: &SessionId) -> Result<StoreRecentSession> {

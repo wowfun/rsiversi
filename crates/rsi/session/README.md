@@ -90,7 +90,9 @@ caller's operation identity.
 Draft and attached handles share the captured immutable Header with their
 readers. Once first publication and workspace enrollment finish, attachments
 in the same live lifecycle epoch can reuse that Header while a reader or
-handle holds it. A miss checks the draft owner before the Store summary.
+handle holds it. A miss checks the draft owner before asking
+the Store for an attachment Header. Blank reservations go through the draft
+owner even when their Header is present in storage.
 Each attachment checks the caller, Header protection and location independently.
 The [recorded Tool result](../session-protocol/README.md) is a finite read.
 It reads only the two named Facts, then follows bounded control pages up to

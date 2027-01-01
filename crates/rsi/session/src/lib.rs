@@ -11,7 +11,7 @@ use rsi_agent_session_protocol::{
     MAXIMUM_FACTS_PER_READ, MessageId, MessageOptions, SessionHeader, SessionId,
 };
 use rsi_agent_store_protocol::{
-    MAXIMUM_SESSIONS_PER_READ, SessionStore, StoreError, StoreRecentSessionCursor,
+    MAXIMUM_SESSIONS_PER_READ, SessionStore, StoreAttachment, StoreError, StoreRecentSessionCursor,
 };
 use rsi_agent_turn_protocol::{
     CancelResult, CancelTarget, MessageReceipt, ObservationCursor, SubmitImage,
@@ -412,22 +412,25 @@ impl LocalSessionService {
                 Err(error) => return Err(error),
             }
         }
-        let summary = self
+        let header = match self
             .services
             .store
-            .session_summary(session_id)
+            .attachment_header(session_id)
             .await
-            .map_err(map_store_error)?;
-        authorize(&summary.header)?;
-        if summary.is_blank() {
-            return self
-                .open_draft(
-                    drafts::DraftRequest::Restore(Box::new(summary.header)),
-                    DraftClaim::JoinIdentical,
-                )
-                .await;
-        }
-        let header = Arc::new(summary.header);
+            .map_err(map_store_error)?
+        {
+            StoreAttachment::Blank(header) => {
+                authorize(&header)?;
+                return self
+                    .open_draft(
+                        drafts::DraftRequest::Restore(Box::new(header)),
+                        DraftClaim::JoinIdentical,
+                    )
+                    .await;
+            }
+            StoreAttachment::Published(header) => Arc::new(header),
+        };
+        authorize(&header)?;
         lifecycle.share_published_header(&header)?;
         self.handle_from_state(HandleState::Attached(header), None, lifecycle)
     }

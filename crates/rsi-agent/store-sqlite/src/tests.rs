@@ -3532,19 +3532,19 @@ async fn warm_reader_case(fact_count: usize, text_bytes: usize, iterations: usiz
         store.begin_reader_measurements();
         for _ in 0..iterations {
             if mixed {
-                let (page, header) = tokio::join!(
+                let (page, summary) = tokio::join!(
                     store.read_facts(
                         &id,
                         1,
                         fact_count,
                         rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES
                     ),
-                    store.header(&id)
+                    store.session_summary(&id)
                 );
                 assert_eq!(page.unwrap().facts.len(), fact_count);
-                header.unwrap();
+                assert_eq!(summary.unwrap().header.session_id(), &id);
             } else {
-                store.header(&id).await.unwrap();
+                store.session_summary(&id).await.unwrap();
             }
         }
         let samples = store.take_reader_measurements();

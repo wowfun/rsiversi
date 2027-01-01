@@ -11,6 +11,10 @@ async fn blank_reservation_survives_restart_and_fences_first_publication() {
     let id = first.session_id();
     let store = SqliteStore::open(root.path()).unwrap();
     store.save_blank(first.clone(), None).await.unwrap();
+    assert_eq!(
+        store.attachment_header(id).await.unwrap(),
+        rsi_agent_store_protocol::StoreAttachment::Blank(first.clone())
+    );
     store
         .save_blank(selected.clone(), Some(first.agent_preset_id().clone()))
         .await
@@ -20,6 +24,10 @@ async fn blank_reservation_survives_restart_and_fences_first_publication() {
     let summary = store.session_summary(id).await.unwrap();
     assert!(summary.is_blank());
     assert_eq!(summary.header, selected);
+    assert_eq!(
+        store.attachment_header(id).await.unwrap(),
+        rsi_agent_store_protocol::StoreAttachment::Blank(selected.clone())
+    );
     assert!(matches!(
         store.header(id).await,
         Err(StoreError::NotFound(_))
@@ -819,4 +827,38 @@ async fn activity_and_log_share_one_session_update_even_for_older_input() {
     let rows = store.activity_summaries(&[id]).await.unwrap();
     let row = rows[0].as_ref().unwrap();
     assert_eq!((row.durable_fact_seq, row.last_activity_ms), (3, 100));
+}
+
+#[cfg(feature = "test-support")]
+#[tokio::test]
+async fn repeated_attachments_share_only_the_last_published_header() {
+    use rsi_agent_store_protocol::StoreAttachment;
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let id = seed_session(&store, "current").await;
+    let other = seed_session(&store, "other").await;
+    drop(store);
+    let store = SqliteStore::open(root.path()).unwrap();
+    store.begin_store_measurements();
+    let header = store.header(&id).await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            store.attachment_header(&id).await.unwrap(),
+            StoreAttachment::Published(header.clone())
+        );
+        assert_eq!(store.header(&id).await.unwrap(), header);
+    }
+    assert_eq!(store.take_store_measurements().reader.len(), 1);
+    store.begin_store_measurements();
+    assert_eq!(
+        store.session_summary(&id).await.unwrap().durable_fact_seq,
+        1
+    );
+    let second = store.attachment_header(&other).await.unwrap();
+    assert_eq!(
+        second,
+        StoreAttachment::Published(store.header(&other).await.unwrap())
+    );
+    assert_eq!(store.header(&id).await.unwrap(), header);
+    assert_eq!(store.take_store_measurements().reader.len(), 3);
 }

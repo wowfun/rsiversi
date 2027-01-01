@@ -69,6 +69,11 @@ previous Header before updating its selection. Retirement fences the same
 identity throughout. No Fact, control, command input or model request is
 created by registration.
 
+`attachment_header` distinguishes a mutable blank reservation from a published
+immutable Header without returning a title, working directory or watermarks.
+A missing or retired Session is not found. Callers authorize the current
+principal and execution location on every attachment.
+
 `session_summary` reads one durable Session's Header, activity timestamp and
 Fact/control watermarks from one metadata snapshot. It returns the same
 `StoreRecentSession` value used by recent listings, without loading transcript

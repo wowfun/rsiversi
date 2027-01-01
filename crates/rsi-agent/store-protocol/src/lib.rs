@@ -1979,6 +1979,25 @@ pub struct StoreRecentSessionCursor {
     pub session_id: SessionId,
 }
 
+/// Attachment needs the immutable identity or an editable reservation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum StoreAttachment {
+    /// A reservation without a Fact or control suffix.
+    Blank(SessionHeader),
+    /// The first suffix has made the Header immutable.
+    Published(SessionHeader),
+}
+
+impl From<StoreRecentSession> for StoreAttachment {
+    fn from(row: StoreRecentSession) -> Self {
+        if row.is_blank() {
+            Self::Blank(row.header)
+        } else {
+            Self::Published(row.header)
+        }
+    }
+}
+
 /// One durable session summary ordered by creation time and identity descending.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -2403,6 +2422,10 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
     async fn validate_session(&self, session_id: &SessionId) -> Result<()>;
     /// Reads bounded immutable metadata without scanning session history.
     async fn header(&self, session_id: &SessionId) -> Result<SessionHeader>;
+    /// Selects one live Header and its publication state without reading transcript data.
+    async fn attachment_header(&self, session_id: &SessionId) -> Result<StoreAttachment> {
+        self.session_summary(session_id).await.map(Into::into)
+    }
     /// Reads the Header, activity and Fact/control watermarks from one metadata snapshot.
     /// Missing or retired Sessions are not found; this read never loads transcript.
     async fn session_summary(&self, session_id: &SessionId) -> Result<StoreRecentSession>;
