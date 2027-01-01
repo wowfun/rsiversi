@@ -9,7 +9,7 @@ use rsi_agent_composition_protocol::{
 use rsi_agent_session_protocol::DomainIdentity;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistrarContract,
+    ToolArguments, ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistrarContract,
     ToolRegistration, ToolResult, ToolRunPolicy,
 };
 use serde_json::{Value, json};
@@ -138,14 +138,18 @@ struct Executor {
 impl ToolExecutor for Executor {
     async fn execute(
         &self,
-        mut arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let result = match self.operation {
-            RetrievalOperation::Fetch => match arguments.get_mut("url").map(Value::take) {
-                Some(Value::String(url)) => {
+            RetrievalOperation::Fetch => match arguments.get("url").and_then(Value::as_str) {
+                Some(url) => {
                     self.service
-                        .fetch(self.config.web_fetch, url, execution.cancellation)
+                        .fetch(
+                            self.config.web_fetch,
+                            url.to_owned(),
+                            execution.cancellation,
+                        )
                         .await
                 }
                 _ => Err(RetrievalError::InvalidInput),
@@ -160,12 +164,12 @@ impl ToolExecutor for Executor {
                             .ok_or(RetrievalError::InvalidInput)
                     })
                     .transpose();
-                match (arguments.get_mut("query").map(Value::take), maximum) {
-                    (Some(Value::String(query)), Ok(maximum)) => {
+                match (arguments.get("query").and_then(Value::as_str), maximum) {
+                    (Some(query), Ok(maximum)) => {
                         self.service
                             .search(
                                 self.config.web_search,
-                                query,
+                                query.to_owned(),
                                 maximum,
                                 execution.cancellation,
                             )

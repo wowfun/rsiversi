@@ -1718,7 +1718,7 @@ mod tests {
                     effect_id: EffectId::new("effect").unwrap(),
                     identity,
                     name: "bash".into(),
-                    arguments: serde_json::json!({"command":"denied"}),
+                    arguments: serde_json::json!({"command":"denied"}).try_into().unwrap(),
                     rejection: rsi_agent_session_protocol::ToolRejection::PolicyDenied {
                         contribution_id: rsi_agent_session_protocol::ContributionId::new(
                             "fixture.policy",
@@ -1986,7 +1986,7 @@ mod tests {
                 )
                 .unwrap(),
                 name: "bash".into(),
-                arguments: serde_json::json!({"command":"true"}),
+                arguments: serde_json::json!({"command":"true"}).try_into().unwrap(),
                 approval: None,
                 parallel_safe: false,
             },
@@ -2093,7 +2093,7 @@ mod tests {
                 effect_id: effect_id.clone(),
                 identity: identity.clone(),
                 name: "bash".into(),
-                arguments: serde_json::json!({"command":"exit 7"}),
+                arguments: serde_json::json!({"command":"exit 7"}).try_into().unwrap(),
                 approval: None,
                 parallel_safe: false,
             },

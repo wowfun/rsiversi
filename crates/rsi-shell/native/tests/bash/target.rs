@@ -81,7 +81,9 @@ async fn reviewed_target_plan_is_consumed_once_by_foreground_and_jobs() {
                     ToolCall {
                         id: id.clone(),
                         name: "bash".into(),
-                        arguments: json!({"command":"printf %s \"$VISIBLE\""}),
+                        arguments: json!({"command":"printf %s \"$VISIBLE\""})
+                            .try_into()
+                            .unwrap(),
                     },
                 )
                 .unwrap(),
@@ -125,7 +127,9 @@ async fn reviewed_target_plan_is_consumed_once_by_foreground_and_jobs() {
                     ToolCall {
                         id: changed.into(),
                         name: "bash".into(),
-                        arguments: json!({"command":"printf should-not-run"}),
+                        arguments: json!({"command":"printf should-not-run"})
+                            .try_into()
+                            .unwrap(),
                     },
                 )
                 .unwrap(),

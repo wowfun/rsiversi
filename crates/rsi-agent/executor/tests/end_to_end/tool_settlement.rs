@@ -133,9 +133,13 @@ impl ToolSettlementContributor for Seen {
 struct ResultTool;
 #[async_trait]
 impl ToolExecutor for ResultTool {
-    async fn execute(&self, arguments: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        _: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         let error = arguments["fail"] == true;
-        ToolResult::new(arguments, Vec::new(), error)
+        ToolResult::new(arguments.into_value(), Vec::new(), error)
     }
 }
 
@@ -338,7 +342,7 @@ struct RecoveryTool {
 impl ToolExecutor for RecoveryTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         let result = self.echo.execute(arguments, execution).await?;
@@ -513,7 +517,7 @@ async fn retained_settlement(uncertain: bool) {
                 rsi_tools_protocol::ToolCall {
                     id: "tool-call-1".into(),
                     name: "echo".into(),
-                    arguments: json!({"value":42}),
+                    arguments: json!({"value":42}).try_into().unwrap(),
                 },
             )
             .unwrap(),
@@ -530,7 +534,7 @@ async fn retained_settlement(uncertain: bool) {
             program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
             identity: identity.clone(),
             name: "echo".into(),
-            arguments: json!({"value":42}),
+            arguments: json!({"value":42}).try_into().unwrap(),
             approval: None,
             parallel_safe: false,
         }],

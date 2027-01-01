@@ -122,7 +122,7 @@ async fn generated_external_locked_workspace_loads_describes_and_executes() {
                 rsi_tools_protocol::ToolCall {
                     id: "scaffold-call".into(),
                     name: "scaffold_probe_echo".into(),
-                    arguments: json!({"answer":42}),
+                    arguments: json!({"answer":42}).try_into().unwrap(),
                 },
             )
             .unwrap(),

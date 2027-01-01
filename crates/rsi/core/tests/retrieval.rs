@@ -42,7 +42,7 @@ async fn call(
                 ToolCall {
                     id: id.into(),
                     name: name.into(),
-                    arguments,
+                    arguments: arguments.try_into().unwrap(),
                 },
             )
             .unwrap(),

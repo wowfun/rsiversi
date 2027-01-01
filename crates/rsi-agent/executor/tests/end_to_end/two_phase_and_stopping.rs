@@ -82,16 +82,15 @@ struct TracedTool {
 impl ToolExecutor for TracedTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         _execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.trace.lock().unwrap().push("body");
+        let text = format!("executed:{}", *arguments);
         ToolResult::new(
-            arguments.clone(),
-            vec![ToolContent::Text {
-                text: format!("executed:{arguments}"),
-            }],
+            arguments.into_value(),
+            vec![ToolContent::Text { text }],
             false,
         )
     }
@@ -1126,7 +1125,7 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
             let (call, identity) = invocation.bind("app-owner")?;
             Ok(Box::new(NonNativeAppCall {
                 identity,
-                arguments: call.arguments,
+                arguments: call.arguments.into_value(),
                 calls: self.calls.clone(),
                 retained: self.retained.clone(),
             }))
@@ -1359,7 +1358,7 @@ async fn application_tool_middleware_gating_and_out_of_order_short_circuit_budge
     impl ToolExecutor for SlowIndexZeroTool {
         async fn execute(
             &self,
-            _arguments: Value,
+            _arguments: ToolArguments,
             _execution: ToolExecution,
         ) -> rsi_tools_protocol::Result<ToolResult> {
             let _ = tokio::time::timeout(

@@ -17,6 +17,10 @@ admit external and durable inputs once. Consumers reuse typed values,
 immutable handles and buffers over their actual lifetimes. A change to a
 trusted handle, a selection or a grant can require a fresh decision.
 
+The caller can retain a Tool intent while the provider executes it. Both
+hold the same [admitted arguments](../../../../crates/rsi-tools/protocol/README.md).
+A Tool can decode its own input directly from that value.
+
 Live updates preserve selection, focus, pending actions, distinct subagent
 tabs and plugin lifetimes. [Document viewers](../../../../apps/web/docs/renderers.md)
 render structured and sanitized previews in the main document. HTML,
@@ -41,6 +45,10 @@ persistent data and the host process, whereas gating unadjusted WebView totals
 charges application budgets for fixed browser-engine baselines before running
 product code.
 
+Giving each Tool its own mutable argument tree copies every nested value
+before policy can even refuse a call. A borrowed reference alone cannot
+outlive an orchestrator that stops waiting for settlement.
+
 ## Consequences
 
 The [Linux full suite](../../../../fixtures/rsi/parity-bench/README.md#release-evidence)
@@ -50,6 +58,10 @@ Operation counts, latency, memory and physical storage also have independent
 gates. A faster path cannot offset an inaccessible control, an unknown
 count or an unstable baseline. A change to the measurement method requires
 new paired evidence.
+
+Sharing the tree adds a small allocation even for an empty object. A
+consumer that changes its input must take independent ownership. Reading a
+durable record establishes a fresh admission.
 
 Changing a transport or store requires checks for cancellation, slow readers
 and interrupted writes. Equal file timestamps can conceal replacement.

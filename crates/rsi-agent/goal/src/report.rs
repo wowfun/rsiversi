@@ -9,7 +9,9 @@ use rsi_agent_composition_protocol::{
     PostToolContributor, SettledToolCall, ToolPolicy, ToolPolicyDecision, ToolPolicyRequest,
 };
 use rsi_agent_session_protocol::{DomainRequestId, SessionFactBody};
-use rsi_tools_protocol::{ToolContent, ToolError, ToolExecution, ToolExecutor, ToolResult};
+use rsi_tools_protocol::{
+    ToolArguments, ToolContent, ToolError, ToolExecution, ToolExecutor, ToolResult,
+};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
@@ -27,7 +29,7 @@ struct ReportArguments {
 }
 
 impl ReportArguments {
-    fn parse<'de>(value: impl serde::Deserializer<'de>) -> Result<Self, String> {
+    fn parse(value: &serde_json::Value) -> Result<Self, String> {
         let args = Self::deserialize(value).map_err(|error| error.to_string())?;
         safe_text(&args.evidence, 4096, false)?;
         Ok(args)
@@ -38,13 +40,13 @@ impl ReportArguments {
 impl ToolExecutor for ReportTool {
     async fn execute(
         &self,
-        arguments: serde_json::Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         if execution.cancellation.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let args = ReportArguments::parse(arguments).map_err(ToolError::InvalidInput)?;
+        let args = ReportArguments::parse(&arguments).map_err(ToolError::InvalidInput)?;
         ToolResult::new(
             serde_json::json!({"goal_report": {"version": 1, "report": args}}),
             vec![ToolContent::Text { text: "Goal report received as a claim. Canonical Turn settlement determines its disposition.".into() }],
@@ -143,7 +145,8 @@ impl PostToolContributor for GoalPlugin {
                 return None;
             }
             let envelope = output.value.get("goal_report")?;
-            if envelope.get("version")?.as_u64() != Some(1) || envelope.get("report")? != arguments
+            if envelope.get("version")?.as_u64() != Some(1)
+                || envelope.get("report")? != &**arguments
             {
                 return None;
             }

@@ -981,20 +981,28 @@ pub trait ToolExecutor: fmt::Debug + Send + Sync + 'static {
         })
     }
     /// Executes one validated bounded argument value.
-    async fn execute(&self, arguments: Value, execution: ToolExecution) -> Result<ToolResult>;
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        execution: ToolExecution,
+    ) -> Result<ToolResult>;
 }
 
 /// One already-prepared invocation. Consuming it enters exactly the admitted body.
 #[derive(Debug)]
 pub struct ToolBody<'a> {
-    arguments: Value,
+    arguments: ToolArguments,
     execution: ToolExecution,
     executor: &'a dyn ToolExecutor,
 }
 
 impl<'a> ToolBody<'a> {
     /// Binds the immutable native call and its exact prepared execution.
-    pub fn new(executor: &'a dyn ToolExecutor, arguments: Value, execution: ToolExecution) -> Self {
+    pub fn new(
+        executor: &'a dyn ToolExecutor,
+        arguments: ToolArguments,
+        execution: ToolExecution,
+    ) -> Self {
         Self {
             arguments,
             execution,
@@ -1190,6 +1198,43 @@ impl fmt::Debug for ToolRegistration {
     }
 }
 
+/// The admitted argument value shared by the invocation, Tool and publication.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
+#[cfg_attr(any(test, feature = "schema"), schemars(inline, with = "Value"))]
+#[serde(try_from = "Value")]
+pub struct ToolArguments(Arc<Value>);
+
+impl TryFrom<Value> for ToolArguments {
+    type Error = ToolError;
+
+    fn try_from(value: Value) -> Result<Self> {
+        validate_json("tool arguments", &value)?;
+        Ok(Self(Arc::new(value)))
+    }
+}
+
+impl std::ops::Deref for ToolArguments {
+    type Target = Value;
+
+    fn deref(&self) -> &Value {
+        &self.0
+    }
+}
+
+impl ToolArguments {
+    /// Decodes a Tool's input directly from the shared argument tree.
+    pub fn decode<'a, T: Deserialize<'a>>(&'a self) -> serde_json::Result<T> {
+        T::deserialize(&*self.0)
+    }
+
+    /// Takes an independent JSON value when another owner needs it.
+    #[must_use]
+    pub fn into_value(self) -> Value {
+        Arc::unwrap_or_clone(self.0)
+    }
+}
+
 /// One model-produced tool call.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
@@ -1200,7 +1245,7 @@ pub struct ToolCall {
     /// Exact registered tool name.
     pub name: String,
     /// Canonical JSON arguments.
-    pub arguments: Value,
+    pub arguments: ToolArguments,
 }
 
 impl<'de> Deserialize<'de> for ToolCall {
@@ -1213,7 +1258,7 @@ impl<'de> Deserialize<'de> for ToolCall {
         struct WireCall {
             id: String,
             name: String,
-            arguments: Value,
+            arguments: ToolArguments,
         }
 
         let wire = WireCall::deserialize(deserializer)?;
@@ -1229,16 +1274,9 @@ impl<'de> Deserialize<'de> for ToolCall {
 }
 
 impl ToolCall {
-    /// Revalidates one model-produced call.
-    pub fn validate(&self) -> Result<()> {
-        Self::validate_fields(&self.id, &self.name, &self.arguments)
-    }
-
-    /// Validates borrowed call fields without copying the arguments tree.
-    pub fn validate_fields(id: &str, name: &str, arguments: &Value) -> Result<()> {
-        validate_identifier("tool call id", id)?;
-        validate_model_tool_name(name)?;
-        validate_json("tool arguments", arguments)
+    fn validate(&self) -> Result<()> {
+        validate_identifier("tool call id", &self.id)?;
+        validate_model_tool_name(&self.name)
     }
 }
 
@@ -1253,44 +1291,19 @@ pub struct ToolInvocation {
 impl ToolInvocation {
     /// Admits an owned call and freezes its canonical request digest.
     pub fn new(invocation_id: &str, call: ToolCall) -> Result<Self> {
-        inspect_json(
-            "tool arguments",
-            &call.arguments,
-            MAXIMUM_TOOL_JSON_DEPTH,
-            MAXIMUM_TOOL_JSON_NODES,
-            None,
-        )?;
-        Self::admit(invocation_id, call)
-    }
-
-    /// Admits strict JSON arguments directly from their source text.
-    pub fn from_json(invocation_id: &str, id: String, name: String, text: &str) -> Result<Self> {
-        let arguments = decode_tool_arguments(text)?;
-        Self::admit(
-            invocation_id,
-            ToolCall {
-                id,
-                name,
-                arguments,
-            },
-        )
-    }
-
-    fn admit(invocation_id: &str, call: ToolCall) -> Result<Self> {
         use sha2::{Digest as _, Sha256};
         validate_identifier("tool invocation", invocation_id)?;
-        validate_identifier("tool call id", &call.id)?;
-        validate_model_tool_name(&call.name)?;
+        call.validate()?;
         observe!(Fingerprinting);
         observe!(Hashing);
         let mut hash = Sha256::new();
         hash.update(br#"{"arguments":"#);
-        output::write_bounded_json(
-            &mut hash,
-            &Canonical(&call.arguments),
-            MAXIMUM_TOOL_JSON_BYTES,
-            "tool arguments",
-        )?;
+        // Canonical ordering only permutes keys in the admitted JSON.
+        observe!(
+            Serialization,
+            serde_json::to_writer(&mut hash, &Canonical(&call.arguments))
+        )
+        .map_err(|_| ToolError::InvalidInput("tool argument encoding failed".into()))?;
         // Validated tool names contain only unescaped ASCII.
         hash.update(br#","name":""#);
         hash.update(call.name.as_bytes());
@@ -1300,6 +1313,19 @@ impl ToolInvocation {
             call,
             request_sha256: observe!(Encoding, format!("{:x}", hash.finalize())),
         })
+    }
+
+    /// Admits strict JSON arguments directly from their source text.
+    pub fn from_json(invocation_id: &str, id: String, name: String, text: &str) -> Result<Self> {
+        let arguments = ToolArguments(Arc::new(parse_tool_arguments(text)?));
+        Self::new(
+            invocation_id,
+            ToolCall {
+                id,
+                name,
+                arguments,
+            },
+        )
     }
 
     /// Original call, with its argument order intact.
@@ -1896,16 +1922,6 @@ fn inspect_json(
 
 /// Parses one exact JSON value while preserving duplicate-key evidence.
 pub fn parse_tool_arguments(text: &str) -> Result<Value> {
-    let value = decode_tool_arguments(text)?;
-    // Compact encoding can grow only by an inserted '+' per unsigned
-    // exponent. Even if every node were such a number, most inputs fit.
-    if text.len() > MAXIMUM_TOOL_JSON_BYTES - MAXIMUM_TOOL_JSON_NODES {
-        output::bounded_json_len(&value, MAXIMUM_TOOL_JSON_BYTES, "tool arguments")?;
-    }
-    Ok(value)
-}
-
-fn decode_tool_arguments(text: &str) -> Result<Value> {
     observe!(Budgets);
     if text.is_empty() || text.len() > MAXIMUM_TOOL_JSON_BYTES {
         return Err(ToolError::InvalidInput(format!(
@@ -1915,13 +1931,19 @@ fn decode_tool_arguments(text: &str) -> Result<Value> {
     observe!(Serialization);
     observe!(Verification);
     observe!(Budgets);
-    rsi_meta_contract::decode_unique_json(
+    let value = rsi_meta_contract::decode_unique_json(
         text.as_bytes(),
         MAXIMUM_TOOL_JSON_DEPTH,
         MAXIMUM_TOOL_JSON_NODES,
         |number| validate_json_number("tool arguments", number).map_err(|error| error.to_string()),
     )
-    .map_err(|error| ToolError::InvalidInput(error.to_string()))
+    .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
+    // Compact encoding can grow only by an inserted '+' per unsigned
+    // exponent. Even if every node were such a number, most inputs fit.
+    if text.len() > MAXIMUM_TOOL_JSON_BYTES - MAXIMUM_TOOL_JSON_NODES {
+        output::bounded_json_len(&value, MAXIMUM_TOOL_JSON_BYTES, "tool arguments")?;
+    }
+    Ok(value)
 }
 
 fn validate_json_number(kind: &str, number: &Number) -> Result<()> {

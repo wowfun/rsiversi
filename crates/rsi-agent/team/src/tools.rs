@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use rsi_agent_session_protocol::ContributionId;
 use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistration,
-    ToolResult, ToolRunPolicy, ToolScheduling,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -103,7 +103,7 @@ fn task_id(arguments: &Value) -> Result<u32, String> {
 impl Executor {
     async fn run(
         &self,
-        mut arguments: Value,
+        arguments: ToolArguments,
         caller: Arc<AgentCallerAuthority>,
     ) -> Result<Value, String> {
         if matches!(self.name, GET | LIST) {
@@ -123,10 +123,7 @@ impl Executor {
             return if self.name == GET {
                 get(&board, task_id(&arguments)?)
             } else {
-                list(
-                    &board,
-                    serde_json::from_value(arguments).map_err(|e| e.to_string())?,
-                )
+                list(&board, arguments.decode().map_err(|e| e.to_string())?)
             };
         }
         let (operation, id) = match self.name {
@@ -134,6 +131,7 @@ impl Executor {
             UPDATE => ("update", Some(task_id(&arguments)?)),
             _ => unreachable!("only registered Team operations"),
         };
+        let mut arguments = arguments.into_value();
         arguments
             .as_object_mut()
             .ok_or("Expected Team arguments")?
@@ -179,7 +177,7 @@ impl ToolExecutor for Executor {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         if execution.cancellation.is_cancelled() {

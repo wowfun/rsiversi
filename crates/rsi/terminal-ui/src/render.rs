@@ -1438,7 +1438,7 @@ mod tests {
                     },
                     program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
                     name: "bash".into(),
-                    arguments: serde_json::json!({"command":"sleep 2"}),
+                    arguments: serde_json::json!({"command":"sleep 2"}).try_into().unwrap(),
                     approval: None,
                     parallel_safe: false,
                 },

@@ -17,7 +17,7 @@ fn facts() -> (Entry, SessionFact, SessionFact) {
             program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
             identity: identity.clone(),
             name: "web_search".into(),
-            arguments: json!({"query":"a question"}),
+            arguments: json!({"query":"a question"}).try_into().unwrap(),
             approval: None,
             parallel_safe: false,
         },

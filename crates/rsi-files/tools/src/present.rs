@@ -1,8 +1,8 @@
 use super::{
     Arc, Deserialize, FileKind, Files, FilesBinding, FilesCaller, FilesError,
-    MAXIMUM_FILE_PATH_BYTES, RelativePath, ToolContent, ToolDefinition, ToolError, ToolExecution,
-    ToolExecutor, ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling, Value, async_trait,
-    error, json, safe_tool_text,
+    MAXIMUM_FILE_PATH_BYTES, RelativePath, ToolArguments, ToolContent, ToolDefinition, ToolError,
+    ToolExecution, ToolExecutor, ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
+    Value, async_trait, error, json, safe_tool_text,
 };
 use serde::Serialize;
 use std::fmt::Write as _;
@@ -157,10 +157,10 @@ impl Present {
 impl ToolExecutor for Present {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let input: Input = match serde_json::from_value(arguments) {
+        let input: Input = match arguments.decode() {
             Ok(input) => input,
             Err(_) => return error(&FilesError::Invalid),
         };

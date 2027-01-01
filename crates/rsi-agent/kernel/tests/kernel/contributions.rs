@@ -26,7 +26,9 @@ fn rejection(turn: &TurnId) -> SessionFactBody {
         effect_id: EffectId::new("tool").unwrap(),
         identity: ToolResultIdentity::new("owner", "tool", "call", "a".repeat(64)).unwrap(),
         name: "bash".into(),
-        arguments: serde_json::json!({"command":"printf hello"}),
+        arguments: serde_json::json!({"command":"printf hello"})
+            .try_into()
+            .unwrap(),
         rejection: ToolRejection::PolicyDenied {
             contribution_id: ContributionId::new("fixture.plan").unwrap(),
             reason: "Only reading is permitted".into(),
@@ -72,7 +74,7 @@ async fn plugin_context_requires_the_open_step_and_no_active_effect() {
         effect_id: EffectId::new("tool").unwrap(),
         identity: ToolResultIdentity::new("owner", "tool", "call", "a".repeat(64)).unwrap(),
         name: "bash".into(),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({}).try_into().unwrap(),
         approval: None,
         parallel_safe: false,
     };
@@ -256,7 +258,7 @@ async fn rejection_is_single_assignment_and_replays_on_both_stores() {
         .await;
         let mut denied = rejection(&submitted.turn_id);
         if let SessionFactBody::ToolRejected { arguments, .. } = &mut denied {
-            *arguments = serde_json::json!({});
+            *arguments = serde_json::json!({}).try_into().unwrap();
         }
         let mut other_denied = denied.clone();
         if let SessionFactBody::ToolRejected { identity, .. } = &mut other_denied {

@@ -264,7 +264,7 @@ mod tests {
                         },
                         program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
                         name: "bash".into(),
-                        arguments: serde_json::json!({"command":command}),
+                        arguments: serde_json::json!({"command":command}).try_into().unwrap(),
                         approval: None,
                         parallel_safe: false,
                     },

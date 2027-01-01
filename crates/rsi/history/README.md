@@ -275,12 +275,11 @@ A capacity limit ends the pass without a token. Only a paginated query
 crossing the API needs the caller and visibility digests. Computing coverage
 totals does not hold the discovery lock.
 
-The `history_search` Tool derives workspace and target from AgentCallerAuthority,
-exposes discover/query/progress plus read/freeze/rebuild, and emits the
-`rsi.history` version-3 typed output. Discover and DiscoverQuery alone advance
-finite indexing; the model `history_search` Tool continues to expose
-`discover/query/progress` plus `read/freeze/rebuild`, and Discover's
-continuation is reused with discover. Tool arguments put operation,
+The `history_search` Tool derives workspace and target from AgentCallerAuthority.
+Measure at most 16 KiB of compact argument JSON before adding this scope.
+The Tool exposes discover, query, progress, read, freeze and rebuild and emits
+the `rsi.history` version-3 typed output. Only Discover and DiscoverQuery
+advance finite indexing. Reuse Discover's continuation with discover. Tool arguments put operation,
 conversation, query, after, hit and selection/window fields at the same level.
 Read copies only matches[].hit and defaults offset to zero. Conversation optionally narrows the
 first three operations and is required for the latter three. The model Tool does

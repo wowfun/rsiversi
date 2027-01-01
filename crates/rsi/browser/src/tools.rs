@@ -7,9 +7,10 @@ use rsi_agent_composition_protocol::{
 use rsi_agent_session_protocol::ContributionId;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolRunPolicy,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -98,7 +99,7 @@ struct Executor {
 impl ToolExecutor for Executor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -106,7 +107,7 @@ impl ToolExecutor for Executor {
             .ok_or_else(|| {
                 ToolError::InvalidInput("browser requires an actual native Agent caller".into())
             })?;
-        let operation = match model_operation(arguments)? {
+        let operation = match model_operation(&arguments)? {
             Ok(operation) => operation,
             Err(result) => return Ok(result),
         };
@@ -196,9 +197,9 @@ fn input_schema() -> Value {
 }
 
 fn model_operation(
-    arguments: Value,
+    arguments: &Value,
 ) -> rsi_tools_protocol::Result<Result<SessionOperation, ToolResult>> {
-    let parsed = serde_json::from_value::<SessionOperation>(arguments)
+    let parsed = SessionOperation::deserialize(arguments)
         .map_err(|error| error.to_string())
         .and_then(|operation| {
             operation.validate()?;
@@ -234,7 +235,7 @@ mod tests {
             json!({"operation":"scroll","binding":binding,"direction":"sideways"}),
             json!({"operation":"open","policy":{"mode":"public_web","origin":"http://127.0.0.1:8080"},"url":"https://public.example/"}),
         ] {
-            let Err(result) = model_operation(arguments).unwrap() else {
+            let Err(result) = model_operation(&arguments).unwrap() else {
                 panic!("invalid model input was admitted")
             };
             assert!(result.is_error);
@@ -262,17 +263,17 @@ mod tests {
             json!({"operation":"close","binding":binding}),
         ] {
             assert!(validator.is_valid(&arguments), "{arguments}");
-            assert!(model_operation(arguments.clone()).unwrap().is_ok());
+            assert!(model_operation(&arguments).unwrap().is_ok());
             for name in arguments.as_object().unwrap().keys() {
                 let mut missing = arguments.clone();
                 missing.as_object_mut().unwrap().remove(name);
                 assert!(!validator.is_valid(&missing));
-                assert!(model_operation(missing).unwrap().is_err());
+                assert!(model_operation(&missing).unwrap().is_err());
             }
             let mut extra = arguments;
             extra["unrelated"] = json!("ignored");
             assert!(!validator.is_valid(&extra));
-            assert!(model_operation(extra).unwrap().is_err());
+            assert!(model_operation(&extra).unwrap().is_err());
         }
         assert!(!validator.is_valid(&json!({"operation":"screenshot","binding":binding,"document_version":"2","observation_id":"c".repeat(32)})));
     }
@@ -280,7 +281,7 @@ mod tests {
     #[test]
     fn argument_diagnostics_are_safe_and_bounded() {
         let arguments = json!({"operation":"status",format!("\u{0000}{}", "界".repeat(4000)):true});
-        let Err(result) = model_operation(arguments).unwrap() else {
+        let Err(result) = model_operation(&arguments).unwrap() else {
             panic!("unexpected model admission")
         };
         let ToolContent::Text { text } = &result.content[0] else {
@@ -298,18 +299,18 @@ mod tests {
             let mut arguments = base.clone();
             arguments["node"] = json!(node);
             assert!(validator.is_valid(&arguments));
-            assert!(model_operation(arguments).unwrap().is_ok());
+            assert!(model_operation(&arguments).unwrap().is_ok());
         }
         for node in ["0", "01", "257", "999"] {
             let mut arguments = base.clone();
             arguments["node"] = json!(node);
             assert!(!validator.is_valid(&arguments));
-            assert!(model_operation(arguments).unwrap().is_err());
+            assert!(model_operation(&arguments).unwrap().is_err());
         }
         let mut arguments = base;
         arguments["text"] = json!("界".repeat(6000));
         assert!(validator.is_valid(&arguments));
-        let Err(result) = model_operation(arguments).unwrap() else {
+        let Err(result) = model_operation(&arguments).unwrap() else {
             panic!("oversized fill admitted")
         };
         assert!(

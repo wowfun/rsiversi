@@ -180,7 +180,9 @@ before using it in a storage path or HTTP route.
 
 Tool policy uses the admitted [invocation](../../rsi-tools/protocol/README.md)
 digest for local approval. The worker independently receives the digest of
-the canonical argument text alone, excluding the Tool name.
+the canonical argument text alone, excluding the Tool name. The policy
+request contains that text and the corresponding ordered value. Invocation
+uses the original key order. Each worker envelope owns its payload.
 
 - Settled external plugin tool invocations and pre-intent `ShortCircuit`
   outcomes write bounded JSON receipts via [`rsi-plugin-receipts`](../plugin-receipts/README.md)

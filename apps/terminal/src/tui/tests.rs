@@ -426,7 +426,9 @@ async fn expanding_a_process_preserves_its_visible_row_even_when_content_overflo
                                 },
                                 program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
                                 name: "bash".into(),
-                                arguments: serde_json::json!({"command":"true"}),
+                                arguments: serde_json::json!({"command":"true"})
+                                    .try_into()
+                                    .unwrap(),
                                 approval: None,
                                 parallel_safe: false,
                             },
@@ -1888,7 +1890,7 @@ async fn expanded_long_command_preserves_its_full_source_and_copy_bytes() {
             )
             .unwrap(),
             name: "bash".into(),
-            arguments: serde_json::json!({"command": command}),
+            arguments: serde_json::json!({"command": command}).try_into().unwrap(),
             approval: None,
             parallel_safe: false,
         },

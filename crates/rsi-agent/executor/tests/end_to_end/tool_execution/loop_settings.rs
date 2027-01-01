@@ -24,10 +24,10 @@ impl GatedTool {
 
 #[async_trait]
 impl ToolExecutor for GatedTool {
-    async fn execute(&self, args: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(&self, args: ToolArguments, _: ToolExecution) -> ToolResultType<ToolResult> {
         self.started.send(()).unwrap();
         self.release.acquire().await.unwrap().forget();
-        ToolResult::new(args, vec![], false)
+        ToolResult::new(args.into_value(), vec![], false)
     }
 }
 

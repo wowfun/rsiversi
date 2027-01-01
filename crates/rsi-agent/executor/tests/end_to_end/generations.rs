@@ -31,7 +31,7 @@ struct VersionTool {
 }
 #[async_trait]
 impl ToolExecutor for VersionTool {
-    async fn execute(&self, _: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(&self, _: ToolArguments, _: ToolExecution) -> ToolResultType<ToolResult> {
         self.calls.lock().unwrap().push(self.version);
         if let Some((source, replacement)) = &self.replacement {
             *source.pin.lock().unwrap() = Some(replacement.clone());

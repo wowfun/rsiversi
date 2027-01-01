@@ -25,10 +25,10 @@ use rsi_plugin_receipts::ColdReceiptStore;
 use rsi_process::{DuplexProcess, DuplexProcessSpec};
 use rsi_sandbox::{ProcessRequest, ProcessStdio, Sandbox, SandboxMode};
 use rsi_tools_protocol::{
-    ColdToolReceiptSink, PendingToolApproval, ToolCatalogProvider, ToolContent, ToolContextMessage,
-    ToolDecision, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolGate, ToolInvocation,
-    ToolMiddleware, ToolOutputDeclaration, ToolRegistration, ToolResult, ToolResultIdentity,
-    ToolRunPolicy,
+    ColdToolReceiptSink, PendingToolApproval, ToolArguments, ToolCatalogProvider, ToolContent,
+    ToolContextMessage, ToolDecision, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolGate, ToolInvocation, ToolMiddleware, ToolOutputDeclaration, ToolRegistration, ToolResult,
+    ToolResultIdentity, ToolRunPolicy,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -609,7 +609,7 @@ enum WireToolOutcome {
 impl ToolExecutor for PluginCapturedToolExecutor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution.extension::<AgentCallerAuthority>();
@@ -627,7 +627,7 @@ impl ToolExecutor for PluginCapturedToolExecutor {
             .view
             .invoke_tool(
                 &self.registration,
-                arguments.clone(),
+                arguments.into_value(),
                 execution.cancellation,
             )
             .await
@@ -858,7 +858,7 @@ impl ToolMiddleware for PluginHostMiddleware {
         stop: &CancellationToken,
     ) -> rsi_tools_protocol::Result<ToolGate> {
         let call = invocation.call();
-        let mut sorted_args = call.arguments.clone();
+        let mut sorted_args = (*call.arguments).clone();
         sorted_args.sort_all_objects();
         let raw_args = serde_json::to_string(&sorted_args)
             .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
@@ -878,14 +878,14 @@ impl ToolMiddleware for PluginHostMiddleware {
             .peer()
             .request(
                 "plugin_host.tool_policy",
-                json!({
-                    "view_id": self.view.view_id(),
-                    "call_id": call.id,
-                    "name": call.name,
-                    "arguments": sorted_args,
-                    "raw_arguments": raw_args,
-                    "request_sha256": args_sha,
-                }),
+                Value::Object(serde_json::Map::from_iter([
+                    ("view_id".into(), self.view.view_id().into()),
+                    ("call_id".into(), call.id.as_str().into()),
+                    ("name".into(), call.name.as_str().into()),
+                    ("arguments".into(), sorted_args),
+                    ("raw_arguments".into(), raw_args.into()),
+                    ("request_sha256".into(), args_sha.into()),
+                ])),
                 stop.clone(),
             )
             .await

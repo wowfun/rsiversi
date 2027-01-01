@@ -12,14 +12,14 @@ fn fact(seq: u64, kind: &str, owner: &str) -> SessionFact {
     let body = match kind {
         "intent" => SessionFactBody::ToolIntent { origin: rsi_agent_session_protocol::ToolOrigin::Model { effect_id: EffectId::new("source-model").unwrap() },
  program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
-            turn_id, effect_id, identity, name: "bash".into(), arguments: json!({"command":"exit 7"}), approval: None, parallel_safe: false,
+            turn_id, effect_id, identity, name: "bash".into(), arguments: json!({"command":"exit 7"}).try_into().unwrap(), approval: None, parallel_safe: false,
         },
         "started" => SessionFactBody::ToolStarted { turn_id, effect_id, identity },
         "rejected" => SessionFactBody::ToolRejected {
             additional_contexts: Vec::new(),
             origin: rsi_agent_session_protocol::ToolOrigin::Model { effect_id: EffectId::new("source-model").unwrap() },
             program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
-            turn_id, effect_id, identity, name: "bash".into(), arguments: json!({"command":"exit 7"}),
+            turn_id, effect_id, identity, name: "bash".into(), arguments: json!({"command":"exit 7"}).try_into().unwrap(),
             rejection: ToolRejection::PolicyDenied { contribution_id: ContributionId::new("fixture.policy").unwrap(), reason: "denied".into() },
         },
         "result" => SessionFactBody::ToolResult {

@@ -12,14 +12,14 @@ struct CancellationReceipt {
 impl ToolExecutor for CancellationReceipt {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         self.entered.add_permits(1);
         execution.cancellation.cancelled().await;
         self.cancelled.add_permits(1);
         self.release.cancelled().await;
-        let mut result = ToolResult::new(arguments, vec![], true)?;
+        let mut result = ToolResult::new(arguments.into_value(), vec![], true)?;
         result.metadata = Some(Box::new(json!({"fixture":{"error":"ABORTED"}})));
         Ok(result)
     }

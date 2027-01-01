@@ -35,8 +35,9 @@ impl BeforeStepContributor for HistoryVisibility {
 
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolOutputDeclaration,
-    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, TypedToolOutput,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolOutputDeclaration, ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy,
+    TypedToolOutput,
 };
 use serde_json::{Value, json};
 
@@ -143,7 +144,7 @@ impl ToolExecutor for Executor {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -151,15 +152,6 @@ impl ToolExecutor for Executor {
             .ok_or_else(|| {
                 ToolError::InvalidInput("history requires a native Agent caller".into())
             })?;
-        if rsi_counters::observe!(Serialization, serde_json::to_vec(&arguments))
-            .map_err(|e| ToolError::InvalidInput(e.to_string()))?
-            .len()
-            > 16384
-        {
-            return Err(ToolError::InvalidInput(
-                "history request exceeds 16 KiB".into(),
-            ));
-        }
         let request = request(
             arguments,
             &rsi_workspace_protocol::WorkspaceKey::from_coordinates(caller.header().coordinates()),
@@ -203,10 +195,13 @@ impl ToolExecutor for Executor {
 }
 
 fn request(
-    mut input: Value,
+    arguments: ToolArguments,
     workspace: &rsi_workspace_protocol::WorkspaceKey,
     target: &rsi_agent_session_protocol::SessionId,
 ) -> rsi_tools_protocol::Result<Request> {
+    rsi_api_protocol::measure_json(&arguments, 16 * 1024)
+        .map_err(|_| ToolError::InvalidInput("history request exceeds 16 KiB".into()))?;
+    let mut input = arguments.into_value();
     let object = input
         .as_object_mut()
         .ok_or_else(|| ToolError::InvalidInput("history arguments must be an object".into()))?;
@@ -287,6 +282,11 @@ mod tests {
         let workspace = rsi_workspace_protocol::WorkspaceKey::parse("a".repeat(64)).unwrap();
         let target = rsi_agent_session_protocol::SessionId::new("target").unwrap();
         let resolve = |value| request(serde_json::from_value(value).unwrap(), &workspace, &target);
+        let oversized = json!({"operation":"discover","query":"\n".repeat(8192)});
+        assert!(matches!(
+            resolve(oversized),
+            Err(ToolError::InvalidInput(error)) if error.contains("16 KiB")
+        ));
         let continuation = "b".repeat(32);
         let Request::Discover { scope, after } =
             resolve(json!({"operation":"discover","after":continuation})).unwrap()

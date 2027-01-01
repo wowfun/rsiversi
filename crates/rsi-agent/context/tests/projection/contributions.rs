@@ -84,7 +84,7 @@ fn contribution_history() -> Vec<SessionFact> {
         effect_id: EffectId::new("tool").unwrap(),
         identity: ToolResultIdentity::new("owner", "tool", "call", "a".repeat(64)).unwrap(),
         name: "bash".into(),
-        arguments: json!({}),
+        arguments: json!({}).try_into().unwrap(),
         rejection: ToolRejection::PolicyDenied {
             contribution_id: ContributionId::new("fixture.plan").unwrap(),
             reason: "Only reading is permitted".into(),

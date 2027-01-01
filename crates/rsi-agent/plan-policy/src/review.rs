@@ -8,7 +8,8 @@ use rsi_agent_session_protocol::{
 };
 use rsi_agent_turn_protocol::{AgentCallerAuthority, TurnExecution};
 use rsi_tools_protocol::{
-    ToolContent, ToolError, ToolExecution, ToolExecutor, ToolLaneParkingAuthority, ToolResult,
+    ToolArguments, ToolContent, ToolError, ToolExecution, ToolExecutor, ToolLaneParkingAuthority,
+    ToolResult,
 };
 use rsi_user_questions_protocol::{
     ClosedReview, Question, QuestionRequest, ReviewChoice, UserQuestions,
@@ -178,7 +179,7 @@ impl ToolSettlementContributor for PlanPolicy {
                 conclusion: None,
             });
         }
-        let args = RequestArguments::deserialize(arguments).map_err(invalid)?;
+        let args = arguments.decode::<RequestArguments>().map_err(invalid)?;
         let receipt = ReviewReceipt::deserialize(&context.result.value).map_err(invalid)?;
         let (mode_revision, enabled) = self.state.current(context.domains).map_err(invalid)?;
         if !enabled
@@ -231,7 +232,7 @@ fn result(value: impl Serialize) -> rsi_tools_protocol::Result<ToolResult> {
 impl ToolExecutor for PlanTool {
     async fn execute(
         &self,
-        arguments: serde_json::Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         if execution.cancellation.is_cancelled() {
@@ -247,7 +248,8 @@ impl ToolExecutor for PlanTool {
             .tool_effect_id()
             .ok_or_else(|| tool_error("plan Tool requires a started effect"))?;
         if self.write {
-            let document: Document = serde_json::from_value(arguments)
+            let document: Document = arguments
+                .decode()
                 .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
             return result(SavedPlan {
                 plan_ref: document
@@ -261,7 +263,8 @@ impl ToolExecutor for PlanTool {
                 "structured-output Sessions cannot request plan execution",
             ));
         }
-        let args: RequestArguments = serde_json::from_value(arguments)
+        let args: RequestArguments = arguments
+            .decode()
             .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
         let (mode_revision, review_revision, request) = {
             let domains = self

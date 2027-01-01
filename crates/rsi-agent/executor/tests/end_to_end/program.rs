@@ -17,7 +17,11 @@ struct Abandoned {
 struct AbandonedTool(Arc<Abandoned>);
 #[async_trait]
 impl ToolExecutor for AbandonedTool {
-    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        _: ToolArguments,
+        execution: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         self.0.entered.cancel();
         tokio::select! { biased;
             () = execution.cancellation.cancelled() => Err(ToolError::Cancelled),
@@ -28,7 +32,11 @@ impl ToolExecutor for AbandonedTool {
 
 #[async_trait]
 impl ToolExecutor for Coordinator {
-    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        _: ToolArguments,
+        execution: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         let calls = execution
             .extension::<ProgramToolCalls>()
             .expect("exact coordinator capability");
@@ -366,23 +374,52 @@ async fn completed_coordinator_settles_abandoned_started_call_without_cancelling
 }
 
 #[derive(Debug)]
-struct UncertainCoordinator(Arc<AtomicBool>);
+struct FailingCoordinator {
+    observed: Arc<AtomicBool>,
+    malformed: bool,
+}
+
 #[async_trait]
-impl ToolExecutor for UncertainCoordinator {
-    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+impl ToolExecutor for FailingCoordinator {
+    async fn execute(
+        &self,
+        _: ToolArguments,
+        execution: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         let calls = execution.extension::<ProgramToolCalls>().unwrap();
+        let input = if self.malformed {
+            (0..=rsi_tools_protocol::MAXIMUM_TOOL_JSON_DEPTH)
+                .fold(Value::Null, |inner, _| Value::Array(vec![inner]))
+        } else {
+            json!({})
+        };
         let error = calls
             .0
-            .call("echo".into(), json!({}), execution.cancellation)
+            .call("echo".into(), input, execution.cancellation)
             .await
             .unwrap_err();
+        if self.malformed {
+            self.observed
+                .store(matches!(error, ToolError::Execution(_)), Ordering::SeqCst);
+            return ToolResult::new(json!("caught"), vec![], false);
+        }
         assert_eq!(error, ToolError::OutcomeUnknown);
-        self.0.store(true, Ordering::SeqCst);
+        self.observed.store(true, Ordering::SeqCst);
         Err(error)
     }
 }
+
 #[tokio::test]
 async fn nested_uncertainty_reaches_coordinator_as_typed_failure_before_turn_interruption() {
+    check_program_failure(false).await;
+}
+
+#[tokio::test]
+async fn catching_invalid_nested_arguments_cannot_clear_the_dispatched_failure() {
+    check_program_failure(true).await;
+}
+
+async fn check_program_failure(malformed: bool) {
     let stack = BaseStack::activate().await;
     let calls = Arc::new(AtomicUsize::new(0));
     let observed = Arc::new(AtomicBool::new(false));
@@ -409,7 +446,10 @@ async fn nested_uncertainty_reaches_coordinator_as_typed_failure_before_turn_int
             run_policy: rsi_tools_protocol::ToolRunPolicy::execution(
                 std::time::Duration::from_secs(2),
             ),
-            executor: Arc::new(UncertainCoordinator(observed.clone())),
+            executor: Arc::new(FailingCoordinator {
+                observed: observed.clone(),
+                malformed,
+            }),
         })
         .unwrap();
     let provider = Arc::new(LanguageFixture {
@@ -424,8 +464,16 @@ async fn nested_uncertainty_reaches_coordinator_as_typed_failure_before_turn_int
     let language = stack.activate_language("program-uncertain", provider).await;
     let executor = stack.activate_executor("program-uncertain-executor").await;
     let (submitted, outcome) = stack.submit_and_wait("execute").await;
-    assert!(matches!(outcome, TurnOutcome::Interrupted { .. }));
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let started = usize::from(!malformed);
+    if malformed {
+        assert!(
+            matches!(&outcome, TurnOutcome::Failed { code, .. } if code == "tool.execution"),
+            "{outcome:?}"
+        );
+    } else {
+        assert!(matches!(outcome, TurnOutcome::Interrupted { .. }));
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), started);
     assert!(observed.load(Ordering::SeqCst));
     let facts = stack
         .store
@@ -443,7 +491,7 @@ async fn nested_uncertainty_reaches_coordinator_as_typed_failure_before_turn_int
             .iter()
             .filter(|fact| matches!(fact.body(), SessionFactBody::ToolStarted { .. }))
             .count(),
-        2
+        1 + started
     );
     assert!(
         !facts
@@ -461,10 +509,14 @@ struct Pair {
 }
 #[async_trait]
 impl ToolExecutor for Pair {
-    async fn execute(&self, arguments: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        _: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         self.both_started.wait().await;
         self.settled.fetch_add(1, Ordering::Release);
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
@@ -472,7 +524,11 @@ impl ToolExecutor for Pair {
 struct PairCoordinator;
 #[async_trait]
 impl ToolExecutor for PairCoordinator {
-    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        _: ToolArguments,
+        execution: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         let calls = execution.extension::<ProgramToolCalls>().unwrap();
         let call = |n: u8| {
             calls.0.call(
@@ -512,7 +568,7 @@ impl rsi_agent_composition_protocol::PostToolContributor for OrderedProgramBatch
                     else {
                         panic!("expected successful nested result")
                     };
-                    assert_eq!(arguments, &result.value);
+                    assert_eq!(**arguments, result.value);
                     *ordinal
                 }
                 _ => panic!("expected nested call"),
@@ -663,7 +719,11 @@ impl Approval for ProgramApproval {
 struct InspectScope;
 #[async_trait]
 impl ToolExecutor for InspectScope {
-    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        _: ToolArguments,
+        execution: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         assert!(execution.extension::<rsi_jobs::BackgroundJobs>().is_some());
         ToolResult::new(json!(execution.policy().mode.as_str()), vec![], false)
     }
@@ -673,7 +733,11 @@ impl ToolExecutor for InspectScope {
 struct RunScoped;
 #[async_trait]
 impl ToolExecutor for RunScoped {
-    async fn execute(&self, _: Value, execution: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        _: ToolArguments,
+        execution: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         let calls = execution.extension::<ProgramToolCalls>().unwrap();
         let call = |name: &str, args| {
             calls

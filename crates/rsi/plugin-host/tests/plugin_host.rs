@@ -598,7 +598,7 @@ async fn lost_reply_and_disabled_cold_tool_receipt_recovery() {
     let call = ToolCall {
         id: "call-plugin-1".into(),
         name: "ext_echo".into(),
-        arguments: json!({"query": "hello"}),
+        arguments: json!({"query": "hello"}).try_into().unwrap(),
     };
     let (call, identity) = rsi_tools_protocol::ToolInvocation::new(tool_effect_id.as_str(), call)
         .unwrap()
@@ -2353,7 +2353,7 @@ async fn pending_approval_withdraws_on_generation_retirement_and_fails_closed() 
         async fn request(
             &self,
             method: &str,
-            _payload: Value,
+            payload: Value,
             _cancellation: CancellationToken,
         ) -> Result<Value, RequestFailure> {
             match method {
@@ -2366,10 +2366,19 @@ async fn pending_approval_withdraws_on_generation_retirement_and_fails_closed() 
                     }],
                     "middleware": true
                 })),
-                "plugin_host.tool_policy" => Ok(json!({
-                    "decision": "require_approval",
-                    "reason": "Confirm gated tool"
-                })),
+                "plugin_host.tool_policy" => {
+                    use sha2::{Digest as _, Sha256};
+                    let text = r#"{"a":2,"z":{"first":"水","last":1}}"#;
+                    assert_eq!(payload["arguments"].to_string(), text);
+                    assert_eq!(payload["raw_arguments"], text);
+                    assert_eq!(payload["request_sha256"], hex::encode(Sha256::digest(text)));
+                    assert_eq!(payload["call_id"], "tc-1");
+                    assert_eq!(payload["name"], "ext_gated_tool");
+                    Ok(json!({
+                        "decision": "require_approval",
+                        "reason": "Confirm gated tool"
+                    }))
+                }
                 _ => Ok(json!({ "ok": true })),
             }
         }
@@ -2509,14 +2518,18 @@ async fn pending_approval_withdraws_on_generation_retirement_and_fails_closed() 
         ToolCall {
             id: "tc-1".into(),
             name: "ext_gated_tool".into(),
-            arguments: json!({}),
+            arguments: json!({"z":{"last":1,"first":"水"},"a":2})
+                .try_into()
+                .unwrap(),
         },
     )
     .unwrap();
+    let original = invocation.call().arguments.to_string();
     let gate = middleware
         .prepare(&invocation, None, &CancellationToken::new())
         .await
         .unwrap();
+    assert_eq!(invocation.call().arguments.to_string(), original);
     let ToolGate::Ask { mut pending, .. } = gate else {
         panic!("expected ToolGate::Ask");
     };

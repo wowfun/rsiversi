@@ -52,7 +52,7 @@ async fn native_around_plan_keeps_its_generation_until_release() {
     let call = ToolCall {
         id: "call".into(),
         name: "echo".into(),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({}).try_into().unwrap(),
     };
     let mut continuation = None;
     pin.wrap_tool_execution(&mut rsi_tools_protocol::NativeToolPlan {

@@ -13,7 +13,7 @@ use rsi_mcp_protocol::{MANIFEST_CODEC_VERSION, MANIFEST_DOMAIN, McpManifest};
 use rsi_media_protocol::{Media, MediaContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistrarContract,
+    ToolArguments, ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistrarContract,
     ToolRegistration, ToolResult, ToolRunPolicy,
 };
 use serde_json::{Value, json};
@@ -179,7 +179,7 @@ struct McpToolExecutor {
 impl ToolExecutor for McpToolExecutor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         match self
@@ -187,7 +187,7 @@ impl ToolExecutor for McpToolExecutor {
             .call(
                 &self.server,
                 &self.raw,
-                arguments,
+                arguments.into_value(),
                 execution
                     .extension::<rsi_agent_turn_protocol::AgentCallerAuthority>()
                     .and_then(|caller| caller.execution().cloned()),
@@ -487,7 +487,7 @@ impl Resources {
 impl ToolExecutor for ResourceTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let server = arguments
@@ -504,7 +504,7 @@ impl ToolExecutor for ResourceTool {
                     "MCP resource reads require an Agent caller".into(),
                 )
             })?;
-        let arguments: ResourceArguments = serde_json::from_value(arguments).map_err(|_| {
+        let arguments: ResourceArguments = arguments.decode().map_err(|_| {
             rsi_tools_protocol::ToolError::InvalidInput("Invalid MCP resource arguments".into())
         })?;
         reader

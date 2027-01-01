@@ -2158,7 +2158,7 @@ async fn ending_waits_for_the_admitted_structured_conclusion() {
             program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
             identity: identity.clone(),
             name: "report_result".into(),
-            arguments: serde_json::json!({}),
+            arguments: serde_json::json!({}).try_into().unwrap(),
             approval: None,
             parallel_safe: false,
         },

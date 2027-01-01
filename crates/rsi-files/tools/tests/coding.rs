@@ -85,7 +85,7 @@ async fn invoke(
                 ToolCall {
                     id: id.clone(),
                     name: name.into(),
-                    arguments,
+                    arguments: arguments.try_into().unwrap(),
                 },
             )
             .unwrap(),
@@ -561,7 +561,7 @@ async fn workspace_shortcut_binds_every_mutation_to_an_existing_parent_without_e
         let call = ToolCall {
             id: name.into(),
             name: name.into(),
-            arguments: args,
+            arguments: args.try_into().unwrap(),
         };
         let mut prepared = tools
             .prepare(ToolInvocation::new(name, call).unwrap())

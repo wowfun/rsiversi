@@ -9,8 +9,8 @@ use rsi_agent_turn_protocol::ProgramToolCalls;
 use rsi_jobs::{Jobs, JobsContract};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolProgramRole, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolRunPolicy,
+    ToolArguments, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolProgramRole,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -185,10 +185,11 @@ impl ToolExecutor for Tool {
     }
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: Arguments<String> = serde_json::from_value(arguments)
+        let arguments: Arguments<String> = arguments
+            .decode()
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         let calls = execution.extension::<ProgramToolCalls>().ok_or_else(|| {
             ToolError::Execution("program coordinator authority is absent".into())

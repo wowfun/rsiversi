@@ -19,8 +19,8 @@ use rsi_meta_profile::{
 use rsi_meta_scope::ScopeRoot;
 use rsi_tools::ToolsFactory;
 use rsi_tools_protocol::{
-    ToolDefinition, ToolExecution, ToolExecutor, ToolRegistrarContract, ToolRegistration,
-    ToolResult,
+    ToolArguments, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistrarContract,
+    ToolRegistration, ToolResult,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
@@ -230,10 +230,10 @@ struct ProbeTool;
 impl ToolExecutor for ProbeTool {
     async fn execute(
         &self,
-        arguments: ConfigValue,
+        arguments: ToolArguments,
         _execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 

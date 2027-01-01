@@ -1594,7 +1594,7 @@ fn supersession_requires_outstanding_completed_conversation_calls() {
                     )
                     .unwrap(),
                     name: "read".into(),
-                    arguments: serde_json::json!({}),
+                    arguments: serde_json::json!({}).try_into().unwrap(),
                     approval: None,
                     parallel_safe: false,
                 },

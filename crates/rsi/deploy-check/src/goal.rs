@@ -11,8 +11,8 @@ use rsi_meta::{
     ActivationPlan, ConfigValue, LocalContract, MetaError, PluginFactory, PreparedActivation,
 };
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolRunPolicy,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy,
 };
 use serde_json::{Value, json};
 use std::{
@@ -71,7 +71,7 @@ struct BrowserTool {
 impl ToolExecutor for BrowserTool {
     async fn execute(
         &self,
-        args: Value,
+        args: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution

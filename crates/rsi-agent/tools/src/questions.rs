@@ -1,6 +1,6 @@
 use super::*;
 use rsi_agent_turn_protocol::{TurnExecution, TurnExecutionContract};
-use rsi_tools_protocol::{ToolError, ToolRunPolicy};
+use rsi_tools_protocol::{ToolArguments, ToolError, ToolRunPolicy};
 use rsi_user_questions_protocol::{
     Question, QuestionError, QuestionRequest, UserQuestions, UserQuestionsContract,
 };
@@ -73,7 +73,7 @@ impl ToolExecutor for AskUser {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -87,7 +87,8 @@ impl ToolExecutor for AskUser {
                 "Only the root Agent can ask the user. Send this question to your parent.",
             );
         }
-        let arguments: Arguments = serde_json::from_value(arguments)
+        let arguments: Arguments = arguments
+            .decode()
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         let mut entropy = [0_u8; 16];
         getrandom::fill(&mut entropy).map_err(|error| ToolError::Execution(error.to_string()))?;

@@ -187,7 +187,7 @@ mod tests {
                 identity: ToolResultIdentity::new("owner", "invoke", "call", "a".repeat(64))
                     .unwrap(),
                 name: "bash".into(),
-                arguments: serde_json::json!({}),
+                arguments: serde_json::json!({}).try_into().unwrap(),
                 rejection: ToolRejection::PolicyDenied {
                     contribution_id: ContributionId::new("policy").unwrap(),
                     reason: "Refused".into(),

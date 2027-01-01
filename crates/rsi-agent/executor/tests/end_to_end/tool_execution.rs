@@ -881,7 +881,7 @@ fn assert_entered_tool_contexts(facts: &[SessionFact], session: &SessionId) {
 impl ToolExecutor for AuthenticatedEcho {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         let caller = execution
@@ -1160,7 +1160,7 @@ async fn denied_approval_persists_the_prepared_call_without_starting_the_tool() 
     assert_eq!(rejected.len(), 1);
     assert!(
         matches!(rejected[0].body(), SessionFactBody::ToolRejected { identity, name, arguments, rejection: rsi_agent_session_protocol::ToolRejection::ApprovalDenied { outcome }, .. }
-        if identity.call_id() == "tool-call-1" && name == "echo" && arguments == &json!({"value":42}) && outcome.decision == ApprovalDecision::Deny)
+        if identity.call_id() == "tool-call-1" && name == "echo" && **arguments == json!({"value":42}) && outcome.decision == ApprovalDecision::Deny)
     );
     assert!(!page.facts.iter().any(|fact| matches!(
         fact.body(),
@@ -1543,9 +1543,13 @@ impl ToolExecutor for PrefixFaultTool {
         Ok(rsi_tools_protocol::ToolPlan::default())
     }
 
-    async fn execute(&self, arguments: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        _: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
@@ -2609,7 +2613,7 @@ async fn next_step_supersedes_two_unadmitted_calls_before_the_next_provider_requ
 pub(super) struct UncertainTool(pub(super) Arc<AtomicUsize>);
 #[async_trait]
 impl ToolExecutor for UncertainTool {
-    async fn execute(&self, _: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(&self, _: ToolArguments, _: ToolExecution) -> ToolResultType<ToolResult> {
         self.0.fetch_add(1, Ordering::SeqCst);
         Err(ToolError::OutcomeUnknown)
     }
@@ -2695,7 +2699,7 @@ struct DelayedRead {
 
 #[async_trait]
 impl ToolExecutor for DelayedRead {
-    async fn execute(&self, mut args: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(&self, args: ToolArguments, _: ToolExecution) -> ToolResultType<ToolResult> {
         let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
         self.peak.fetch_max(count, Ordering::SeqCst);
         self.starts.fetch_add(1, Ordering::SeqCst);
@@ -2707,6 +2711,7 @@ impl ToolExecutor for DelayedRead {
         }
         self.active.fetch_sub(1, Ordering::SeqCst);
         if self.payload_bytes != 0 && args["index"] != 0 {
+            let mut args = args.into_value();
             args["payload"] = Value::String("x".repeat(self.payload_bytes));
             return ToolResult::new(
                 args,
@@ -2716,7 +2721,7 @@ impl ToolExecutor for DelayedRead {
                 false,
             );
         }
-        ToolResult::new(args, vec![], false)
+        ToolResult::new(args.into_value(), vec![], false)
     }
 }
 

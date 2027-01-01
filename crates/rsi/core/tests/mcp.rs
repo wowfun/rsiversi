@@ -77,7 +77,9 @@ async fn call(
                 ToolCall {
                     id: id.into(),
                     name: name.into(),
-                    arguments: json!({"message":"from a sealed Agent catalog"}),
+                    arguments: json!({"message":"from a sealed Agent catalog"})
+                        .try_into()
+                        .unwrap(),
                 },
             )
             .unwrap(),
@@ -934,7 +936,7 @@ async fn started_mcp_cancellation_is_retained_as_uncertain_without_model_error_t
                 ToolCall {
                     id: "uncertain-mcp".into(),
                     name: rsi_mcp::public_tool_name("fixture", "echo"),
-                    arguments: json!({"message":"once"}),
+                    arguments: json!({"message":"once"}).try_into().unwrap(),
                 },
             )
             .unwrap(),

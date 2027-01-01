@@ -171,7 +171,7 @@ async fn invoke(
                 ToolCall {
                     id: id.into(),
                     name: name.into(),
-                    arguments: serde_json::json!({}),
+                    arguments: serde_json::json!({}).try_into().unwrap(),
                 },
             )
             .unwrap(),

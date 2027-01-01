@@ -5,9 +5,9 @@ struct Count(Arc<AtomicUsize>);
 
 #[async_trait]
 impl ToolExecutor for Count {
-    async fn execute(&self, arguments: Value, _: ToolExecution) -> Result<ToolResult> {
+    async fn execute(&self, arguments: ToolArguments, _: ToolExecution) -> Result<ToolResult> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
@@ -39,7 +39,7 @@ async fn native_body_is_not_entered_when_cancellation_overtakes_an_around_hook()
             ToolCall {
                 id: "call".into(),
                 name: "echo".into(),
-                arguments: json!({"value":42}),
+                arguments: json!({"value":42}).try_into().unwrap(),
             },
         ))
         .unwrap();

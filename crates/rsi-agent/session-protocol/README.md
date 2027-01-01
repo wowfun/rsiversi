@@ -936,6 +936,12 @@ against the request.
 Headers without a named spawn omit this optional field, preserving their canonical
 encoding and existing fingerprint.
 
+ToolIntent and ToolRejected share the invocation's
+[immutable arguments](../../rsi-tools/protocol/README.md). The result
+identity supplies the admitted call ID. Check the Tool name when forming the
+Fact. Its JSON still contains the original argument value. A reader admits
+that value independently at decode.
+
 ToolIntent records an explicit `ToolOrigin`: Model binds the completed provider
 effect, while Program binds an exact enclosing coordinator Tool effect and a
 positive call ordinal. It also records the sealed Tool's program role for cold

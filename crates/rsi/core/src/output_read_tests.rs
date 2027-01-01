@@ -213,14 +213,21 @@ async fn read_pages_include_hex_only_when_safe_text_changes_raw_bytes() {
     ] {
         let page = reader
             .execute(
-                json!({"id": reference.locator, "offset": offset, "limit": limit}),
+                json!({"id": reference.locator, "offset": offset, "limit": limit})
+                    .try_into()
+                    .unwrap(),
                 execution(root.path()),
             )
             .await
             .unwrap();
         assert!(!page.is_error);
         assert_eq!(page.value["text"], text);
-        assert_eq!(page.value.get("bytes_hex").and_then(Value::as_str), raw_hex);
+        assert_eq!(
+            page.value
+                .get("bytes_hex")
+                .and_then(serde_json::Value::as_str),
+            raw_hex
+        );
     }
     store.shutdown().await;
 }
@@ -295,7 +302,7 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
         },
         program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
         name: "lookup".into(),
-        arguments: json!({}),
+        arguments: json!({}).try_into().unwrap(),
         approval: None,
         parallel_safe: false,
     });
@@ -469,7 +476,9 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
     while bytes.len() < original.len() {
         let page = reader
             .execute(
-                json!({"id":result.spills[0].locator,"offset":bytes.len(),"limit":65536}),
+                json!({"id":result.spills[0].locator,"offset":bytes.len(),"limit":65536})
+                    .try_into()
+                    .unwrap(),
                 execution(root.path()),
             )
             .await
@@ -495,7 +504,10 @@ async fn spill_survives_pruning_compaction_source_and_restart_then_expires_expli
     assert_eq!(bytes, original.as_bytes());
     store.cleanup(&scope).await.unwrap();
     let expired = reader
-        .execute(json!({"id":reference.locator}), execution(root.path()))
+        .execute(
+            json!({"id":reference.locator}).try_into().unwrap(),
+            execution(root.path()),
+        )
         .await
         .unwrap();
     assert!(expired.is_error);

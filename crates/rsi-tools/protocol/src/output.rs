@@ -8,7 +8,6 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     fmt,
-    io::Write,
     marker::PhantomData,
     sync::{Arc, OnceLock},
 };
@@ -316,17 +315,8 @@ pub(super) fn bounded_json_len(
     kind: &str,
 ) -> Result<usize> {
     observe!(Counting);
-    write_bounded_json(std::io::sink(), value, maximum, kind)
-}
-
-pub(super) fn write_bounded_json(
-    writer: impl Write,
-    value: &impl Serialize,
-    maximum: usize,
-    kind: &str,
-) -> Result<usize> {
     observe!(Serialization);
     observe!(Budgets);
-    rsi_meta_contract::write_bounded_compact_json(writer, value, maximum)
+    rsi_meta_contract::write_bounded_compact_json(std::io::sink(), value, maximum)
         .map_err(|_| invalid(&format!("{kind} exceeds its byte bound")))
 }

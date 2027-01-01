@@ -265,7 +265,8 @@ mod linux {
     use async_trait::async_trait;
     use rsi_process::{Process, ProcessError, ProcessSpec};
     use rsi_tools_protocol::{
-        ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistration, ToolResult,
+        ToolArguments, ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistration,
+        ToolResult,
     };
     use serde::Deserialize;
     use serde_json::{Value, json};
@@ -362,10 +363,10 @@ mod linux {
         }
         async fn execute(
             &self,
-            arguments: Value,
+            arguments: ToolArguments,
             execution: ToolExecution,
         ) -> rsi_tools_protocol::Result<ToolResult> {
-            let arguments: ApplyPatchArguments = match serde_json::from_value(arguments) {
+            let arguments: ApplyPatchArguments = match arguments.decode() {
                 Ok(arguments) => arguments,
                 Err(_) => {
                     return error_result(

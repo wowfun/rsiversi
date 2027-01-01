@@ -318,7 +318,7 @@ mod tests {
                 identity: ToolResultIdentity::new("owner", "invoke", "call", "a".repeat(64))
                     .unwrap(),
                 name: "echo".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
                 approval: None,
                 parallel_safe: false,
             },

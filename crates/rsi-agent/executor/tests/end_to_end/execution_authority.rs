@@ -6,7 +6,7 @@ mod tuple;
 struct RevokeTool(Arc<tuple::Gate>);
 #[async_trait]
 impl ToolExecutor for RevokeTool {
-    async fn execute(&self, _: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(&self, _: ToolArguments, _: ToolExecution) -> ToolResultType<ToolResult> {
         self.0.revoked.store(true, Ordering::SeqCst);
         ToolResult::new(json!({"settled":true}), vec![], false)
     }

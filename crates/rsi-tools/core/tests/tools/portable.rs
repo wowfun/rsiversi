@@ -136,7 +136,8 @@ impl ServiceEndpoint for Endpoint {
                     );
                 }
                 if !matches!(self.behavior, Behavior::Missing) {
-                    let mut result = ToolResult::new(call.arguments, Vec::new(), false).unwrap();
+                    let mut result =
+                        ToolResult::new(call.arguments.into_value(), Vec::new(), false).unwrap();
                     if matches!(
                         self.behavior,
                         Behavior::InvalidOutput | Behavior::ErrorOutput
@@ -246,7 +247,7 @@ fn call() -> ToolCall {
     ToolCall {
         id: "call-1".into(),
         name: "native_echo".into(),
-        arguments: json!({"answer":42}),
+        arguments: json!({"answer":42}).try_into().unwrap(),
     }
 }
 

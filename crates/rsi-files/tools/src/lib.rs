@@ -12,8 +12,9 @@ use rsi_files_protocol::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling, safe_tool_text,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
+    safe_tool_text,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -113,10 +114,10 @@ impl ToolExecutor for ReadTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: Arguments = match serde_json::from_value(arguments) {
+        let arguments: Arguments = match arguments.decode() {
             Ok(value) => value,
             Err(_) => return error(&FilesError::Invalid),
         };

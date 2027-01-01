@@ -8,7 +8,7 @@ use rsi_tools::ToolsFactory;
 use rsi_tools_protocol::{
     MAXIMUM_ADMITTED_TOOL_INVOCATIONS, MAXIMUM_REGISTERED_TOOLS, MAXIMUM_TOOL_CATALOGS,
     MAXIMUM_TOOL_OUTPUT_CATALOG_BYTES, MAXIMUM_TOOL_OUTPUT_DECLARATION_BYTES, Result,
-    RetainedToolFailureKind, RetainedToolResult, ToolCall, ToolCatalogProvider,
+    RetainedToolFailureKind, RetainedToolResult, ToolArguments, ToolCall, ToolCatalogProvider,
     ToolCatalogProviderContract, ToolDefinition, ToolError, ToolExecution, ToolExecutionExtensions,
     ToolExecutionPolicy, ToolExecutor, ToolRegistration, ToolResult, ToolRuntime, ToolStart,
 };
@@ -205,7 +205,11 @@ struct BlockingTool {
 
 #[async_trait]
 impl ToolExecutor for BlockingTool {
-    async fn execute(&self, arguments: Value, execution: ToolExecution) -> Result<ToolResult> {
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        execution: ToolExecution,
+    ) -> Result<ToolResult> {
         self.entered.notify_one();
         execution.cancellation.cancelled().await;
         let _ = arguments;
@@ -230,7 +234,11 @@ struct RecursivePanicTool;
 
 #[async_trait]
 impl ToolExecutor for RecursivePanicTool {
-    async fn execute(&self, _arguments: Value, _execution: ToolExecution) -> Result<ToolResult> {
+    async fn execute(
+        &self,
+        _arguments: ToolArguments,
+        _execution: ToolExecution,
+    ) -> Result<ToolResult> {
         std::panic::panic_any(RecursivePanicPayload)
     }
 }
@@ -240,14 +248,22 @@ struct ConfineTool;
 
 #[async_trait]
 impl ToolExecutor for EchoTool {
-    async fn execute(&self, arguments: Value, _execution: ToolExecution) -> Result<ToolResult> {
-        ToolResult::new(arguments, vec![], false)
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        _execution: ToolExecution,
+    ) -> Result<ToolResult> {
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
 #[async_trait]
 impl ToolExecutor for ConfineTool {
-    async fn execute(&self, _arguments: Value, execution: ToolExecution) -> Result<ToolResult> {
+    async fn execute(
+        &self,
+        _arguments: ToolArguments,
+        execution: ToolExecution,
+    ) -> Result<ToolResult> {
         execution
             .confine("/bin/sh".into(), vec![])
             .await
@@ -270,7 +286,11 @@ struct AdmissionHoldingTool {
 
 #[async_trait]
 impl ToolExecutor for AdmissionHoldingTool {
-    async fn execute(&self, arguments: Value, _execution: ToolExecution) -> Result<ToolResult> {
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        _execution: ToolExecution,
+    ) -> Result<ToolResult> {
         self.entered.fetch_add(1, Ordering::SeqCst);
         self.entered_changed.notify_waiters();
         let permit = self
@@ -279,7 +299,7 @@ impl ToolExecutor for AdmissionHoldingTool {
             .await
             .expect("test release semaphore remains open");
         permit.forget();
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
@@ -301,10 +321,14 @@ async fn wait_for_entered(entered: &AtomicUsize, changed: &Notify, expected: usi
 
 #[async_trait]
 impl ToolExecutor for StubbornTool {
-    async fn execute(&self, arguments: Value, _execution: ToolExecution) -> Result<ToolResult> {
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        _execution: ToolExecution,
+    ) -> Result<ToolResult> {
         self.entered.notify_one();
         self.release.notified().await;
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
@@ -504,7 +528,7 @@ async fn retiring_a_registration_lease_after_seal_cannot_mutate_the_catalog() {
             ToolCall {
                 id: "published-call".into(),
                 name: "published".into(),
-                arguments: json!({"authority":"catalog"}),
+                arguments: json!({"authority":"catalog"}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -555,7 +579,7 @@ async fn retiring_a_registration_lease_withdraws_its_batch_while_the_stage_is_op
             ToolCall {
                 id: "withdrawn-call".into(),
                 name: "withdrawn-b".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             })),
         Err(ToolError::Unknown(name)) if name == "withdrawn-b"
     ));
@@ -633,7 +657,7 @@ async fn independent_catalogs_can_reuse_names_without_schema_or_dispatch_drift()
             ToolCall {
                 id: "old-call".into(),
                 name: "echo".into(),
-                arguments: json!({"generation":"old"}),
+                arguments: json!({"generation":"old"}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -643,7 +667,7 @@ async fn independent_catalogs_can_reuse_names_without_schema_or_dispatch_drift()
             ToolCall {
                 id: "new-call".into(),
                 name: "echo".into(),
-                arguments: json!({"generation":"new"}),
+                arguments: json!({"generation":"new"}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -698,7 +722,7 @@ async fn retained_result_capacity_is_shared_across_catalog_generations() {
                 ToolCall {
                     id: format!("call-{index}"),
                     name: "echo".into(),
-                    arguments: json!({"index":index}),
+                    arguments: json!({"index":index}).try_into().unwrap(),
                 },
             ))
             .unwrap();
@@ -716,7 +740,7 @@ async fn retained_result_capacity_is_shared_across_catalog_generations() {
             ToolCall {
                 id: "call-overflow".into(),
                 name: "echo".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -735,7 +759,7 @@ async fn retained_result_capacity_is_shared_across_catalog_generations() {
             ToolCall {
                 id: "call-replacement".into(),
                 name: "echo".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -787,7 +811,7 @@ async fn catalog_withdrawal_cannot_recycle_admission_owned_by_active_bodies() {
                 ToolCall {
                     id: format!("held-call-{index}"),
                     name: "hold".into(),
-                    arguments: json!({"index":index}),
+                    arguments: json!({"index":index}).try_into().unwrap(),
                 },
             ))
             .unwrap();
@@ -805,7 +829,7 @@ async fn catalog_withdrawal_cannot_recycle_admission_owned_by_active_bodies() {
             ToolCall {
                 id: "overflow-call".into(),
                 name: "echo".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -827,7 +851,7 @@ async fn catalog_withdrawal_cannot_recycle_admission_owned_by_active_bodies() {
             ToolCall {
                 id: "replacement-call".into(),
                 name: "echo".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -876,7 +900,7 @@ async fn retained_wait_observes_settlement_without_an_unrelated_notification() {
             ToolCall {
                 id: "call-wait".into(),
                 name: "stubborn".into(),
-                arguments: json!({"settled":true}),
+                arguments: json!({"settled":true}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -933,7 +957,7 @@ async fn dropping_a_catalog_reclaims_settled_and_late_retained_results() {
             ToolCall {
                 id: "old-settled-call".into(),
                 name: "echo".into(),
-                arguments: json!({"generation":"old"}),
+                arguments: json!({"generation":"old"}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -947,7 +971,7 @@ async fn dropping_a_catalog_reclaims_settled_and_late_retained_results() {
             ToolCall {
                 id: "old-active-call".into(),
                 name: "blocking".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -966,7 +990,7 @@ async fn dropping_a_catalog_reclaims_settled_and_late_retained_results() {
                 ToolCall {
                     id: format!("current-call-{index}"),
                     name: "echo".into(),
-                    arguments: json!({"index":index}),
+                    arguments: json!({"index":index}).try_into().unwrap(),
                 },
             ))
             .unwrap();
@@ -1005,7 +1029,7 @@ async fn sandbox_rejection_remains_structured_across_tool_execution() {
             ToolCall {
                 id: "call-1".into(),
                 name: "confine".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1034,7 +1058,7 @@ async fn dropping_a_catalog_withdraws_prepared_calls_and_cancels_admitted_calls(
             ToolCall {
                 id: "prepared-call".into(),
                 name: "echo".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1064,7 +1088,7 @@ async fn dropping_a_catalog_withdraws_prepared_calls_and_cancels_admitted_calls(
             ToolCall {
                 id: "active-call".into(),
                 name: "wait".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1141,7 +1165,7 @@ async fn timeout_is_retained_until_the_orchestrator_commits_it() {
             ToolCall {
                 id: "call-1".into(),
                 name: "wait".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1194,7 +1218,7 @@ async fn automatic_tools_without_deadlines_and_long_deadlines_do_not_gain_a_600_
                 ToolCall {
                     id: "call".into(),
                     name: "wait".into(),
-                    arguments: json!({}),
+                    arguments: json!({}).try_into().unwrap(),
                 },
             ))
             .unwrap();
@@ -1244,7 +1268,7 @@ async fn deadline_cancels_then_joins_and_preserves_a_non_cancelled_settled_resul
             ToolCall {
                 id: "call".into(),
                 name: "settle".into(),
-                arguments: json!({"completed":true}),
+                arguments: json!({"completed":true}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1305,7 +1329,7 @@ async fn human_interaction_waits_beyond_execution_timeout_and_cancels_quiescentl
             ToolCall {
                 id: "human-call".into(),
                 name: "human".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1349,7 +1373,7 @@ async fn recursive_panic_payload_destruction_cannot_abandon_settlement() {
             ToolCall {
                 id: "call-recursive-panic".into(),
                 name: "panic".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1381,7 +1405,9 @@ async fn canonical_identity_duplicate_start_and_retained_outcome_are_exact() {
             ToolCall {
                 id: "same-call".into(),
                 name: "echo".into(),
-                arguments: json!({"b":[{"z":9_007_199_254_740_993_u64,"a":1},2],"a":1}),
+                arguments: json!({"b":[{"z":9_007_199_254_740_993_u64,"a":1},2],"a":1})
+                    .try_into()
+                    .unwrap(),
             },
         ))
         .unwrap();
@@ -1391,7 +1417,9 @@ async fn canonical_identity_duplicate_start_and_retained_outcome_are_exact() {
             ToolCall {
                 id: "same-call".into(),
                 name: "echo".into(),
-                arguments: json!({"a":1,"b":[{"a":1,"z":9_007_199_254_740_993_u64},2]}),
+                arguments: json!({"a":1,"b":[{"a":1,"z":9_007_199_254_740_993_u64},2]})
+                    .try_into()
+                    .unwrap(),
             },
         ))
         .unwrap();
@@ -1407,7 +1435,9 @@ async fn canonical_identity_duplicate_start_and_retained_outcome_are_exact() {
             ToolCall {
                 id: "same-call".into(),
                 name: "echo".into(),
-                arguments: json!({"a":1,"b":[{"a":1,"z":9_007_199_254_740_993_u64},2]}),
+                arguments: json!({"a":1,"b":[{"a":1,"z":9_007_199_254_740_993_u64},2]})
+                    .try_into()
+                    .unwrap(),
             },
         ))
         .unwrap();
@@ -1452,7 +1482,7 @@ async fn precancelled_invocation_never_polls_an_immediately_successful_tool() {
             ToolCall {
                 id: "precancelled".into(),
                 name: "echo".into(),
-                arguments: json!({"value":42}),
+                arguments: json!({"value":42}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1501,7 +1531,7 @@ async fn caller_drop_during_native_post_hook_retains_only_the_final_result() {
     let call = ToolCall {
         id: "call".into(),
         name: "echo".into(),
-        arguments: json!({"n":9_007_199_254_740_993_u64}),
+        arguments: json!({"n":9_007_199_254_740_993_u64}).try_into().unwrap(),
     };
     let mut prepared = tools.prepare(invoke("effect", call)).unwrap();
     let identity = prepared.identity().clone();
@@ -1560,7 +1590,7 @@ async fn cancellation_and_dropped_waiters_do_not_abandon_tool_settlement() {
             ToolCall {
                 id: "call-1".into(),
                 name: "stubborn".into(),
-                arguments: json!({"value":1}),
+                arguments: json!({"value":1}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1620,7 +1650,7 @@ async fn provider_cleanup_reports_unsettled_noncooperative_tools_within_its_boun
                 ToolCall {
                     id: "call-1".into(),
                     name: "stubborn".into(),
-                    arguments: json!({}),
+                    arguments: json!({}).try_into().unwrap(),
                 },
             ))
             .unwrap()
@@ -1803,7 +1833,7 @@ async fn plans_waiting_for_approval_share_the_provider_bound_and_transfer_start_
                 ToolCall {
                     id: id.clone(),
                     name: "echo".into(),
-                    arguments: json!({}),
+                    arguments: json!({}).try_into().unwrap(),
                 },
             ))
             .unwrap();
@@ -1823,7 +1853,7 @@ async fn plans_waiting_for_approval_share_the_provider_bound_and_transfer_start_
             ToolCall {
                 id: "overflow".into(),
                 name: "echo".into(),
-                arguments: json!({}),
+                arguments: json!({}).try_into().unwrap(),
             },
         ))
         .unwrap();
@@ -1872,7 +1902,7 @@ impl ToolExecutor for PreparingTool {
         self.release.notified().await;
         Err(ToolError::Cancelled)
     }
-    async fn execute(&self, _: Value, _: ToolExecution) -> Result<ToolResult> {
+    async fn execute(&self, _: ToolArguments, _: ToolExecution) -> Result<ToolResult> {
         panic!("timed-out preparation must not execute a Tool")
     }
 }
@@ -1908,7 +1938,7 @@ async fn preparation_timeout_waits_for_callback_settlement_without_holding_regis
                 ToolCall {
                     id: "preparing".into(),
                     name: "prepare".into(),
-                    arguments: json!({}),
+                    arguments: json!({}).try_into().unwrap(),
                 },
             ))
             .unwrap();
@@ -1954,7 +1984,7 @@ async fn shutdown_waits_for_explicit_preparation_and_caller_drop_releases_it() {
                 ToolCall {
                     id: "preparing".into(),
                     name: "prepare".into(),
-                    arguments: json!({}),
+                    arguments: json!({}).try_into().unwrap(),
                 },
             ))
             .unwrap();
@@ -1982,7 +2012,7 @@ async fn shutdown_waits_for_explicit_preparation_and_caller_drop_releases_it() {
 struct ArgumentAllocation(AtomicUsize);
 #[async_trait]
 impl ToolExecutor for ArgumentAllocation {
-    async fn execute(&self, arguments: Value, _: ToolExecution) -> Result<ToolResult> {
+    async fn execute(&self, arguments: ToolArguments, _: ToolExecution) -> Result<ToolResult> {
         assert_eq!(
             arguments["large"].as_str().unwrap().as_ptr() as usize,
             self.0.load(Ordering::SeqCst)
@@ -1991,7 +2021,7 @@ impl ToolExecutor for ArgumentAllocation {
     }
 }
 #[tokio::test]
-async fn consumed_call_moves_its_large_argument_allocation_into_executor() {
+async fn provider_and_caller_share_the_large_argument_allocation_through_execution() {
     let (fiber, provider) = activated().await;
     let value = Value::String("x".repeat(256 * 1024));
     let pointer = value.as_str().unwrap().as_ptr() as usize;
@@ -2006,20 +2036,29 @@ async fn consumed_call_moves_its_large_argument_allocation_into_executor() {
             executor: Arc::new(ArgumentAllocation(AtomicUsize::new(pointer))),
         }],
     );
-    let prepared = tools
-        .prepare(invoke(
-            "move",
-            ToolCall {
-                id: "move".into(),
-                name: "move".into(),
-                arguments: Value::Object([("large".into(), value)].into_iter().collect()),
-            },
-        ))
-        .unwrap();
+    let invocation = invoke(
+        "move",
+        ToolCall {
+            id: "move".into(),
+            name: "move".into(),
+            arguments: Value::Object([("large".into(), value)].into_iter().collect())
+                .try_into()
+                .unwrap(),
+        },
+    );
+    let prepared = tools.prepare(invocation.clone()).unwrap();
+    assert!(invocation.matches(prepared.identity()));
     prepared
         .start(tool_start(CancellationToken::new()))
         .await
         .unwrap();
+    assert_eq!(
+        invocation.call().arguments["large"]
+            .as_str()
+            .unwrap()
+            .as_ptr() as usize,
+        pointer
+    );
     drop((tools, provider));
     assert!(fiber.dispose().await.is_clean());
 }

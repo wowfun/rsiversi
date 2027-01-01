@@ -3,8 +3,8 @@ use async_trait::async_trait;
 use rsi_agent_session_protocol::{OutputContract, REPORT_RESULT_TOOL};
 use rsi_counters::Mutex;
 use rsi_tools_protocol::{
-    PreparedToolCall, RetainedToolResult, ToolDefinition, ToolError, ToolInvocation, ToolResult,
-    ToolResultIdentity, ToolRuntime, ToolStart,
+    PreparedToolCall, RetainedToolResult, ToolArguments, ToolDefinition, ToolError, ToolInvocation,
+    ToolResult, ToolResultIdentity, ToolRuntime, ToolStart,
 };
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc};
@@ -54,7 +54,7 @@ struct PreparedReport {
     execution: Option<rsi_tools_protocol::ToolPreparation>,
     report: Arc<Report>,
     identity: ToolResultIdentity,
-    arguments: serde_json::Value,
+    arguments: ToolArguments,
 }
 #[async_trait]
 impl PreparedToolCall for PreparedReport {
@@ -110,7 +110,7 @@ impl PreparedToolCall for PreparedReport {
             return Err(ToolError::Capacity);
         }
         let result = Arc::new(match self.report.contract.validate_value(&self.arguments) {
-            Ok(()) => ToolResult::new(self.arguments, vec![], false)?,
+            Ok(()) => ToolResult::new(self.arguments.into_value(), vec![], false)?,
             Err(error) => ToolResult::new(
                 serde_json::json!({"error": error.to_string()}),
                 vec![],
@@ -249,7 +249,7 @@ mod tests {
                 execution: None,
                 report: report.clone(),
                 identity: identity.clone(),
-                arguments: serde_json::json!({}),
+                arguments: serde_json::json!({}).try_into().unwrap(),
             })
         };
         let start = ToolStart {

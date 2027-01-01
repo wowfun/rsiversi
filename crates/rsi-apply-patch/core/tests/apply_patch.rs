@@ -338,7 +338,7 @@ printf '%s\n' '{"status":"applied","delta_exact":true,"effects":[{"operation":0,
                     ToolCall {
                         id: format!("call-{number}"),
                         name: "apply_patch".into(),
-                        arguments,
+                        arguments: arguments.try_into().unwrap(),
                     },
                 )
                 .unwrap(),

@@ -7,10 +7,10 @@ use async_trait::async_trait;
 use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// Ordinary explicit read Tool; model arguments cannot select a CAS digest.
 #[derive(Clone, Debug, Default)]
@@ -60,10 +60,11 @@ struct Read(Arc<References>);
 impl ToolExecutor for Read {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let request: ReferenceReadRequest = serde_json::from_value(arguments)
+        let request: ReferenceReadRequest = arguments
+            .decode()
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         request
             .validate()

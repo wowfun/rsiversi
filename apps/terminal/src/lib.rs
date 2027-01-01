@@ -1452,7 +1452,7 @@ fn write_status_event(stderr: &mut impl Write, event: &CliEvent) -> Result<()> {
         CliEvent::Fact { fact, .. } => match fact.body() {
             SessionFactBody::ToolIntent {
                 name, arguments, ..
-            } => format!("tool {name}: {arguments}"),
+            } => format!("tool {name}: {}", **arguments),
             SessionFactBody::ToolResult { result, .. } => result
                 .content
                 .iter()

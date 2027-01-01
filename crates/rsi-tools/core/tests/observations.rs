@@ -38,7 +38,8 @@ async fn refused_admissions_do_not_start_hashes_or_bypass_catalog_limits() {
         bounded,
     ] = snapshot(true);
     assert_eq!((fingerprints, hashes, json, hex, counted), (1, 1, 2, 1, 0));
-    assert_eq!((verified, bounded), (4, 6));
+    // Hashing reorders keys in the admitted value without another byte check.
+    assert_eq!((verified, bounded), (4, 5));
     let (_, identity) = invocation.clone().bind("owner").unwrap();
     assert_eq!(snapshot(true), [0, 0, 0, 0, 0, 1, 0, 1]);
     assert!(invocation.matches(&identity.clone()));

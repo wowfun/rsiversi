@@ -304,7 +304,7 @@ mod tests {
                 program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
                 identity: identity("owner", "invoke", "call", 'a'),
                 name: "present".into(),
-                arguments: json!({"files":[{"path":"report"}]}),
+                arguments: json!({"files":[{"path":"report"}]}).try_into().unwrap(),
                 approval: None,
                 parallel_safe: true,
             },

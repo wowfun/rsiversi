@@ -163,7 +163,7 @@ pub(super) async fn capture(store: &SqliteStore, root: &Path) {
             program_role: ToolProgramRole::Unavailable,
             identity: identity.clone(),
             name: "fixture".into(),
-            arguments,
+            arguments: arguments.try_into().unwrap(),
             approval: None,
             parallel_safe: false,
         },

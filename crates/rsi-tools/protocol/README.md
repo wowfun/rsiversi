@@ -48,15 +48,15 @@ calls and execution policies revalidate those invariants during
 deserialization rather than relying on a later runtime consumer.
 The argument decoder supplies its numeric checks and structural limits to the
 [shared JSON decoder](../../rsi-meta/contract/README.md).
-The same package bounds the compact JSON bytes sent to Tool counters and
-digests. An encoding failure publishes neither an identity nor a length.
+Admission establishes the byte limit before a call receives its identity.
+Canonical key ordering preserves the size of the admitted compact encoding.
+An encoding failure publishes neither an identity nor a length.
 The byte limit applies both to the
 input and to its compact encoding, which can grow during exponent normalization.
 Checking an existing JSON value borrows its tree. The shared walk checks
 Tool decimal rules and structure while measuring the compact bytes needed
 for admission. A standalone string fits immediately when even a sixfold
-expansion plus both quotes fits. A call streaming its arguments into a digest only needs the
-structural and numeric checks first. Traversal space depends on the bounded
+expansion plus both quotes fits. Traversal space depends on the bounded
 nesting depth, independently of the number of siblings.
 
 `ToolDefinition` and `FreeformToolDefinition` establish their bounds during
@@ -132,8 +132,12 @@ the mandatory result ledger; zero permits only the tool's omission marker.
 It is not a model argument or a Portable capability.
 
 The caller admits a `ToolInvocation` with one bounded invocation ID and a
-validated call. This process-local value owns the immutable arguments and
-their canonical request digest. Catalogs forward it unchanged. The selected
+validated call. Each call holds one immutable `ToolArguments` value. Constructing
+it from JSON checks the argument limits. Preparation, policy, publication,
+middleware and the executor share the admitted value. A Tool can borrow its
+fields or deserialize its input directly. It needs a separate JSON tree only
+when another owner needs to change or retain that tree independently.
+The invocation owns the canonical request digest. Catalogs forward it unchanged. The selected
 provider consumes it to bind the registration owner and obtain the call and
 retained identity. Middleware borrows the same admitted request, including
 when the provider has no native plan. The Portable `ToolCall` carries only

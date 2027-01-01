@@ -7,11 +7,10 @@ use rsi_meta::{
 use rsi_tools_protocol::portable::{self, OsValue, ProcessPlan, Request, Response, Scheduling};
 use rsi_tools_protocol::{
     MAXIMUM_PORTABLE_TOOL_TIMEOUT_MS, MAXIMUM_REGISTERED_TOOLS, MAXIMUM_TOOL_IDENTIFIER_BYTES,
-    ToolCall, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract, ToolRegistration,
-    ToolResult, ToolRunPolicy, ToolScheduling,
+    ToolArguments, ToolCall, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
+    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
@@ -144,7 +143,7 @@ struct Executor {
 impl ToolExecutor for Executor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         if execution.cancellation.is_cancelled() {

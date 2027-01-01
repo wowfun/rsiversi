@@ -1209,9 +1209,22 @@ impl Driver {
             return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
         }
         let effect_id = next_effect_id().map_err(fatal)?;
+        let admit = |id, name, arguments: Value| {
+            ToolInvocation::new(
+                effect_id.as_str(),
+                ToolCall {
+                    id,
+                    name,
+                    arguments: arguments.try_into()?,
+                },
+            )
+        };
         let invocation = match call {
-            ToolInput::Nested(call) => ToolInvocation::new(effect_id.as_str(), call)
-                .map_err(|error| tool_failure(&error))?,
+            ToolInput::Nested {
+                id,
+                name,
+                arguments,
+            } => admit(id, name, arguments).map_err(|error| tool_failure(&error))?,
             ToolInput::Model(call) => match call.kind {
                 ToolCallKind::Function => ToolInvocation::from_json(
                     effect_id.as_str(),
@@ -1220,13 +1233,10 @@ impl Driver {
                     &call.arguments,
                 )
                 .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?,
-                ToolCallKind::Freeform => ToolInvocation::new(
-                    effect_id.as_str(),
-                    ToolCall {
-                        id: call.id.to_owned(),
-                        name: call.name.to_owned(),
-                        arguments: Value::String(call.arguments.into_owned()),
-                    },
+                ToolCallKind::Freeform => admit(
+                    call.id.to_owned(),
+                    call.name.to_owned(),
+                    Value::String(call.arguments.into_owned()),
                 )
                 .map_err(|error| tool_failure(&error))?,
             },

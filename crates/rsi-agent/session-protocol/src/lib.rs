@@ -13,7 +13,7 @@ pub use rsi_execution_protocol::{ExecutionCoordinates, ExecutionLocation, Execut
 use rsi_media_protocol::MediaRef;
 pub use rsi_meta_contract::write_bounded_compact_json;
 use rsi_sandbox::SandboxMode;
-use rsi_tools_protocol::{ToolCall, ToolResult, ToolResultIdentity};
+use rsi_tools_protocol::{ToolArguments, ToolResult, ToolResultIdentity};
 pub use rsi_workspace_protocol::WorkspaceId;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -3054,7 +3054,7 @@ pub enum SessionFactBody {
         /// Exact registered Tool name.
         name: String,
         /// Canonical bounded arguments.
-        arguments: serde_json::Value,
+        arguments: ToolArguments,
         /// One-shot live approval evidence when required by the resolved turn policy.
         approval: Option<ApprovalOutcome>,
         /// Tool-owner scheduling proof copied from the sealed definition.
@@ -3088,7 +3088,7 @@ pub enum SessionFactBody {
         /// Exact prepared Tool name.
         name: String,
         /// Canonical bounded arguments presented to the deciding policy or approval.
-        arguments: serde_json::Value,
+        arguments: ToolArguments,
         /// Actual denial with bounded provenance.
         rejection: ToolRejection,
     },
@@ -3354,9 +3354,7 @@ impl SessionFactBody {
                 return Ok(Some(attempt.body_budget()));
             }
             Self::ToolIntent {
-                identity,
                 name,
-                arguments,
                 approval,
                 origin,
                 program_role,
@@ -3364,13 +3362,11 @@ impl SessionFactBody {
                 ..
             } => {
                 origin.validate_for(effect_id, *program_role)?;
-                validate_tool_intent(identity, name, arguments, approval.as_ref())
+                validate_tool_intent(name, approval.as_ref())
             }
             Self::ToolRejected {
                 additional_contexts,
-                identity,
                 name,
-                arguments,
                 rejection,
                 origin,
                 program_role,
@@ -3385,7 +3381,7 @@ impl SessionFactBody {
                 }
                 rsi_tools_protocol::ToolContextMessage::validate_batch(additional_contexts)
                     .map_err(|error| SessionError::Invalid(error.to_string()))?;
-                validate_tool_intent(identity, name, arguments, None)?;
+                validate_tool_intent(name, None)?;
                 rejection.validate()
             }
             Self::ToolResult {
@@ -3557,13 +3553,8 @@ fn validate_claimed_message(
     validate_message_content(content, text_limit)
 }
 
-fn validate_tool_intent(
-    identity: &ToolResultIdentity,
-    name: &str,
-    arguments: &serde_json::Value,
-    approval: Option<&ApprovalOutcome>,
-) -> Result<()> {
-    ToolCall::validate_fields(identity.call_id(), name, arguments)
+fn validate_tool_intent(name: &str, approval: Option<&ApprovalOutcome>) -> Result<()> {
+    rsi_tools_protocol::validate_model_tool_name(name)
         .map_err(|error| SessionError::Invalid(error.to_string()))?;
     if let Some(approval) = approval {
         approval

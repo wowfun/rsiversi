@@ -114,7 +114,7 @@ fn tool_intent_fact(seq: u64, turn_id: &TurnId, effect: &str) -> SessionFact {
             )
             .unwrap(),
             name: "echo".into(),
-            arguments: serde_json::json!({}),
+            arguments: serde_json::json!({}).try_into().unwrap(),
             approval: None,
             parallel_safe: true,
         },

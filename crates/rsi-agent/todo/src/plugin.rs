@@ -12,7 +12,7 @@ use rsi_agent_session_protocol::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
+    ToolArguments, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
     ToolRegistration, ToolResult, ToolScheduling,
 };
 use serde::{Deserialize, Serialize};
@@ -68,14 +68,14 @@ impl ToolExecutor for WriteTool {
 
     async fn execute(
         &self,
-        arguments: serde_json::Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         if execution.cancellation.is_cancelled() {
             return Err(ToolError::Cancelled);
         }
-        let args =
-            Arguments::canonical(arguments).map_err(|e| ToolError::InvalidInput(e.to_string()))?;
+        let args = Arguments::canonical(arguments.into_value())
+            .map_err(|e| ToolError::InvalidInput(e.to_string()))?;
         ToolResult::new(args, vec![], false)
     }
 }

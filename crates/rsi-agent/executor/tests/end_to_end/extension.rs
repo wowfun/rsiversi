@@ -19,7 +19,7 @@ impl SwappableAdapter {
 impl ToolExecutor for SwappableAdapter {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let tool = self

@@ -224,7 +224,7 @@ impl Fixture {
                 ToolCall {
                     id: format!("call-{number}"),
                     name: self.kind.name().into(),
-                    arguments,
+                    arguments: arguments.try_into().unwrap(),
                 },
             )?)?
             .start(ToolStart {

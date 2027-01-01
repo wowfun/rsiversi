@@ -16,8 +16,9 @@ use rsi_files_protocol::{
 };
 use rsi_sandbox::SandboxMode;
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolPlan, ToolProgramRole,
-    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling, safe_tool_chars, safe_tool_text,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolPlan,
+    ToolProgramRole, ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling, safe_tool_chars,
+    safe_tool_text,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -203,10 +204,10 @@ impl ToolExecutor for LineReadTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let args: LineReadArgs = match serde_json::from_value(arguments) {
+        let args: LineReadArgs = match arguments.decode() {
             Ok(v) => v,
             Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid read arguments"),
         };
@@ -709,10 +710,10 @@ impl ToolExecutor for GlobTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let args: GlobArgs = match serde_json::from_value(arguments) {
+        let args: GlobArgs = match arguments.decode() {
             Ok(v) => v,
             Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid glob arguments"),
         };
@@ -849,10 +850,10 @@ impl ToolExecutor for GrepTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let args: GrepArgs = match serde_json::from_value(arguments) {
+        let args: GrepArgs = match arguments.decode() {
             Ok(v) => v,
             Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid grep arguments"),
         };
@@ -1451,10 +1452,10 @@ impl ToolExecutor for WriteTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let args: WriteArgs = match serde_json::from_value(arguments) {
+        let args: WriteArgs = match arguments.decode() {
             Ok(v) => v,
             Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid write arguments"),
         };
@@ -1719,10 +1720,10 @@ impl ToolExecutor for EditTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let args: EditArgs = match serde_json::from_value(arguments) {
+        let args: EditArgs = match arguments.decode() {
             Ok(v) => v,
             Err(_) => return tool_err("INVALID_ARGUMENTS", "invalid edit arguments"),
         };

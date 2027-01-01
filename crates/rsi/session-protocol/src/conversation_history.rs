@@ -723,13 +723,13 @@ impl ConversationEntryView {
                 turn_id,
                 effect_id,
                 name,
-                mut arguments,
+                arguments,
                 rejection: rsi_agent_session_protocol::ToolRejection::AutoReview { code, reason },
                 ..
             } => Some(Self {
                 timestamp_ms: Some(ms),
                 effect_id: Some(effect_id),
-                tool_meta: ConversationToolMeta::take(&name, &mut arguments),
+                tool_meta: ConversationToolMeta::take(&name, &mut arguments.into_value()),
                 tool_name: Some(name),
                 review_failure: Some(code),
                 is_error: true,
@@ -1202,7 +1202,7 @@ impl ConversationHistoryPage {
                     let badge = self.reviews[..through].last().or(preceding);
                     tool_intents.insert(
                         (turn_id, effect_id),
-                        ToolIntent::new(seq, name, arguments, origin, badge),
+                        ToolIntent::new(seq, name, arguments.into_value(), origin, badge),
                     );
                 }
                 SessionFactBody::ToolStarted {
@@ -1966,7 +1966,9 @@ mod tests {
                 program_role: ToolProgramRole::Callable,
                 identity: identity(id),
                 name: name.into(),
-                arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview"}),
+                arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview"})
+                    .try_into()
+                    .unwrap(),
                 approval: None,
                 parallel_safe: false,
             },
@@ -1983,7 +1985,7 @@ mod tests {
                 effect_id: EffectId::new("call").unwrap(),
                 origin: ToolOrigin::Model { effect_id: EffectId::new("model").unwrap() },
                 name: "ui_mount".into(),
-                arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview", "code":"private"}),
+                arguments: json!({"kind":"sandbox_esm","surface_id":"view","title":"Preview", "code":"private"}).try_into().unwrap(),
                 program_role: ToolProgramRole::Callable,
                 identity: identity("call"),
                 additional_contexts: vec![],

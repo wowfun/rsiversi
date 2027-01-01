@@ -43,9 +43,10 @@ use rsi_sandbox::{
 };
 use rsi_tools::ToolsFactory;
 use rsi_tools_protocol::{
-    Result as ToolResultType, RetainedToolResult, ToolCatalogProviderContract, ToolCatalogStage,
-    ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolLaneParkingAuthority,
-    ToolRegistrar, ToolRegistration, ToolResult, ToolRuntime, ToolScheduling,
+    Result as ToolResultType, RetainedToolResult, ToolArguments, ToolCatalogProviderContract,
+    ToolCatalogStage, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolLaneParkingAuthority, ToolRegistrar, ToolRegistration, ToolResult, ToolRuntime,
+    ToolScheduling,
 };
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -845,7 +846,7 @@ impl TurnFinalizer for CompletionBlockerFinalizer {
 impl ToolExecutor for FailingTool {
     async fn execute(
         &self,
-        _arguments: Value,
+        _arguments: ToolArguments,
         _execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         assert_latest_is(&self.store, |body| {
@@ -860,7 +861,7 @@ impl ToolExecutor for FailingTool {
 impl ToolExecutor for EchoTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         let session = self
@@ -885,7 +886,7 @@ impl ToolExecutor for EchoTool {
         )), "this exact call must already have a durable start");
         let _confined = execution.confine("/bin/echo".into(), Vec::new()).await?;
         self.calls.fetch_add(1, Ordering::AcqRel);
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
@@ -893,7 +894,7 @@ impl ToolExecutor for EchoTool {
 impl ToolExecutor for ParallelTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         let page = self
@@ -945,7 +946,7 @@ impl ToolExecutor for ParallelTool {
         } else if position == "third" {
             self.release_first.notify_one();
         }
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
@@ -953,13 +954,13 @@ impl ToolExecutor for ParallelTool {
 impl ToolExecutor for UnevenParallelResultTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         _execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         let value = if arguments.get("position") == Some(&Value::String("first".into())) {
             json!({"position":"first","payload":"x".repeat(32 * 1024)})
         } else {
-            arguments
+            arguments.into_value()
         };
         ToolResult::new(value, vec![], false)
     }
@@ -969,12 +970,12 @@ impl ToolExecutor for UnevenParallelResultTool {
 impl ToolExecutor for NonCooperativeTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         _execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         self.entered.notify_one();
         self.release.cancelled().await;
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
@@ -982,7 +983,7 @@ impl ToolExecutor for NonCooperativeTool {
 impl ToolExecutor for ParkingTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> ToolResultType<ToolResult> {
         let parking = execution
@@ -1004,13 +1005,13 @@ impl ToolExecutor for ParkingTool {
                 .resume(execution.cancellation.clone())
                 .await
                 .map_err(|error| ToolError::Execution(error.to_string()))?;
-            return ToolResult::new(arguments, vec![], false);
+            return ToolResult::new(arguments.into_value(), vec![], false);
         }
         let parked = parking.park().await?;
         self.parked.notify_one();
         self.release.notified().await;
         parked.resume(execution.cancellation.clone()).await?;
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 

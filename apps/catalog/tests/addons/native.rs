@@ -131,7 +131,7 @@ async fn verify_echo(
                 ToolCall {
                     id: "native-call".into(),
                     name: "native_echo".into(),
-                    arguments: json!({"answer":42}),
+                    arguments: json!({"answer":42}).try_into().unwrap(),
                 },
             )
             .unwrap(),

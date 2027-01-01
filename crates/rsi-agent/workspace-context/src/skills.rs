@@ -7,10 +7,10 @@ use rsi_agent_composition_protocol::{
 use rsi_agent_session_protocol::{SessionResourceDescriptor, SessionResourceValue};
 use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
 };
-use serde_json::{Value, json};
+use serde_json::json;
 
 /// In-process caller classification; never accepted from a resource wire request.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -197,10 +197,11 @@ struct Arguments {
 impl ToolExecutor for SkillTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: Arguments = serde_json::from_value(arguments)
+        let arguments: Arguments = arguments
+            .decode()
             .map_err(|error| ToolError::InvalidInput(error.to_string()))?;
         let authority = execution
             .extension::<AgentCallerAuthority>()

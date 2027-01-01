@@ -431,7 +431,7 @@ fn tool_intent(turn_id: &TurnId, suffix: &str, parallel_safe: bool) -> SessionFa
         )
         .unwrap(),
         name: format!("tool_{suffix}"),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({}).try_into().unwrap(),
         approval: None,
         parallel_safe,
     }
@@ -785,7 +785,7 @@ fn tool_refusal_consumes_only_its_proven_call_while_a_sibling_effect_remains_act
     let second = refusal("second");
     let mut wrong = second.clone();
     if let SessionFactBody::ToolRejected { arguments, .. } = &mut wrong {
-        *arguments = serde_json::json!({"changed":true});
+        *arguments = serde_json::json!({"changed":true}).try_into().unwrap();
     }
     assert!(apply_tool_body(&mut turn, &wrong).is_err());
     assert!(

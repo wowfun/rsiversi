@@ -993,7 +993,7 @@ async fn fork_boundaries_preserve_only_the_selected_baseline_and_new_user_skills
         program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
         identity: identity.clone(),
         name: "fixture_spawn".into(),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({}).try_into().unwrap(),
         approval: None,
         parallel_safe: false,
     }]);

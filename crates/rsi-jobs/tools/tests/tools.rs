@@ -338,7 +338,7 @@ impl Fixture {
             ToolCall {
                 id: format!("call-{number}"),
                 name: name.into(),
-                arguments,
+                arguments: arguments.try_into().unwrap(),
             },
         )?)
     }

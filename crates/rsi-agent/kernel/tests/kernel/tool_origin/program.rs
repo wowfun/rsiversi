@@ -113,7 +113,7 @@ fn intent(
         program_role: role,
         identity: identity(id),
         name: name.into(),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({}).try_into().unwrap(),
         approval: None,
         parallel_safe: false,
     }

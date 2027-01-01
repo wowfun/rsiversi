@@ -90,7 +90,7 @@ async fn call(
             ToolCall {
                 id: id.clone(),
                 name: name.into(),
-                arguments,
+                arguments: arguments.try_into().unwrap(),
             },
         )?)?
         .start(start)

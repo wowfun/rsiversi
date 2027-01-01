@@ -6,11 +6,11 @@ use rsi_spill::{
     DEFAULT_SPILL_READ_BYTES, MAXIMUM_SPILL_READ_BYTES, SpillReader, SpillReaderContract,
 };
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolScheduling,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolScheduling,
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -82,11 +82,11 @@ const fn default_limit() -> usize {
 impl ToolExecutor for OutputReadTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         rsi_counters::observe!(Serialization);
-        let arguments = serde_json::from_value::<Arguments>(arguments);
+        let arguments = arguments.decode::<Arguments>();
         let result = match arguments {
             Ok(arguments) => tokio::select! {
                 biased;

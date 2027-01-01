@@ -57,7 +57,7 @@ fn application_crash_facts(turn: &TurnId, started: bool) -> Vec<Arc<SessionFact>
         program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
         identity: identity.clone(),
         name: "read".into(),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({}).try_into().unwrap(),
         approval: None,
         parallel_safe: false,
     });
@@ -406,7 +406,7 @@ fn rejection_recovery_facts(turn: &TurnId, with_source: bool) -> Vec<SessionFact
                 identity: ToolResultIdentity::new("owner", "request", "call", "a".repeat(64))
                     .unwrap(),
                 name: "read".into(),
-                arguments: serde_json::json!({}),
+                arguments: serde_json::json!({}).try_into().unwrap(),
                 rejection: rsi_agent_session_protocol::ToolRejection::PolicyDenied {
                     contribution_id: rsi_agent_session_protocol::ContributionId::new("deny")
                         .unwrap(),

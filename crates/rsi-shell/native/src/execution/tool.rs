@@ -14,8 +14,8 @@ use async_trait::async_trait;
 use rsi_jobs::{JobRequest, JobStatus, JobSubmission};
 use rsi_process::{ProcessError, ProcessOutcome, ProcessRead, ProcessSpec};
 use rsi_tools_protocol::{
-    ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolProcess, ToolRegistration,
-    ToolResult,
+    ToolArguments, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolProcess,
+    ToolRegistration, ToolResult,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -182,10 +182,10 @@ impl ToolExecutor for ShellTool {
     #[allow(clippy::too_many_lines)]
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: ShellArguments = match parse_arguments(arguments) {
+        let arguments: ShellArguments = match parse_arguments(&arguments) {
             Ok(arguments) => arguments,
             Err(result) => return Ok(*result),
         };

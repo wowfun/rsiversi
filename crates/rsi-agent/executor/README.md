@@ -627,7 +627,9 @@ dispatcher grants at most ten permits. Each internal request owns its
 permit while queued, deferred and executing, even after a caller drops
 its reply waiter. Only the dispatcher can enqueue a request. Delivery
 requires no separate capacity check. Model arguments cannot construct
-this extension.
+this extension. Validate nested Tool arguments at preparation after dispatch.
+Failure ends the Turn even if the coordinator catches the reply. An
+inadmissible call cannot publish a Tool start.
 
 A foreground Program coordinator borrows the current Turn Context cursor for
 nested Tool preparation and settlement. Source-ordered admission and result

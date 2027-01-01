@@ -193,7 +193,7 @@ async fn structured_result(tool_name: &str) {
         program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
         identity: identity.clone(),
         name: tool_name.into(),
-        arguments: serde_json::json!({}),
+        arguments: serde_json::json!({}).try_into().unwrap(),
         approval: None,
         parallel_safe: false,
     })

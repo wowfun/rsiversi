@@ -101,20 +101,17 @@ async fn resource_tool_rejects_model_input_before_rpc_and_validates_resource_ech
         server,
         media: Arc::new(NoMedia),
     })]);
-    assert!(matches!(
-        tool.execute(json!({"server":"fixture"}), execution(false))
-            .await,
-        Err(ToolError::InvalidInput(_))
-    ));
-    assert!(matches!(
-        tool.execute(json!({"server":"fixture", "extra":true}), execution(true))
-            .await,
-        Err(ToolError::InvalidInput(_))
-    ));
-    let listed = tool
-        .execute(json!({"server":"fixture"}), execution(true))
-        .await
+    let list: ToolArguments = json!({"server":"fixture"}).try_into().unwrap();
+    let extra = json!({"server":"fixture", "extra":true})
+        .try_into()
         .unwrap();
+    for (input, authorized) in [(list.clone(), false), (extra, true)] {
+        assert!(matches!(
+            tool.execute(input, execution(authorized)).await,
+            Err(ToolError::InvalidInput(_))
+        ));
+    }
+    let listed = tool.execute(list, execution(true)).await.unwrap();
     assert!(!listed.is_error);
     assert_eq!(listed.value["resource"]["templates"][0]["id"], "template:0");
     let before = fixture.credentials_seen.load(Ordering::Acquire);
@@ -129,8 +126,9 @@ async fn resource_tool_rejects_model_input_before_rpc_and_validates_resource_ech
         json!({"server":"fixture", "id":"template:0", "parameters":{"path":true}}),
         json!({"server":"fixture", "id":"template:0", "parameters":{"unknown":"x"}}),
     ] {
+        let args = ToolArguments::try_from(args).unwrap();
         let result = tool.execute(args.clone(), execution(true)).await.unwrap();
-        assert!(result.is_error, "accepted {args}");
+        assert!(result.is_error, "accepted {}", *args);
         result.validate().unwrap();
     }
     assert_eq!(
@@ -142,6 +140,7 @@ async fn resource_tool_rejects_model_input_before_rpc_and_validates_resource_ech
         json!({"server":"fixture", "id":"resource:0"}),
         json!({"server":"fixture", "id":"template:0", "parameters":{"path":"/中文"}}),
     ] {
+        let args = ToolArguments::try_from(args).unwrap();
         let result = tool.execute(args.clone(), execution(true)).await.unwrap();
         assert!(!result.is_error, "{result:?}");
         result.validate().unwrap();

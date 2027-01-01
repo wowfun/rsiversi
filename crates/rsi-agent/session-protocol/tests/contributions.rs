@@ -196,7 +196,7 @@ fn rejected_tool_preserves_preparation_and_validates_the_actual_denial() {
         effect_id: EffectId::new("effect").unwrap(),
         identity: ToolResultIdentity::new("owner", "invocation", "call", "a".repeat(64)).unwrap(),
         name: "bash".into(),
-        arguments: json!({"command":"printf hello"}),
+        arguments: json!({"command":"printf hello"}).try_into().unwrap(),
         rejection,
     };
     let approval = |decision| ToolRejection::ApprovalDenied {

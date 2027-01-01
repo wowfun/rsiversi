@@ -10,8 +10,9 @@ use rsi_acp_protocol::{
 use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolOutputDeclaration,
-    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, TypedToolOutput,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolOutputDeclaration, ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy,
+    TypedToolOutput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -201,7 +202,7 @@ impl Executor {
 impl ToolExecutor for Executor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -209,7 +210,8 @@ impl ToolExecutor for Executor {
             .ok_or_else(|| {
                 ToolError::InvalidInput("external delegation requires a live native caller".into())
             })?;
-        let input = serde_json::from_value(arguments)
+        let input = arguments
+            .decode()
             .map_err(|_| ToolError::InvalidInput("invalid external delegation input".into()))?;
         let result = tokio::select! {biased;()=execution.cancellation.cancelled()=>return Err(ToolError::Cancelled),result=self.run(input,&execution,caller.as_ref())=>result};
         match result {

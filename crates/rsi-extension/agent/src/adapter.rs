@@ -12,7 +12,7 @@ use rsi_agent_session_protocol::{
 use rsi_agent_store_protocol::SessionStore;
 use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_extension::Connection;
-use rsi_tools_protocol::{ToolError, ToolExecution, ToolExecutor, ToolResult};
+use rsi_tools_protocol::{ToolArguments, ToolError, ToolExecution, ToolExecutor, ToolResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
@@ -178,7 +178,7 @@ struct Pending {
 enum Expected {
     Tool {
         name: String,
-        arguments: Value,
+        arguments: ToolArguments,
         settlement: Mutex<ownership::ToolSettlement>,
         conclude: bool,
     },
@@ -683,7 +683,7 @@ impl AgentAdapter {
     async fn execute(
         &self,
         name: &str,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -872,7 +872,7 @@ struct ExternalTool {
 impl ToolExecutor for ExternalTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         self.adapter.execute(&self.name, arguments, execution).await

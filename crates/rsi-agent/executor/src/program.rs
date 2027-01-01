@@ -310,7 +310,7 @@ impl ToolBatch<'_> {
             parent_effect_id: parent.clone(),
             ordinal,
         };
-        let call = ToolCall {
+        let call = ToolInput::Nested {
             id: next_effect_id().map_err(fatal)?.to_string(),
             name: request.name,
             arguments: request.arguments,
@@ -323,7 +323,7 @@ impl ToolBatch<'_> {
                 origin,
                 claim,
                 composition,
-                ToolInput::Nested(call),
+                call,
                 request.scheduling,
                 false,
                 turn_policy,

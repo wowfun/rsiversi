@@ -1,14 +1,16 @@
 use rsi_jobs::JobsError;
 use rsi_process::{ManagedProcess, ProcessError, ProcessOutcome, ProcessRead};
-use rsi_tools_protocol::{ToolContent, ToolError, ToolResult};
+use rsi_tools_protocol::{ToolArguments, ToolContent, ToolError, ToolResult};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(super) fn parse_arguments<T>(arguments: Value) -> std::result::Result<T, Box<ToolResult>>
+pub(super) fn parse_arguments<T>(
+    arguments: &ToolArguments,
+) -> std::result::Result<T, Box<ToolResult>>
 where
     T: for<'de> Deserialize<'de>,
 {
-    serde_json::from_value(arguments).map_err(|error| {
+    arguments.decode().map_err(|error| {
         Box::new(
             error_result(
                 "invalid_arguments",

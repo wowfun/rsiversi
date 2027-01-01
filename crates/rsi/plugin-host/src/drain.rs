@@ -606,11 +606,11 @@ impl CapturedStepView {
             .peer
             .request(
                 "plugin_host.invoke_tool",
-                json!({
-                    "view_id": self.inner.view_id,
-                    "registration": registration,
-                    "arguments": arguments,
-                }),
+                Value::Object(serde_json::Map::from_iter([
+                    ("view_id".into(), self.inner.view_id.as_str().into()),
+                    ("registration".into(), registration.into()),
+                    ("arguments".into(), arguments),
+                ])),
                 stop,
             )
             .await

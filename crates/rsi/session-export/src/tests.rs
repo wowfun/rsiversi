@@ -1030,7 +1030,7 @@ async fn tools_media_usage_and_provider_private_replay_are_projected_without_pay
                 program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
                 identity: identity.clone(),
                 name: "lookup".into(),
-                arguments: json!({"replay":"ordinary tool data"}),
+                arguments: json!({"replay":"ordinary tool data"}).try_into().unwrap(),
                 approval: None,
                 parallel_safe: false,
             },
@@ -1395,7 +1395,7 @@ fn program_tool_exports_preserve_exact_origin_and_internal_evidence() {
             )
             .unwrap(),
             name: "file_read".into(),
-            arguments: json!({"path":"evidence.txt"}),
+            arguments: json!({"path":"evidence.txt"}).try_into().unwrap(),
             approval: None,
             parallel_safe: true,
         },

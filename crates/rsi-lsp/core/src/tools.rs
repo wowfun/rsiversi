@@ -3,8 +3,9 @@ use async_trait::async_trait;
 use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolOutputDeclaration,
-    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, TypedToolOutput,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolOutputDeclaration, ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy,
+    TypedToolOutput,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -77,7 +78,7 @@ impl std::fmt::Debug for Executor {
 impl ToolExecutor for Executor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -94,7 +95,8 @@ impl ToolExecutor for Executor {
                 "Language query exceeds bound".into(),
             ));
         }
-        let query: Query = serde_json::from_value(arguments)
+        let query: Query = arguments
+            .decode()
             .map_err(|_| ToolError::InvalidInput("Invalid language query".into()))?;
         match self
             .owner

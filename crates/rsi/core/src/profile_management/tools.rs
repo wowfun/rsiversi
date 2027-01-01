@@ -3,8 +3,9 @@ use async_trait::async_trait;
 use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolOutputDeclaration,
-    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, TypedToolOutput,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolOutputDeclaration, ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy,
+    TypedToolOutput,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -128,7 +129,7 @@ impl Manager {
 impl ToolExecutor for Executor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -143,7 +144,8 @@ impl ToolExecutor for Executor {
         }
         let principal = Principal::Agent(caller.session_id().clone());
         rsi_counters::observe!(Serialization);
-        let input = serde_json::from_value(arguments)
+        let input = arguments
+            .decode()
             .map_err(|_| ToolError::InvalidInput("Invalid Host Profile request".into()))?;
         let result = match self.owner.run(&principal.clone(), move |owner| {
             Box::pin(async move { owner.tool(principal, input).await })

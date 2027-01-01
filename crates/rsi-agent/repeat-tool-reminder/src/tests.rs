@@ -31,7 +31,7 @@ fn call(name: &str, arguments: Value, outcome: Outcome) -> SettledToolCall {
                 identity,
                 origin,
                 program_role,
-                arguments,
+                arguments: arguments.try_into().unwrap(),
                 name: name.into(),
                 additional_contexts: vec![],
                 rejection: ToolRejection::PolicyDenied {
@@ -51,7 +51,7 @@ fn call(name: &str, arguments: Value, outcome: Outcome) -> SettledToolCall {
                 origin,
                 program_role,
                 name: name.into(),
-                arguments,
+                arguments: arguments.try_into().unwrap(),
                 approval: None,
                 parallel_safe: true,
             },

@@ -4,8 +4,8 @@ use rsi_agent_turn_protocol::AgentCallerAuthority;
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_session_surfaces_api::{MountSurfaceRequest, UnmountSurfaceRequest};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
 };
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -195,7 +195,7 @@ struct MountExecutor {
 impl ToolExecutor for MountExecutor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -203,7 +203,7 @@ impl ToolExecutor for MountExecutor {
             .ok_or_else(|| {
                 ToolError::InvalidInput("ui_mount requires an active native Agent Session".into())
             })?;
-        let parsed: MountSurfaceRequest = match serde_json::from_value(arguments) {
+        let parsed: MountSurfaceRequest = match arguments.decode() {
             Ok(req) => req,
             Err(err) => {
                 return encode_tool_result(
@@ -234,7 +234,7 @@ struct UnmountExecutor {
 impl ToolExecutor for UnmountExecutor {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let caller = execution
@@ -242,7 +242,7 @@ impl ToolExecutor for UnmountExecutor {
             .ok_or_else(|| {
                 ToolError::InvalidInput("ui_unmount requires an active native Agent Session".into())
             })?;
-        let parsed: UnmountSurfaceRequest = match serde_json::from_value(arguments) {
+        let parsed: UnmountSurfaceRequest = match arguments.decode() {
             Ok(req) => req,
             Err(err) => {
                 return encode_tool_result(

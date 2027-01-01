@@ -11,8 +11,8 @@ use rsi_jobs::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolScheduling,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolScheduling,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -134,10 +134,10 @@ impl ToolExecutor for JobOutputTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: JobOutputArguments = match parse_arguments(arguments) {
+        let arguments: JobOutputArguments = match parse_arguments(&arguments) {
             Ok(arguments) => arguments,
             Err(result) => return Ok(*result),
         };
@@ -210,10 +210,10 @@ impl ToolExecutor for JobListTool {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        if let Err(result) = parse_arguments::<EmptyArguments>(arguments) {
+        if let Err(result) = parse_arguments::<EmptyArguments>(&arguments) {
             return Ok(*result);
         }
         let scope = match tool_job_scope(&execution, self.jobs.as_ref()) {
@@ -257,10 +257,10 @@ struct JobKillTool {
 impl ToolExecutor for JobKillTool {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: JobIdentityArguments = match parse_arguments(arguments) {
+        let arguments: JobIdentityArguments = match parse_arguments(&arguments) {
             Ok(arguments) => arguments,
             Err(result) => return Ok(*result),
         };
@@ -299,11 +299,11 @@ fn tool_job_scope(
     }
 }
 
-fn parse_arguments<T>(arguments: Value) -> std::result::Result<T, Box<ToolResult>>
+fn parse_arguments<T>(arguments: &ToolArguments) -> std::result::Result<T, Box<ToolResult>>
 where
     T: for<'de> Deserialize<'de>,
 {
-    serde_json::from_value(arguments).map_err(|error| {
+    arguments.decode().map_err(|error| {
         Box::new(
             error_result(
                 "invalid_arguments",

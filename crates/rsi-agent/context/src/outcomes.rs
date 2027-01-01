@@ -735,7 +735,7 @@ mod tests {
             program_role: ToolProgramRole::Coordinator,
             identity: identity.clone(),
             name: "read".into(),
-            arguments: serde_json::json!({}),
+            arguments: serde_json::json!({}).try_into().unwrap(),
             approval: None,
             parallel_safe: false,
         })
@@ -878,7 +878,7 @@ mod tests {
                     program_role: ToolProgramRole::Callable,
                     identity: identity.clone(),
                     name: "read".into(),
-                    arguments: serde_json::json!({}),
+                    arguments: serde_json::json!({}).try_into().unwrap(),
                     approval: None,
                     parallel_safe: false,
                 },

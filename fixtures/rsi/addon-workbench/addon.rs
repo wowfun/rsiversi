@@ -6,8 +6,8 @@ use rsi_meta::{
 };
 use rsi_settings_protocol::{SettingsContract, SettingsSpec, ValidateWith};
 use rsi_tools_protocol::{
-    ToolDefinition, ToolExecution, ToolExecutor, ToolRegistrarContract, ToolRegistration,
-    ToolResult, ToolRunPolicy,
+    ToolArguments, ToolDefinition, ToolExecution, ToolExecutor, ToolRegistrarContract,
+    ToolRegistration, ToolResult, ToolRunPolicy,
 };
 use serde_json::{Value, json};
 use std::sync::{
@@ -84,7 +84,7 @@ struct Echo {
 #[derive(serde::Serialize)]
 struct EchoOutput {
     label: String,
-    arguments: Value,
+    arguments: ToolArguments,
 }
 fn output() -> rsi_tools_protocol::TypedToolOutput<EchoOutput> {
     rsi_tools_protocol::TypedToolOutput::new(
@@ -101,7 +101,7 @@ fn output() -> rsi_tools_protocol::TypedToolOutput<EchoOutput> {
         .expect("fixture output schema"),
         |value: &EchoOutput| {
             vec![rsi_tools_protocol::ToolContent::Text {
-                text: format!("{}: {}", value.label, value.arguments),
+                text: format!("{}: {}", value.label, *value.arguments),
             }]
         },
     )
@@ -110,7 +110,7 @@ fn output() -> rsi_tools_protocol::TypedToolOutput<EchoOutput> {
 impl ToolExecutor for Echo {
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         self.evidence.tool_calls.fetch_add(1, Ordering::SeqCst);

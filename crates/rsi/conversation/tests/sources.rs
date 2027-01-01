@@ -34,7 +34,7 @@ fn shell_command_source_is_raw_bounded_and_variant_checked() {
                 identity: ToolResultIdentity::new("owner", "invoke", "call", "a".repeat(64))
                     .unwrap(),
                 name: name.into(),
-                arguments: arguments.clone(),
+                arguments: arguments.clone().try_into().unwrap(),
                 approval: None,
                 parallel_safe: false,
             },
@@ -702,7 +702,7 @@ fn structured_sources_keep_rejected_arguments_and_redacted_provider_identity() {
             effect_id: effect.clone(),
             identity: identity.clone(),
             name: "bash".into(),
-            arguments: json!({"command":"exit 7"}),
+            arguments: json!({"command":"exit 7"}).try_into().unwrap(),
             approval: None,
             parallel_safe: false,
         },
@@ -720,7 +720,7 @@ fn structured_sources_keep_rejected_arguments_and_redacted_provider_identity() {
             effect_id: effect.clone(),
             identity: identity.clone(),
             name: "bash".into(),
-            arguments: json!({"command":"never executed"}),
+            arguments: json!({"command":"never executed"}).try_into().unwrap(),
             rejection: ToolRejection::PolicyDenied {
                 contribution_id: ContributionId::new("fixture.policy").unwrap(),
                 reason: "plan mode denied".into(),

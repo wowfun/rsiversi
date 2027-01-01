@@ -676,7 +676,7 @@ fn tool_result_facts(result: ToolResult) -> Vec<SessionFact> {
             },
             program_role: rsi_tools_protocol::ToolProgramRole::Unavailable,
             name: "lookup".into(),
-            arguments: json!({}),
+            arguments: json!({}).try_into().unwrap(),
             approval: None,
             parallel_safe: false,
         },

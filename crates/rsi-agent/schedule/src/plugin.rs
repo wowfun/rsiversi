@@ -19,8 +19,8 @@ use rsi_agent_turn_protocol::{
 };
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor, ToolRegistrarContract,
-    ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
+    ToolArguments, ToolContent, ToolDefinition, ToolError, ToolExecution, ToolExecutor,
+    ToolRegistrarContract, ToolRegistration, ToolResult, ToolRunPolicy, ToolScheduling,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -473,14 +473,14 @@ enum ScheduleEdit {
 impl ScheduleEdit {
     fn parse(
         kind: EditKind,
-        arguments: serde_json::Value,
+        arguments: &ToolArguments,
         host: &dyn ScheduleController,
         caller: &AgentCallerAuthority,
     ) -> rsi_tools_protocol::Result<Self> {
         let invalid_input = |e: serde_json::Error| ToolError::InvalidInput(e.to_string());
         Ok(match kind {
             EditKind::Create => {
-                let args: Create = serde_json::from_value(arguments).map_err(invalid_input)?;
+                let args: Create = arguments.decode().map_err(invalid_input)?;
                 check_destination(caller.header(), args.new_session_interval_secs)
                     .map_err(|error| ToolError::InvalidInput(error.into()))?;
                 Self::Create {
@@ -488,12 +488,8 @@ impl ScheduleEdit {
                     accepted_ms: host.clock().now_ms(),
                 }
             }
-            EditKind::Resume => {
-                Self::Resume(serde_json::from_value(arguments).map_err(invalid_input)?)
-            }
-            EditKind::Delete => {
-                Self::Delete(serde_json::from_value(arguments).map_err(invalid_input)?)
-            }
+            EditKind::Resume => Self::Resume(arguments.decode().map_err(invalid_input)?),
+            EditKind::Delete => Self::Delete(arguments.decode().map_err(invalid_input)?),
         })
     }
 
@@ -526,7 +522,7 @@ impl ToolExecutor for ScheduleTool {
 
     async fn execute(
         &self,
-        arguments: serde_json::Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         if execution.cancellation.is_cancelled() {
@@ -565,7 +561,7 @@ impl ToolExecutor for ScheduleTool {
             return Err(tool_error("Schedule Host generation is closed"));
         }
         let id = mutation_id(effect)?;
-        let edit = ScheduleEdit::parse(kind, arguments, self.plugin.host.as_ref(), &caller)?;
+        let edit = ScheduleEdit::parse(kind, &arguments, self.plugin.host.as_ref(), &caller)?;
         edit.apply(&mut state, &id)?;
         if !self
             .plugin

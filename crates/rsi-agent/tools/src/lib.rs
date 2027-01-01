@@ -20,8 +20,8 @@ use rsi_agent_turn_protocol::{
 use rsi_ai_protocol::{LanguageModels, LanguageModelsContract, MAX_LANGUAGE_MODEL_PAGE};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_tools_protocol::{
-    ToolContent, ToolDefinition, ToolExecution, ToolExecutor, ToolLaneParkingAuthority,
-    ToolRegistrarContract, ToolRegistration, ToolResult, ToolScheduling,
+    ToolArguments, ToolContent, ToolDefinition, ToolExecution, ToolExecutor,
+    ToolLaneParkingAuthority, ToolRegistrarContract, ToolRegistration, ToolResult, ToolScheduling,
 };
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -334,7 +334,7 @@ fn target_schema() -> Value {
 impl NativeExecutor {
     async fn spawn(
         &self,
-        arguments: Value,
+        arguments: &Value,
         execution: &ToolExecution,
         caller: &AgentCallerAuthority,
         fork: bool,
@@ -399,7 +399,7 @@ impl NativeExecutor {
 
     async fn send(
         &self,
-        arguments: Value,
+        arguments: &Value,
         execution: &ToolExecution,
         caller: &AgentCallerAuthority,
     ) -> rsi_tools_protocol::Result<ToolResult> {
@@ -429,7 +429,7 @@ impl NativeExecutor {
 
     async fn wait(
         &self,
-        arguments: Value,
+        arguments: &Value,
         execution: &ToolExecution,
         caller: &AgentCallerAuthority,
     ) -> rsi_tools_protocol::Result<ToolResult> {
@@ -464,7 +464,7 @@ impl NativeExecutor {
 
     async fn interrupt(
         &self,
-        arguments: Value,
+        arguments: &Value,
         execution: &ToolExecution,
         caller: &AgentCallerAuthority,
     ) -> rsi_tools_protocol::Result<ToolResult> {
@@ -488,7 +488,7 @@ impl NativeExecutor {
 
     async fn list(
         &self,
-        arguments: Value,
+        arguments: &Value,
         caller: &AgentCallerAuthority,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let _: ListArguments = parse(arguments)?;
@@ -566,7 +566,7 @@ impl ToolExecutor for NativeExecutor {
 
     async fn execute(
         &self,
-        arguments: Value,
+        arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
         let Some(caller) = execution.extension::<AgentCallerAuthority>() else {
@@ -577,7 +577,7 @@ impl ToolExecutor for NativeExecutor {
         };
         match &self.kind {
             NativeTool::Models(models) => {
-                let args: ModelsArguments = parse(arguments)?;
+                let args: ModelsArguments = parse(&arguments)?;
                 let allowed = match self.turns.subagent_models(&caller) {
                     Ok(routes) => routes,
                     Err(error) => return tool_error("list_failed", error.to_string()),
@@ -590,13 +590,16 @@ impl ToolExecutor for NativeExecutor {
                 }
             }
             NativeTool::Spawn { fork, roles } => {
-                self.spawn(arguments, &execution, &caller, *fork, roles)
+                self.spawn(&arguments, &execution, &caller, *fork, roles)
                     .await
             }
-            NativeTool::Send => self.send(arguments, &execution, &caller).await,
-            NativeTool::Wait => self.wait(arguments, &execution, caller.as_ref()).await,
-            NativeTool::Interrupt => self.interrupt(arguments, &execution, caller.as_ref()).await,
-            NativeTool::List => self.list(arguments, caller.as_ref()).await,
+            NativeTool::Send => self.send(&arguments, &execution, &caller).await,
+            NativeTool::Wait => self.wait(&arguments, &execution, caller.as_ref()).await,
+            NativeTool::Interrupt => {
+                self.interrupt(&arguments, &execution, caller.as_ref())
+                    .await
+            }
+            NativeTool::List => self.list(&arguments, caller.as_ref()).await,
         }
     }
 }
@@ -640,8 +643,8 @@ struct ModelsArguments {
     after: Option<rsi_ai_protocol::ModelRef>,
 }
 
-fn parse<T: DeserializeOwned>(value: Value) -> rsi_tools_protocol::Result<T> {
-    serde_json::from_value(value)
+fn parse<T: DeserializeOwned>(value: &Value) -> rsi_tools_protocol::Result<T> {
+    T::deserialize(value)
         .map_err(|error| rsi_tools_protocol::ToolError::InvalidInput(error.to_string()))
 }
 
@@ -755,13 +758,13 @@ mod tests {
         let parent = selection.find("parent").unwrap();
         assert!(role < default && default < parent);
         let mut request = json!({"task_name":"test","message":"inspect logs"});
-        assert!(parse::<SpawnArguments>(request.clone()).is_ok());
+        assert!(parse::<SpawnArguments>(&request).is_ok());
         for field in ["fork_turns", "output_schema"] {
             request[field] = json!("all");
-            assert!(parse::<SpawnArguments>(request.clone()).is_err());
+            assert!(parse::<SpawnArguments>(&request).is_err());
             request.as_object_mut().unwrap().remove(field);
         }
-        assert!(parse::<ListArguments>(json!({"scope":"children"})).is_err());
+        assert!(parse::<ListArguments>(&json!({"scope":"children"})).is_err());
         assert_eq!(
             map_wait_result(Ok(AgentWaitResult::Input)).unwrap().value,
             json!({"timedOut":false})

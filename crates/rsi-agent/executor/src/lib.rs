@@ -42,9 +42,9 @@ use rsi_media_protocol::{Media, MediaContract, MediaRef};
 use rsi_meta::{ActivationPlan, ConfigValue, MetaError, PluginFactory, PreparedActivation};
 use rsi_sandbox::{Sandbox, SandboxContract, SandboxMode};
 use rsi_tools_protocol::{
-    PreparedToolCall, RetainedToolFailureKind, RetainedToolResult, ToolCall, ToolError,
-    ToolExecutionPolicy, ToolInvocation, ToolLaneParkingAuthority, ToolLaneParkingService,
-    ToolResult, ToolResultIdentity, ToolScheduling, ToolStart,
+    PreparedToolCall, RetainedToolFailureKind, RetainedToolResult, ToolArguments, ToolCall,
+    ToolError, ToolExecutionPolicy, ToolInvocation, ToolLaneParkingAuthority,
+    ToolLaneParkingService, ToolResult, ToolResultIdentity, ToolScheduling, ToolStart,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -370,7 +370,11 @@ enum ResponseCalls<'a> {
 
 enum ToolInput<'a> {
     Model(RequestedToolCall<'a>),
-    Nested(ToolCall),
+    Nested {
+        id: String,
+        name: String,
+        arguments: Value,
+    },
 }
 
 struct ToolProposal {
@@ -379,7 +383,7 @@ struct ToolProposal {
     effect_id: EffectId,
     identity: ToolResultIdentity,
     name: String,
-    arguments: Value,
+    arguments: ToolArguments,
     approval: Option<rsi_approval_protocol::ApprovalOutcome>,
     parallel_safe: bool,
 }

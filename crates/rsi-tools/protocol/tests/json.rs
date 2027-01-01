@@ -1,7 +1,7 @@
 use rsi_tools_protocol::{
     FreeformFormat, FreeformToolDefinition, MAXIMUM_FREEFORM_GRAMMAR_BYTES,
     MAXIMUM_TOOL_DESCRIPTION_BYTES, MAXIMUM_TOOL_IDENTIFIER_BYTES, MAXIMUM_TOOL_JSON_BYTES,
-    MAXIMUM_TOOL_JSON_DEPTH, MAXIMUM_TOOL_JSON_NODES, ToolCall, ToolDefinition,
+    MAXIMUM_TOOL_JSON_DEPTH, MAXIMUM_TOOL_JSON_NODES, ToolArguments, ToolCall, ToolDefinition,
     ToolExecutionPolicy, ToolInvocation, ToolResult, ToolScheduling, parse_tool_arguments,
 };
 use serde_json::json;
@@ -185,7 +185,7 @@ fn request_digest_matches_sorted_json_and_preserves_call_order() {
         let call = ToolCall {
             id: "call".into(),
             name: "example.test_1-2".into(),
-            arguments: parse_tool_arguments(wire).unwrap(),
+            arguments: parse_tool_arguments(wire).unwrap().try_into().unwrap(),
         };
         let original = call.arguments.to_string();
         let mut oracle = json!({"arguments": &call.arguments, "name": &call.name});
@@ -199,13 +199,13 @@ fn request_digest_matches_sorted_json_and_preserves_call_order() {
 
 #[test]
 fn request_identity_enforces_call_and_argument_bounds_excluding_the_envelope() {
-    let invoke = |id: &str, name: &str, arguments| {
+    let invoke = |id: &str, name: &str, arguments: serde_json::Value| {
         ToolInvocation::new(
             "invoke",
             ToolCall {
                 id: id.into(),
                 name: name.into(),
-                arguments,
+                arguments: arguments.try_into()?,
             },
         )
     };
@@ -249,6 +249,12 @@ fn invocation_binds_the_reviewed_call_and_detects_another_preparation() {
     assert!(invoke("job", "call", "1.0000000000000001").is_err());
     assert!(admitted.clone().bind("invalid owner").is_err());
     let (call, identity) = admitted.clone().bind("owner").unwrap();
+    let bound: &serde_json::Value = &call.arguments;
+    let source: &serde_json::Value = &admitted.call().arguments;
+    assert!(
+        std::ptr::eq(bound, source),
+        "provider copied admitted arguments"
+    );
     assert_eq!(call.arguments.to_string(), wire);
     assert_eq!(identity.owner_id(), "owner");
     assert!(admitted.matches(&identity));
@@ -265,6 +271,31 @@ fn invocation_binds_the_reviewed_call_and_detects_another_preparation() {
     ] {
         assert!(!changed.unwrap().matches(&identity));
     }
+}
+
+#[test]
+fn argument_decode_borrows_and_wire_admission_rechecks_bounds() {
+    use ToolArguments;
+    #[derive(serde::Deserialize)]
+    struct Edit<'a> {
+        text: &'a str,
+    }
+    let input = json!({"text":"revised"});
+    let args = ToolArguments::try_from(input.clone()).unwrap();
+    let edit: Edit<'_> = args.decode().unwrap();
+    assert!(std::ptr::eq(edit.text, args["text"].as_str().unwrap()));
+    let mut independent = args.clone().into_value();
+    independent["text"] = json!("other");
+    assert_eq!(serde_json::to_value(&args).unwrap(), input);
+    let decoded = serde_json::from_value::<ToolArguments>(input).unwrap();
+    assert_eq!(args, decoded);
+    assert!(!std::ptr::eq(&raw const *args, &raw const *decoded));
+    let too_big = json!("x".repeat(MAXIMUM_TOOL_JSON_BYTES - 1));
+    assert!(serde_json::from_value::<ToolArguments>(too_big).is_err());
+    let deep = (0..=MAXIMUM_TOOL_JSON_DEPTH).fold(serde_json::Value::Null, |inner, _| {
+        serde_json::Value::Array(vec![inner])
+    });
+    assert!(serde_json::from_value::<ToolArguments>(deep).is_err());
 }
 
 #[test]

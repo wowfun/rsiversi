@@ -15,9 +15,13 @@ impl ToolExecutor for CountCalls {
     fn read_only(&self) -> bool {
         self.1
     }
-    async fn execute(&self, arguments: Value, _: ToolExecution) -> ToolResultType<ToolResult> {
+    async fn execute(
+        &self,
+        arguments: ToolArguments,
+        _: ToolExecution,
+    ) -> ToolResultType<ToolResult> {
         self.0.fetch_add(1, Ordering::SeqCst);
-        ToolResult::new(arguments, vec![], false)
+        ToolResult::new(arguments.into_value(), vec![], false)
     }
 }
 
