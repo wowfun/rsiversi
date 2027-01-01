@@ -18,6 +18,7 @@ async fn uncontended_acceptance_moves_the_submitted_content_into_the_store() {
         };
         let message = mailbox_message(id);
         let content = message.content.as_ptr().addr();
+        store.reset_header_read_attempts();
         let receipt = kernel
             .submit_message(SubmitMessage {
                 session,
@@ -27,11 +28,32 @@ async fn uncontended_acceptance_moves_the_submitted_content_into_the_store() {
             .await
             .unwrap();
         assert_eq!(receipt.message_id.as_str(), id);
+        if id == "resumed" {
+            assert_eq!(store.header_read_attempts(), 0);
+        }
         assert_eq!(
             store.mailbox.accepted_content.load(Ordering::Relaxed),
             content
         );
     }
+    let other = SessionHeader::new_local(
+        header.session_id().clone(),
+        2,
+        "/workspace",
+        AgentPresetId::new("test-agent").unwrap(),
+        profile(),
+    )
+    .unwrap();
+    assert!(matches!(
+        kernel
+            .submit_message(SubmitMessage {
+                session: fresh(other),
+                message: mailbox_message("first"),
+                delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
+            })
+            .await,
+        Err(TurnError::Invalid(error)) if error.contains("Header disagrees")
+    ));
     kernel.shutdown(worker).await.unwrap();
 }
 
@@ -714,6 +736,23 @@ async fn resume_token_from_another_kernel_is_rejected_and_releases_its_pin() {
         TurnError::Invalid(message) if message.contains("different Turn service")
     ));
     assert_eq!(drops.load(Ordering::Acquire), 1);
+    let error = target
+        .submit_message(SubmitMessage {
+            session: resume(
+                &source,
+                SessionId::new("session-foreign-resume-token").unwrap(),
+            )
+            .await,
+            message: mailbox_message("foreign"),
+            delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        TurnError::Invalid(message) if message.contains("different Turn service")
+    ));
+    assert_eq!(drops.load(Ordering::Acquire), 2);
 }
 
 #[tokio::test]

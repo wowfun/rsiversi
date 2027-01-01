@@ -969,6 +969,11 @@ already selected batches. The ordinary timeout leaves its owned drain alive.
 Cold resume and cold resource/projection reads obtain immutable Header metadata
 and prepare history for the current Domain cut. During ready-message activation
 the scheduler passes the Header checked for execution admission into cold resume.
+Mailbox submission uses the immutable Header on this Kernel's resume token.
+The validated mailbox read checks current membership, both tails and any
+existing acceptance. A fresh submission compares a durable Header before
+returning a prior receipt. [Retirement](../store-protocol/README.md) prevents
+reuse of a deleted Session identity.
 Hydration takes the most recent working directory from the same
 [open-Turn page](../store-protocol/README.md) as its durable tails.
 A competing load takes precedence, and hydration still checks the Domain cut.

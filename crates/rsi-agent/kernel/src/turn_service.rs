@@ -1422,29 +1422,22 @@ impl AgentKernel {
             self.fence_pending_terminal(&session_id).await?;
         }
         let observed_execution = self.inner.execution_messages.snapshot(&session_id);
-        let durable_header = match read_validated_header_bounded(&self.inner, &session_id).await {
-            Ok(header) => Some(header),
-            Err(StoreError::NotFound(_)) if matches!(&request.session, SubmitSession::Fresh(_)) => {
-                None
+        let fresh_reservation = if matches!(&request.session, SubmitSession::Fresh(_)) {
+            match read_header_bounded(&self.inner, &session_id).await {
+                Ok(header) if &header == requested_header => None,
+                Ok(_) => {
+                    return Err(TurnError::Invalid(
+                        "message submission Header disagrees with the durable session".into(),
+                    ));
+                }
+                Err(StoreError::NotFound(_)) => Some(self.reserve_fresh_session(&session_id)?),
+                Err(error) => return Err(turn_store_error(error)),
             }
-            Err(error) => return Err(turn_store_error(error)),
+        } else {
+            None
         };
-        let fresh_reservation =
-            if matches!(&request.session, SubmitSession::Fresh(_)) && durable_header.is_none() {
-                Some(self.reserve_fresh_session(&session_id)?)
-            } else {
-                None
-            };
-        if durable_header
-            .as_ref()
-            .is_some_and(|header| header != requested_header)
-        {
-            return Err(TurnError::Invalid(
-                "message submission Header disagrees with the durable session".into(),
-            ));
-        }
 
-        let scan = if durable_header.is_some() {
+        let scan = if fresh_reservation.is_none() {
             read_mailbox_selection(
                 &self.inner,
                 &session_id,
@@ -1483,7 +1476,7 @@ impl AgentKernel {
             }
             return Ok(message_receipt(&session_id, scan.durable_fact_seq, &entry));
         }
-        if matches!(&request.session, SubmitSession::Fresh(_)) && durable_header.is_some() {
+        if matches!(&request.session, SubmitSession::Fresh(_)) && fresh_reservation.is_none() {
             return Err(TurnError::Invalid(
                 "fresh message submission selected an existing session".into(),
             ));
@@ -1587,10 +1580,7 @@ impl AgentKernel {
                 let (header, _composition, baseline) = prepared.into_parts();
                 (Some(Arc::unwrap_or_clone(header)), Some(baseline))
             }
-            SubmitSession::Resume(prepared) => {
-                let _parts = self.inner.resume_issuer.consume(prepared)?;
-                (None, None)
-            }
+            SubmitSession::Resume(_prepared) => (None, None),
         };
         let source_lease = source
             .map(|(caller, cancellation)| self.admit_agent_mutation(caller, cancellation))
