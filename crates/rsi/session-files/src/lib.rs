@@ -59,7 +59,7 @@ pub type Result<T> = std::result::Result<T, SessionFilesError>;
 pub struct DisplayBody {
     /// Media type accepted for this operation.
     pub mime: String,
-    /// Opened version for a locally observable document or workspace body.
+    /// Opened version for a locally observable workspace preview.
     pub version: Option<String>,
     /// Complete payload held against the response budget.
     pub bytes: rsi_api_protocol::RetainedBytes,

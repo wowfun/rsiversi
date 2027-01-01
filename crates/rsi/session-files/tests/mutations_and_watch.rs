@@ -1018,7 +1018,8 @@ async fn entry_watch_observes_writes_and_recovers_after_parent_replacement() {
     let folder = workspace.path().join("dir");
     fs::create_dir(&folder).unwrap();
     let file = folder.join("note");
-    fs::write(&file, "start").unwrap();
+    let start = br#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    fs::write(&file, start).unwrap();
     let (api, reads, registry) = service();
     let session = reads.insert(
         "entry",
@@ -1052,12 +1053,13 @@ async fn entry_watch_observes_writes_and_recovers_after_parent_replacement() {
         },
         DisplayFile::WorkspaceBody {
             location: ExecutionLocation::Local,
-            path: relative,
+            path: relative.clone(),
         },
+        DisplayFile::WorkspaceImage(relative),
     ] {
         let body = viewer.display(session.clone(), request).await.unwrap();
         assert_eq!(body.version.as_ref(), Some(&version));
-        assert_eq!(body.bytes.as_bytes(), b"start");
+        assert_eq!(body.bytes.as_bytes(), start);
     }
     for update in ["written", "removed", "recreated", "updated again"] {
         let removed = update == "removed";

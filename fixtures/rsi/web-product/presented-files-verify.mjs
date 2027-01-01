@@ -81,6 +81,19 @@ try {
   const image = inline.locator('img');
   await image.waitFor();
   await waitUntil(() => image.evaluate(el => el.alt === 'chart.svg' && el.complete && el.naturalWidth === 8), 'current workspace SVG');
+  await writeFile(diagram, `<svg xmlns="http://www.w3.org/2000/svg" width="432" height="180">
+    <rect width="432" height="180" fill="white"/>
+    <g fill="#183751" font-family="sans-serif">
+      <text x="24" y="40" font-size="20" font-weight="bold">Review progress</text>
+      <text x="24" y="90">Approved</text><text x="360" y="90">12</text>
+      <text x="24" y="138">Pending</text><text x="360" y="138">4</text>
+    </g>
+    <rect x="122" y="72" width="216" height="24" fill="#137566"/>
+    <rect x="122" y="120" width="72" height="24" fill="#44639a"/>
+  </svg>`);
+  await waitUntil(() => image.evaluate(el => el.alt === 'chart.svg' && el.complete && el.naturalWidth === 432),
+    'updated workspace SVG while open');
+  const workspaceImageWidth = await image.evaluate(el => el.naturalWidth);
   await page.screenshot({path:join(report,'workspace-image.png')});
   if (!live && process.platform !== 'win32') {
     const raw = cards.getByRole('button', {name:/plot.svg.*Byte-path diagram/});
@@ -102,7 +115,7 @@ try {
   if (live) assert.equal(service.provider.requests.length,0);
   await writeBrowserResult(join(report,'result.json'), browser, {ok:true,declared,
     ...(live && {model:fixture.model,mock_requests:service.provider.requests.length}),
-    changedTextAfterRestart:true,externalEditWhileOpen:true,workspaceImageWidth:8,missingFileReported:true,sha256:await paired.sha256()});
+    changedTextAfterRestart:true,externalEditWhileOpen:true,workspaceImageWidth,missingFileReported:true,sha256:await paired.sha256()});
 } catch (error) {
   if (page) await recordTaskFailure(page, report, {error:String(error),errors:[]});
   throw error;

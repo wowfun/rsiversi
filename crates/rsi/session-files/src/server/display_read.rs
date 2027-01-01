@@ -1,4 +1,8 @@
-use crate::{SessionFilesError, server::Services, wire::Request};
+use crate::{
+    SessionFilesError,
+    server::Services,
+    wire::{Request, WorkspaceImage},
+};
 use async_trait::async_trait;
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiResponseCapacity, RetainedBytes,
@@ -111,20 +115,21 @@ impl ApiHandler for ImageHandler {
                 .guarded_files(guard.clone())
                 .map_err(|_| FilesError::Cancelled)?;
             let work = async move {
-                let body = match path {
+                let (body, stamp) = match path {
                     BodyPath::Workspace(path) => {
-                        files
+                        let file = files
                             .read_workspace_file(binding, path, MAXIMUM_FILE_BODY_BYTES, stop)
-                            .await?
-                            .bytes
+                            .await?;
+                        (file.bytes, file.stamp)
                     }
-                    BodyPath::Host(path) => {
+                    BodyPath::Host(path) => (
                         files
                             .read_host_file(binding, path, MAXIMUM_FILE_BODY_BYTES, stop)
-                            .await?
-                    }
+                            .await?,
+                        None,
+                    ),
                 };
-                Ok::<_, FilesError>((media_type(&body)?, body, guard))
+                Ok::<_, FilesError>((media_type(&body)?, body, stamp, guard))
             };
             tokio::select! {
                 biased;
@@ -133,10 +138,16 @@ impl ApiHandler for ImageHandler {
             }
         };
         match read.await {
-            Ok((mime, body, _guard)) => {
+            Ok((mime, body, stamp, _guard)) => {
                 // Transfer the already scratch-admitted allocation into the response pool.
                 let binary = capacity.split(body.capacity())?.retain_vec(body)?;
-                let json = capacity.encode(&mime)?;
+                let json = match kind {
+                    ImageSource::Host => capacity.encode(&mime)?,
+                    ImageSource::Workspace => capacity.encode(&WorkspaceImage {
+                        mime,
+                        version: stamp.as_ref().map(rsi_files_native_fs::stamp_version),
+                    })?,
+                };
                 Ok(ApiOutput::Reply(ApiMessage {
                     json,
                     binary: Some(binary),

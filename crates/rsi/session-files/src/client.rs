@@ -276,8 +276,14 @@ impl SessionFiles for SessionFilesClient {
                         (page.mime, page.version)
                     }
                     crate::DisplayFile::Image(_) | crate::DisplayFile::WorkspaceImage(_) => {
-                        let mime: String = serde_json::from_slice(message.json.as_bytes())
-                            .map_err(|_| malformed())?;
+                        let json = message.json.as_bytes();
+                        let (mime, version) = if operation == FilesOperation::WorkspaceImage {
+                            let image: wire::WorkspaceImage<String> =
+                                serde_json::from_slice(json).map_err(|_| malformed())?;
+                            (image.mime, image.version)
+                        } else {
+                            (serde_json::from_slice(json).map_err(|_| malformed())?, None)
+                        };
                         if bytes.is_empty()
                             || bytes.len() > rsi_files_protocol::MAXIMUM_FILE_BODY_BYTES
                             || !matches!(
@@ -293,7 +299,7 @@ impl SessionFiles for SessionFilesClient {
                         {
                             return Err(malformed());
                         }
-                        (mime, None)
+                        (mime, version)
                     }
                 };
                 Ok(crate::DisplayBody {

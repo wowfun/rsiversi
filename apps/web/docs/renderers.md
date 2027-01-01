@@ -934,7 +934,12 @@ and enforce the complete client composition contract:
     file URL for a browser download and the native file reference for
     Desktop staging. Never persist a file body, title or path in the dock.
     A file opens on activation. A pointer press alone starts neither a
-    preview read nor a watch. The navigator, Chat and comparison actions
+    preview read nor a watch. Start the workspace read, including for an
+    image, alongside the entry watch. Compare the opened file version with
+    the initial observation. If they differ, read again until the version
+    matches the observation or repeats on successive reads. After two
+    retries display a still-changing result without retaining it for reuse.
+    The navigator, Chat and comparison actions
     share the pending read and the displayed, watched preview for the
     same byte path. A watcher invalidation reloads a visible file at once.
     An ordinary tab switch preserves the loaded viewer and its reading

@@ -126,14 +126,10 @@ export function workspaceFiles(mux: MuxClient, target: string, location: Workspa
     },
     async readDisplay(path: string, kind: "image" | "body" | "document", signal: AbortSignal,
       opening?: OpeningWatch): Promise<PreviewRead> {
-
-      if (kind === "image") {
-        if (opening) await opening.ready;
-        const reply = await mux.callRaw(`/api/v2/${FILES_API}/files/workspace-image/1/read`, {target, input:path}, signal);
-        return {mime:parseFrameJson<string>(reply), bytes:reply.binaryBytes};
-      }
       // Only the first read races Ready. A later read can confirm a newer version.
-      const read = () => windowRequest(path, kind === "document" ? "read-lines" : "read-bytes", undefined, signal);
+      const read = () => kind === "image"
+        ? mux.callRaw(`/api/v2/${FILES_API}/files/workspace-image/2/read`, {target,input:path}, signal)
+        : windowRequest(path, kind === "document" ? "read-lines" : "read-bytes", undefined, signal);
       let reply = await read();
       const openingVersion = opening && await opening.ready;
       let previousVersion: string | undefined;

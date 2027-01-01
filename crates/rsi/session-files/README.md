@@ -22,10 +22,13 @@ of hex-encoded paths. The body is the ordered array of `file`, `directory`,
 `absent` or `unavailable` results. Opening a result always uses normal Files
 admission and a fresh read.
 
-The Files inspector reads a selected image through `files/workspace-image/1`
+The Files inspector reads a selected image through `files/workspace-image/2`
 using the Session's immutable working directory and no-follow workspace Files
 binding. This path shares the transcript image MIME, pixel and byte checks.
-A workspace image remains a workspace-relative selection on each fresh read.
+The binary body travels with JSON `{mime, version}`. The version uses the
+opened file's watch stamp when available
+and is null otherwise. No second lookup by path is needed. A workspace image
+remains a workspace-relative selection on each fresh read.
 
 The typed client uses the same [single-file reads](#reading-one-file) as
 the browser. `DisplayFile::Document` and `DisplayFile::WorkspaceBody`

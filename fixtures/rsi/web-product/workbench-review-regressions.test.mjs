@@ -33,7 +33,7 @@ async function checkImageTransfer(page, menu) {
       canvas.width = 3;
       canvas.height = 2;
       const blob = await new Promise(resolve => canvas.toBlob(resolve,"image/jpeg"));
-      return {binaryBytes:new Uint8Array(await blob.arrayBuffer()),jsonText:JSON.stringify(blob.type)};
+      return {binaryBytes:new Uint8Array(await blob.arrayBuffer()),jsonText:JSON.stringify({mime:blob.type,version:null})};
     };
     Object.defineProperty(navigator,"clipboard",{value:{
       async write([item]) {
@@ -3044,15 +3044,15 @@ const mockMux = {
   async ensureHostEpoch() { return "ep_chromium"; },
   async bootstrapIdentity() { return { deviceId: "dev_chromium", hostEpoch: "ep_chromium" }; },
   async callRaw(path, req) {
-    if (path.endsWith("/files/read-lines/1/read") || path.endsWith("/files/workspace-image/1/read")) {
+    if (path.endsWith("/files/read-lines/1/read") || path.endsWith("/files/workspace-image/2/read")) {
       rpcLog.push({ path, req });
       const failure = window.__E2E__.failFileRead;
       if (typeof failure === "string") throw new MuxCallError("domain","Domain operation failed",failure);
       if (failure) throw new Error("File read interrupted");
-      const image = path.endsWith("/workspace-image/1/read");
+      const image = path.endsWith("/workspace-image/2/read");
       const preview = !image && window.__E2E__.nextPreview?.();
       return {
-        jsonText: JSON.stringify(image ? "image/svg+xml" : {mime:"text/plain",version:preview?.version ?? "first"}),
+        jsonText: JSON.stringify({mime:image ? "image/svg+xml" : "text/plain",version:preview?.version ?? "first"}),
         binaryBytes: new TextEncoder().encode(image
           ? '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>'
           : preview?.body ?? window.__E2E__.fileBody ?? '<strong>Workspace 文本</strong>'),

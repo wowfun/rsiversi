@@ -59,7 +59,7 @@ impl FilesOperation {
             Self::List => ("list", 2),
             Self::Release => ("release", 2),
             Self::Image => ("image", 2),
-            Self::WorkspaceImage => ("workspace-image", 1),
+            Self::WorkspaceImage => ("workspace-image", 2),
             Self::ReadLines => ("read-lines", 1),
             Self::ReadBytes => ("read-bytes", 1),
             Self::Tree => ("tree", 1),
@@ -109,6 +109,13 @@ impl FilesOperation {
         }
     }
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct WorkspaceImage<T> {
+    pub mime: T,
+    pub version: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreviewPage<T> {

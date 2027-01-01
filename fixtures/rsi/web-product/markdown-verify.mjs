@@ -33,7 +33,7 @@ try {
   page.on("websocket", socket => socket.on("framesent", ({payload}) => {
     if (typeof payload === "string" && payload.includes("/files/read-lines/1/read")) documentReads++;
     if (typeof payload === "string" && payload.includes("/session/message-feedback/1/read")) ratingReads++;
-    if (typeof payload === "string" && payload.includes("/files/workspace-image/1/read")) {
+    if (typeof payload === "string" && payload.includes("/files/workspace-image/2/read")) {
       const {input} = JSON.parse(payload.slice(payload.indexOf("\n") + 1));
       imageReads.push(Buffer.from(input,"hex").toString());
     }
