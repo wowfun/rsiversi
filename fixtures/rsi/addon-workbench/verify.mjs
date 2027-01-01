@@ -7,11 +7,15 @@ import { resolve, join } from 'node:path';
 import { startService, boundedRun, waitUntil } from '../web-product/service.mjs';
 import {
   connectWithDeviceReceipt,
-  createWorkspaceSession,
+  inspectToolValue,
+  openWorkspaceSession,
+  registerWorkspace,
+  revealTool,
+  selectBlankWorkspace,
   isSessionSettled,
   protocols,
   rsiApi,
-  submitSessionPrompt,
+  waitForWorkbench,
 } from '../web-product/workbench-browser.mjs';
 
 const require = createRequire(new URL('../web-product/package.json', import.meta.url));
@@ -25,7 +29,7 @@ await writeFile(
   join(report, 'fixture-scripts.json'),
   JSON.stringify(
     await Promise.all(
-      ['./verify.mjs', '../web-product/service.mjs'].map(async path => ({
+      ['./verify.mjs', '../web-product/service.mjs', '../web-product/workbench-browser.mjs'].map(async path => ({
         path,
         sha256: createHash('sha256').update(await readFile(new URL(path, import.meta.url))).digest('hex'),
       })),
@@ -62,9 +66,12 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       settings['rsi.agent-presets'] = { default: 'workbench' };
       await writeFile(settingsPath, JSON.stringify(settings));
     },
-    onRequest(body) {
+    onRequest({tools}, {prompt, completedTool}) {
+      const functions = tools.map(tool => tool.function);
       requests.push({
-        independentTool: body.tools?.some(tool => tool.function?.description === 'Independent workbench A') ?? false,
+        prompt, completedTool,
+        tools: functions.map(fn => fn.name),
+        description: functions.find(fn => fn.name === 'fixture_echo')?.description,
       });
     },
   });
@@ -73,37 +80,67 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
   const errors = [];
   let page;
   try {
-    const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
+    const context = await browser.newContext({ locale: 'en', ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 } });
     page = await context.newPage();
     page.setDefaultTimeout(30_000);
     page.on('pageerror', error => errors.push(error.message));
 
     await connectWithDeviceReceipt(page, service.origin, service.registration);
 
-    const { sessionId } = await createWorkspaceSession(page, service.workspace);
-    await submitSessionPrompt(page, sessionId, 'Please record a typed addon result');
-    await waitUntil(() => requests.length >= 1, 'independent addon tool declaration');
-    assert.equal(requests[0].independentTool, true, 'preset must include Independent workbench A');
-
+    const workspace = await registerWorkspace(page, service.workspace);
+    await page.reload();
+    await waitForWorkbench(page);
+    await selectBlankWorkspace(page, workspace.id);
+    await page.locator('button[data-action=new-session]').click();
+    const editor = page.locator('[data-composer-input]');
+    await page.locator('[data-action=composer-actions]').click();
+    await page.getByRole('option', {name:/\/feedback\b/}).waitFor();
+    assert.deepEqual(await page.getByRole('option', {name:/\/(plan|goal|compact)\b/}).allTextContents(), []);
+    await editor.press('Escape');
+    await editor.fill('Please record a typed addon result');
+    await editor.press('Enter');
+    const sessionId = await page.locator('.rsi-session-item.is-active').getAttribute('data-session-id');
+    await waitUntil(() => requests.some(r => r.completedTool), 'provider received the addon result');
+    assert.equal(requests[0].description, 'Independent workbench A');
     await waitUntil(() => isSessionSettled(page, sessionId), 'typed addon turn settled');
 
-    for (const [width, height, label] of [[1440, 900, 'typed-result'], [430, 900, 'typed-result-narrow']]) {
-      await page.setViewportSize({ width, height });
-      const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
-      assert.equal(overflow, false, `${label} overflow`);
-      await page.screenshot({ path: join(destination, `${label}.png`) });
+    await page.reload();
+    await waitForWorkbench(page);
+    await openWorkspaceSession(page, workspace, sessionId);
+    const tool = await revealTool(page, 'fixture_echo', 1);
+    const data = await inspectToolValue(page, tool);
+    await data.getByText('"label": "A"', {exact:true}).waitFor();
+    await data.getByText('"arguments": {…}', {exact:true}).click();
+    const message = data.getByText('"message": "中文 · typed result <script>literal</script>"', {exact:true});
+    await message.waitFor();
+    await page.locator('[data-trajectory=wrap]').click();
+    for (const [width, label] of [[1440, 'typed-result'], [430, 'typed-result-narrow']]) {
+      await page.setViewportSize({ width, height:900 });
+      await message.evaluate(row => row.scrollIntoView({block:'center'}));
+      await message.click({trial:true});
+      assert(await message.evaluate(row =>
+        [row, row.closest('.rsi-record-detail'), document.documentElement]
+          .every(element => element.scrollWidth <= element.clientWidth + 1)), label);
+      await page.screenshot({ path: join(destination, label + '.png') });
     }
 
-    // Verify ungranted public browser settings write is denied at HTTP boundary.
+    const namespace = 'fixture.workbench';
+    async function readSettings() {
+      const {status, body} = await rsiApi(page, protocols.settings, 'settings', 'read', 1, 'read', {namespace});
+      assert.equal(status, 200);
+      return body;
+    }
+    const snapshot = await readSettings();
+    assert.equal(snapshot.value.note, 'fixture');
+    const {scope_id, revision} = snapshot;
     const denied = await rsiApi(page, protocols.settings, 'settings', 'replace', 1, 'mutation', {
-      namespace: 'fixture.workbench',
-      expected: null,
-      value: { note: 'public browser settings' },
+      namespace, expected:{scope_id, revision}, value:{note:'public browser settings'},
     });
-    assert([401, 403, 422].includes(denied.status), JSON.stringify(denied));
+    assert.equal(denied.status, 401);
+    assert.deepEqual(await readSettings(), snapshot);
 
     assert.deepEqual(errors, []);
-    results.push({ browser: name, version: browser.version(), requests, passed: true });
+    results.push({ browser: name, version: browser.version(), requests, settingsWrite:denied.status, passed:true });
   } catch (error) {
     if (page) {
       await page.screenshot({ path: join(destination, 'failure.png'), fullPage: true }).catch(() => {});

@@ -736,18 +736,26 @@ export async function revealTool(page, name, turnNumber) {
   return tool;
 }
 
-/** Follow the displayed tool into the recorded result's value.data fields. */
-export async function inspectToolData(page, tool) {
-  await tool.locator('[data-action=inspect-tool]').press('Enter');
+async function expandObject(parent, key) {
+  const summary = parent.getByText('"' + key + '": {…}', {exact:true});
+  await summary.click();
+  const fields = summary.locator('..').locator(':scope > .rsi-json-fields');
+  await fields.waitFor();
+  return fields;
+}
+
+/** Follow the displayed tool into its recorded canonical value. */
+export async function inspectToolValue(page, tool) {
+  await tool.locator('..').locator('[data-action=inspect-tool]').press('Enter');
   const inspector = page.locator('.rsi-entry-tool .rsi-record-inspector');
   await inspector.locator(':scope > button').click();
   const result = inspector.locator('.rsi-record-detail > details');
   await result.locator(':scope > summary').click();
-  await result.getByText('"value": {…}', {exact:true}).click();
-  await result.getByText('"data": {…}', {exact:true}).click();
-  const data = result.locator('.rsi-json-fields details[open] .rsi-json-fields details[open] > .rsi-json-fields');
-  await data.waitFor();
-  return data;
+  return expandObject(result, 'value');
+}
+
+export async function inspectToolData(page, tool) {
+  return expandObject(await inspectToolValue(page, tool), 'data');
 }
 
 export async function isSessionSettled(page, sessionId) {

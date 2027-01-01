@@ -47,29 +47,26 @@ checks the capture before and after compilation, and retains the publication pin
 while its browser clients run. Its separate receipt records the example hash and
 family; ordinary Cargo examples cannot be combined with product Web assets.
 It uses real Chromium and Firefox, authenticated HTTP and the product Worker,
-records the actual provider's plan state and addon Tool declaration, checks
-the visible draft command receipt with its draft projection coordinates and the
-durable extension view under Session tools after publication, exercises
-the addon Settings editor, verifies typed input survives the explicit JSON-mode
-switch, and captures the generic extension UI. Device writes
-to this source-owned addon namespace are rejected by the product's closed remote
-configuration policy; the browser fixture checks that rejection and retained
-editor input. Trusted Local Settings mutation remains covered by the public
-composition and TUI/headless acceptance targets. Its fixture
-configuration hook only writes isolated test inputs before the service starts.
+confirms the paired device has no Host-owner command actions in the composer
+and checks the labelled addon Tool in the provider request. After reload the
+fixture follows its visible transcript entry to the recorded
+result in Trajectory. At desktop and narrow widths it
+checks the label, the literal Unicode and HTML in the nested arguments, and the
+wrapped result's fit. It reads the addon Settings snapshot and submits a
+well-formed replacement with that version, checks that the device receives
+an authorization refusal, then reads the unchanged snapshot. Trusted Local
+Settings mutation is covered by public composition tests. The browser fixture
+writes isolated configuration inputs before the Service starts.
 The adapter provisions the browser device before Windows embedded Service
 ownership begins; its ordinary private devices Profile uses the same isolated
 Host configuration. Unix provisions through its operator after Service startup.
 CI retains the paired receipt, executable hashes, build log and browser evidence.
-`fixture-scripts.json` separately records the browser entrypoint and shared Service
-adapter hashes, including verification-only changes after the product capture.
+`fixture-scripts.json` separately records the browser entrypoint and shared browser
+and Service adapter hashes, including verification-only changes after the product capture.
 The produced example and its frozen browser copy are execution inputs and are
 excluded from the acceptance archive.
 
-The echo Tool also declares a typed output contract. Browser acceptance opens its
-recorded result using the durable baseline and verifies the generic fields and
-literal Unicode/HTML text in the visible resource Dock at desktop and narrow
-widths, opening the narrow resource overlay through its normal control. The ignored
+The ignored
 `independent_addon_tui_renders_saved_typed_result_and_literal_unicode` target
 selects the visible echo Tool row by name, opens its recorded result in the
 actual PTY and retains terminal captures.
