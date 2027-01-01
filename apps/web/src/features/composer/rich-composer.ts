@@ -134,6 +134,7 @@ export interface RichComposerController {
   clearCommandClaim(): void;
   syncTokens(): void;
   refreshLabels(): void;
+  refreshCommands(): void;
   dispose(): void;
 }
 
@@ -150,6 +151,7 @@ export interface RichComposerOptions {
   getStagedReferences: () => readonly DraftReference[];
   onCaptureSessionReference: (sessionId: string, label: string) => Promise<void>;
   onRemoveStagedReference: (ref: DraftReference) => void;
+  canRunSessionCommands: () => boolean;
   canOpenPicker: (name: "permission" | "model") => boolean;
   onExecuteBuiltinCommand: (builtin: Builtin) => void;
   onExecuteBareCommand: (cmd: SessionCommandDescriptor, revision: CommandRevisionWire | null) => void;
@@ -727,14 +729,16 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
         appendOptionButton(file, 0, "");
         showList();
       } else showLoading();
-      commands ??= options.lookupCommands(startLookup());
+      const {activeSessionId} = options.getSessionDirectory();
+      const canRun = options.canRunSessionCommands();
+      if (canRun) commands ??= options.lookupCommands(startLookup());
       if (!detected.launched) skills ??= options.lookupSkills(startLookup());
       const hostResult = await commands;
       if (activeTrigger !== detected) return;
-      if (!hostResult.revision && options.getSessionDirectory().activeSessionId) commands = undefined;
+      if (!hostResult?.revision) commands = undefined;
       const lowerQuery = detected.query.toLowerCase();
       const seen = commandNames = new Set<string>();
-      for (const cmd of hostResult.commands) {
+      if (hostResult) for (const cmd of hostResult.commands) {
         const permission = cmd.id === "rsi.permission.select";
         if (permission && !options.canOpenPicker("permission")) continue;
         if (cmd.inputKind === "text" && (!detected.leading || commandClaim)) continue;
@@ -760,7 +764,8 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
       }
       for (const name of ["file", "model", "feedback", "compact", "clear"] as const) {
         if (seen.has(name) || (name === "file" && detected.launched)) continue;
-        if ((name === "compact" || name === "feedback") && !options.getSessionDirectory().activeSessionId) continue;
+        if (name === "compact" && !canRun) continue;
+        if ((name === "compact" || name === "feedback") && !activeSessionId) continue;
         if (name === "model" && !options.canOpenPicker("model")) continue;
         seen.add(name);
         const option = builtin(name);
@@ -863,6 +868,13 @@ export function createRichComposer(options: RichComposerOptions): RichComposerCo
     clearCommandClaim,
     syncTokens,
     refreshLabels,
+    refreshCommands() {
+      if (activeTrigger?.trigger !== "/") return;
+      const trigger = activeTrigger;
+      const caret = caretAtOpen;
+      close();
+      void show({...trigger}, false, caret);
+    },
     dispose() {
       close();
       doc.removeEventListener("selectionchange", onSelectionChange);

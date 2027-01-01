@@ -1194,6 +1194,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "settings.steer": "Steer current turn",
     "settings.composerInvalid": "The host returned invalid chat preferences.",
     "settings.composerEnded": "Message input preferences are no longer connected to this profile.",
+    "composer.commandOwner": "Only the Host owner can run session commands.",
     "composer.stopOwner": "Only the Host owner can stop this turn.",
     "composer.cancel": "Stop",
     "composer.actions": "Add files or run commands",

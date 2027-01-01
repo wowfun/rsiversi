@@ -5318,9 +5318,13 @@ on coarse pointers. It hides non-current blanks and preserves the order of the
 current blank, pinned, then ordinary Sessions (newest activity first, Session ID
 ascending for ties) and loads up to 256 more rows per request as the user scrolls.
 
-Slash commands include session commands and the installed `/permission`
-picker. Built-in commands include `/file`, `/model`, `/clear` and, for an
-active Session, `/compact`. Picking a typed command removes its trigger.
+Offer Session commands, the installed `/permission` picker and `/compact`
+only to a confirmed Host owner with an active Session. A paired device
+can still use available local actions such as `/file`, `/model`, `/clear` and
+Session feedback. Refresh an open slash menu when ownership changes. Keep
+an already selected command and its input on access loss, with Send
+disabled until the owner returns or the command is removed.
+Picking a typed command removes its trigger.
 Session commands that need text are available only at the start of a draft
 without a selected command. They appear as a removable leading label.
 The [selection action](renderers.md) anchors to the first visible line

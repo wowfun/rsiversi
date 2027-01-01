@@ -1189,6 +1189,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "settings.steer": "引导当前轮次",
     "settings.composerInvalid": "主机返回的对话偏好无效。",
     "settings.composerEnded": "消息输入偏好已与当前配置断开连接。",
+    "composer.commandOwner": "仅宿主所有者可执行会话指令。",
     "composer.stopOwner": "只有主机所有者可以停止当前轮次。",
     "composer.cancel": "停止",
     "composer.actions": "添加文件或调用指令",

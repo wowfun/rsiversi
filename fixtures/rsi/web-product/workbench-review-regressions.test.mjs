@@ -2862,6 +2862,46 @@ async function checkPermissionControls(context,origin,locale) {
   } finally { await page.close(); }
 }
 
+async function checkCommandAccess(page) {
+  const prompt = page.locator('[data-composer-input]');
+  const setOwner = value => page.evaluate(owner => window.__E2E__.controller.hostOwner.setState(owner), value);
+  const calls = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes('/session/commands/')).length);
+  const plan = page.getByRole('option', {name:/\/plan\b/});
+  const feedback = page.getByRole('option', {name:/\/feedback\b/});
+  const ownerCommands = page.getByRole('option', {name:/\/(goal|plan|compact)\b/});
+  await setOwner(false);
+  const before = await calls();
+  await page.locator('[data-action=composer-actions]').click();
+  await feedback.waitFor();
+  assert.deepEqual(await ownerCommands.allTextContents(), []);
+  assert.equal(await calls(), before);
+  await setOwner(true);
+  await plan.waitFor();
+  await setOwner(false);
+  await feedback.waitFor();
+  assert.deepEqual(await ownerCommands.allTextContents(), []);
+  await prompt.press('Escape');
+  await prompt.fill('/pla');
+  await setOwner(true);
+  await plan.click();
+  const send = page.locator('[data-action=send-prompt]');
+  await prompt.fill('Keep my input');
+  const label = await send.getAttribute('aria-label');
+  await setOwner(null);
+  assert(await send.isDisabled());
+  assert.notEqual(await send.getAttribute('aria-label'), label);
+  assert.equal(await prompt.evaluate(field => field.value), 'Keep my input');
+  await setOwner(true);
+  assert(await send.isEnabled());
+  assert.equal(await send.getAttribute('aria-label'), label);
+  await setOwner(false);
+  await prompt.fill('');
+  await prompt.press('Backspace');
+  assert.equal(await send.getAttribute('aria-label'), label);
+  await setOwner(true);
+  await page.locator('[data-command-pill=plan]').waitFor({state:'hidden'});
+}
+
 async function checkPermissionLifetime(page) {
   const result = await page.evaluate(async () => {
     const {createPermissionPresets} = await import('/document/assets/features/composer/permission-presets.js');
@@ -4068,6 +4108,7 @@ Object.assign(window.__E2E__, {
 
     await openWorkbench(page, serverOrigin);
     await checkPermissionLifetime(page);
+    await checkCommandAccess(page);
     await checkPermissionControls(context,serverOrigin,locale);
     assert.equal(await page.locator('.rsi-window-bar').count(),0,'Windows Web keeps ordinary browser controls');
     assert.equal(await page.locator('.rsi-topbar [data-action=new-session]').count(),0);

@@ -2558,6 +2558,7 @@ test("command and skill prefixes share one read per catalog until the picker clo
     doc, input, list, launcher: doc.createElement("button"), viewport: doc.body,
     getSessionDirectory: () => ({sessions: [], activeSessionId: "active"}),
     getStagedReferences: () => [],
+    canRunSessionCommands: () => true,
     canOpenPicker: () => true,
     lookupCommands(signal) {
       requests.push(signal);
@@ -2635,6 +2636,7 @@ test("Add keeps the selection and offers files even while command discovery is p
     doc, input, list, launcher, viewport: doc.body,
     getSessionDirectory: () => ({sessions: [], activeSessionId: null}),
     getStagedReferences: () => [],
+    canRunSessionCommands: () => true,
     canOpenPicker: () => true,
     lookupCommands: () => catalog.promise,
     lookupSkills: async()=>[],
@@ -2715,6 +2717,7 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
       sessions: [{ sessionId: "sess_design", title: "Design Review", cwd: "/w" }],
       activeSessionId: "here",
     }),
+    canRunSessionCommands: () => true,
     canOpenPicker: () => true,
     lookupCommands: async () => ({
       revision: { kind: "durable", control_seq: 3 },

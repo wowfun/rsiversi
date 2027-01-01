@@ -899,6 +899,7 @@ export function mountWorkbenchApp(
     updateComposer(state);
     return edit;
   }
+  const canRunSessionCommands = () => controller.hostOwner.getSnapshot() === true;
   const suggestions = createRichComposer({
     doc,
     input: promptInput,
@@ -912,6 +913,7 @@ export function mountWorkbenchApp(
     getStagedReferences: () => controller.store.getSnapshot().draft.references.getSnapshot(),
     onCaptureSessionReference: (sessionId, title) => controller.captureSessionReference(sessionId, title),
     onRemoveStagedReference: ref => controller.removeStagedReference(ref),
+    canRunSessionCommands,
     canOpenPicker(name) {
       const button = name === "model" ? modelButton : permissionPresets.button;
       return !standardActions.hidden && button.isConnected && !button.hidden && !button.disabled;
@@ -991,6 +993,7 @@ export function mountWorkbenchApp(
     syncHint(state, Boolean(state.draft.media.getSnapshot().files.length || suggestions.getCommandClaim()), promptInput.value);
   }
   let attachmentsReady = controller.store.getSnapshot().draft.media.getSnapshot().files.every(isPublished);
+  let sendAction: string | undefined;
   function updateComposer(state = controller.store.getSnapshot(), refreshLabels = false) {
     const {files} = state.draft.media.getSnapshot();
     const refs = state.draft.references.getSnapshot();
@@ -999,20 +1002,23 @@ export function mountWorkbenchApp(
     syncHint(state, Boolean(files.length || claim));
     const text = state.draft.text.trim();
     const feedback = text === "/feedback";
-    const disabled = state.draft.selectingPermission || !attachmentsReady
+    const readOnlyCommand = !!claim && !canRunSessionCommands();
+    const disabled = readOnlyCommand || state.draft.selectingPermission || !attachmentsReady
       || (!!state.activeSummary?.archived && !claim && !feedback)
       || submittingCommand !== undefined && submittingCommand === claim
       || !referencesReady(refs)
       || (!files.length && !refs.length && !hasQuotes && !claim && !text);
     if (sendBtn.disabled !== disabled) sendBtn.disabled = disabled;
     const hidden = !state.activeSessionRunning || disabled || !!claim || feedback;
-    if (alternateSend.hidden === hidden && !refreshLabels) return;
+    const action = readOnlyCommand ? "composer.commandOwner" : hidden ? "composer.send"
+      : submitDelivery(controller.preferences.store.getSnapshot().web, true, false) === "steer"
+        ? "settings.steer" : "settings.queue";
+    if (sendAction === action && !refreshLabels) return;
+    sendAction = action;
     alternateSend.hidden = hidden;
-    if (hidden) {
-      sendBtn.title = t("composer.send");
-    } else {
-      const steer = submitDelivery(controller.preferences.store.getSnapshot().web, true, false) === "steer";
-      sendBtn.title = t(steer ? "settings.steer" : "settings.queue");
+    sendBtn.title = t(action);
+    if (!hidden) {
+      const steer = action === "settings.steer";
       alternateSend.textContent = t(steer ? "composer.queue" : "composer.steer");
       alternateSend.title = t(steer ? "settings.queue" : "settings.steer");
       alternateSend.setAttribute("aria-label", alternateSend.title);
@@ -5623,6 +5629,8 @@ export function mountWorkbenchApp(
     if (controller.store.getSnapshot().approvals.length) interactions.render(true);
     preset.sync();
     updatePlanMode();
+    suggestions.refreshCommands();
+    if (suggestions.getCommandClaim()) updateComposer();
     if (modelButton.parentNode) teamMode.bind(observations);
     updatePermission();
   });
