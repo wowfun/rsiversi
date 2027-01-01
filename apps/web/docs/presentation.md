@@ -5345,6 +5345,11 @@ uses its actual info string, including an empty one. Quoting a short
 excerpt from a long message reads the selected blocks without walking
 unchosen siblings or copying the transcript.
 
+Text selected inside one table cell stays inline. For a range across
+cells, retain the selected columns, their header and alignment, escape
+literal pipes and leave unselected body cells blank. Use only the selected
+part of a header when the range includes header text.
+
 Each occurrence has its own removal control, including repeated quotes. Only
 sending turns them into Markdown blockquotes.
 The message limit applies to the combined input, with no separate chip count

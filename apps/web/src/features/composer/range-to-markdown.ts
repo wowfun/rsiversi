@@ -25,6 +25,55 @@ export function rangeToMarkdown(range: Range): string {
     return end ? node.nextSibling : node;
   }
 
+  function tableMarkdown(table: HTMLTableElement) {
+    // The renderer creates one header row and a rectangular body. A range
+    // from the end of one row to the start of another can skip columns.
+    const headers = table.tHead!.rows[0]!;
+    const included = new Set<number>();
+    let head: string[] | undefined;
+    const rows: string[][] = [];
+    for (const section of selected<Element>(table)) {
+      for (const row of selected<Element>(section)) {
+        const values: string[] = [];
+        let column: number | undefined;
+        for (const cell of selected<HTMLTableCellElement>(row)) {
+          column ??= cell.cellIndex;
+          const text = render(cell).trim();
+          if (text || !cell.textContent) {
+            included.add(column);
+            values[column] = text;
+          }
+          column++;
+        }
+        if (!values.length) continue;
+        if (row === headers) head = values;
+        else rows.push(values);
+      }
+    }
+    if (!included.size) return "";
+    const columns = [...included].sort((a, b) => a - b);
+    function line(value: (i: number) => string) {
+      return "| " + columns.map(i => value(i).replaceAll("|", "\\|")).join(" | ") + " |\n";
+    }
+    let result = line(i => head ? head[i] ?? "" : render(headers.cells[i]!, true).trim());
+    result += line(i => {
+      switch (headers.cells[i]!.className) {
+        case "rsi-md-align-left": return ":-";
+        case "rsi-md-align-center": return ":-:";
+        case "rsi-md-align-right": return "-:";
+        default: return "-";
+      }
+    });
+    for (const row of rows) result += line(i => row[i] ?? "");
+    return result + "\n";
+  }
+
+  function* selected<T extends Element>(el: Element) {
+    const stop = boundary(el, range.endContainer, range.endOffset, true);
+    let child = boundary(el, range.startContainer, range.startOffset, false);
+    for (; child && child !== stop; child = child.nextSibling) yield child as T;
+  }
+
   function render(node: Node, whole = false, ordinal?: number): string {
     if (node.nodeType === 3) {
       if (whole) return (node as Text).data;
@@ -42,6 +91,7 @@ export function rangeToMarkdown(range: Range): string {
     if (el.tagName === "BR") return "  \n";
     if (el.tagName === "HR") return "---\n\n";
     if (el.tagName === "IMG") return el.getAttribute("alt") ?? "";
+    if (el.tagName === "TABLE") return tableMarkdown(el as HTMLTableElement);
     let body = "";
     let child = whole ? el.firstChild : boundary(el, range.startContainer, range.startOffset, false);
     const stop = whole ? null : boundary(el, range.endContainer, range.endOffset, true);
@@ -54,11 +104,8 @@ export function rangeToMarkdown(range: Range): string {
       body += part;
     }
     if (!body) return "";
-    if (el === block) {
-      if (el.tagName === "TD" || el.tagName === "TH") return body;
-      if ((el.tagName === "LI" || el.tagName === "BLOCKQUOTE" || /^H[1-6]$/.test(el.tagName))
-          && !body.trim().includes("\n") && range.toString().trim() !== el.textContent.trim()) return body;
-    }
+    if (el === block && (el.tagName === "LI" || el.tagName === "BLOCKQUOTE" || /^H[1-6]$/.test(el.tagName))
+        && !body.trim().includes("\n") && range.toString().trim() !== el.textContent.trim()) return body;
     switch (el.tagName) {
       case "P": return body + "\n\n";
       case "STRONG": case "B": return wrap(body,"**");
@@ -92,12 +139,6 @@ export function rangeToMarkdown(range: Range): string {
         const task = box ? box.checked ? "[x] " : "[ ] " : "";
         return marker + task + body.trim().replace(/\n(?=.)/g, "\n" + " ".repeat(marker.length)) + "\n";
       }
-      case "TD": case "TH": return body.trim().replaceAll("|","\\|") + " | ";
-      case "TR": {
-        const row = "| " + body.trimEnd() + "\n";
-        return el.parentElement?.tagName === "THEAD" ? row + "|" + " --- |".repeat(el.childElementCount) + "\n" : row;
-      }
-      case "TABLE": return body + "\n";
     }
     // The transcript reserves h1 for the conversation title.
     if (/^H[1-6]$/.test(el.tagName)) return "#".repeat(Math.max(1,Number(el.tagName[1])-1)) + " " + body + "\n\n";

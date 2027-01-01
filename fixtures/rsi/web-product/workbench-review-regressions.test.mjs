@@ -16248,6 +16248,25 @@ async function checkQuoteBlocks(page) {
       quote("blockquote strong"),quote("blockquote"),quote(":scope > ul"),
       quote("pre code",1,4),
     ];
+    renderSafeMarkdown(body,[
+      "| Key | Align | Value |",
+      "| :--- | :---: | ---: |",
+      "| `a` | **center** | 10 \\| 20 |",
+      "| `b` | plain | 30 |",
+      "| `c` | | 40 |",
+    ].join("\n"));
+    const [a,b,c]=body.querySelectorAll("tbody tr");
+    const cells=(first,last)=>{
+      const range=new Range();
+      range.setStartBefore(first);
+      range.setEndAfter(last);
+      return rangeToMarkdown(range);
+    };
+    const across=cells(a.cells[2],b.cells[0]);
+    selections.push(quote("td strong"),cells(a,b),cells(a.cells[1],a.cells[2]),
+      across,cells(c.cells[0],c.cells[1]),quote("thead"));
+    renderSafeMarkdown(body,across);
+    const roundTrip=Array.from(body.querySelectorAll("tr"),row=>Array.from(row.cells,cell=>cell.textContent));
     renderSafeMarkdown(body,"First\n\nMiddle **phrase**\n\nLast");
     const [first,chosen,last]=body.children;
     const range=new Range();
@@ -16258,11 +16277,19 @@ async function checkQuoteBlocks(page) {
       if (node===first||node===last) neighbors.push(node.textContent);
       return intersects.call(this,node);
     };
-    return {selections,selected:rangeToMarkdown(range),neighbors};
+    return {selections,roundTrip,selected:rangeToMarkdown(range),neighbors};
   });
   assert.deepEqual(result,{
     selections:["ion **one**","### Section **one**","item","4. Fourth item\n   - Nested bullet",
-      "**this**","> Read **this** first.\n>\n> Next line.","- [x] Done\n- [ ] Pending","```\namp\n```"],
+      "**this**","> Read **this** first.\n>\n> Next line.","- [x] Done\n- [ ] Pending","```\namp\n```",
+      "**center**",
+      "| Key | Align | Value |\n| :- | :-: | -: |\n| `a` | **center** | 10 \\| 20 |\n| `b` | plain | 30 |",
+      "| Align | Value |\n| :-: | -: |\n| **center** | 10 \\| 20 |",
+      "| Key | Value |\n| :- | -: |\n|  | 10 \\| 20 |\n| `b` |  |",
+      "| Key | Align |\n| :- | :-: |\n| `c` |  |",
+      "| Key | Align | Value |\n| :- | :-: | -: |",
+    ],
+    roundTrip:[["Key","Value"],["","10 | 20"],["b",""]],
     selected:"**phrase**",neighbors:[],
   });
 }
