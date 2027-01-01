@@ -150,9 +150,9 @@ itself negotiates the service connection.
   isolation check open the file chooser through the composer’s `/file`
   action for each upload. At 390 px the smoke test checks that three pending
   images fit side by side with independent preview and removal targets, and
-  that closing a preview returns focus to its button. It sends duplicate
-  image names and duplicate content, then
-  reopens the conversation. It checks the exact preview order and verifies that
+  that closing a preview returns focus to its button. Preview visibility
+  can precede publication. The test compares duplicate names and content
+  only after all three receipts arrive, then sends and reopens the conversation. It checks the exact preview order and verifies that
   typing a filename in brackets does not display a previous upload.
 
 - The workbench interaction fixture checks that duplicates share one

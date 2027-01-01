@@ -163,7 +163,8 @@ for (const [name, engine] of [['chromium', chromium], ['firefox', firefox]]) {
       });
       await page.locator('.rsi-attachment-thumb').nth(index).waitFor();
     }
-    const chips = page.locator('.rsi-chip:has(.rsi-attachment-thumb)');
+    const chips = page.locator('.rsi-chip[data-file-id]:has(.rsi-attachment-thumb)');
+    await chips.nth(images.length - 1).waitFor();
     const ids = await chips.evaluateAll(nodes => nodes.map(el => el.dataset.fileId));
     assert.equal(ids[0], ids[2]);
     assert.notEqual(ids[0], ids[1]);
