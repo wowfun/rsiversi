@@ -89,6 +89,10 @@ loaded only when rendering a pairing invitation QR canvas.
 A blank document and single lines of plain prose need no Markdown parser.
 On the first formatted message or Markdown preview, the browser loads
 one shared parser module with the local Marked GFM lexer and CJK emphasis.
+Streamed replies, settled replies and Markdown files share the
+[strikethrough rule](presentation.md#conversation-evidence). A plain line
+with single tildes needs no parser. Apply the CJK extension to
+asterisk runs of two or more. Keep the standard tokenizer for other emphasis.
 Each parse owns its lexer and tokens. The loaded module holds no previous
 document. After block parsing, a plain line can become a single text token
 under the same rule used for plain messages. Possible formatting, links,

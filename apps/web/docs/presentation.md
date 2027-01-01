@@ -5171,8 +5171,12 @@ addresses remain an explicit window preference.
 ### Conversation evidence
 
 Chat renders GitHub Flavored Markdown, including nested lists, read-only
-task boxes, quotes, tables, strikethrough, autolinks and emphasis beside
-CJK punctuation. Literal HTML remains inert. Preserve focused links and
+task boxes, quotes, tables, strikethrough and autolinks. Double asterisks
+can open or close strong emphasis between CJK text and punctuation.
+Single asterisks and underscores keep their ordinary GFM rules.
+Use double tildes for strikethrough. A single tilde stays
+literal, including in ranges like `10~20` and `30~40`, while streaming
+and after settlement. Literal HTML remains inert. Preserve focused links and
 code controls as replies grow. Highlight unified diffs while keeping the
 source intact for copying. Complete inline and display math in settled
 replies can replace their TeX source with accessible MathML. Keep the

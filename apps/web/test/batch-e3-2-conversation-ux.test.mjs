@@ -3624,6 +3624,40 @@ test("plain runs in streamed and settled Markdown preserve GFM tokens and link s
   }
 });
 
+test("only strong asterisks extend emphasis across CJK punctuation", async () => {
+  const {lexMarkdown} = await loadMarkdownGrammar();
+  const source = "请**「检查」**它，**提醒：**继续。*提醒！*继续 _好_人 *普通*内容";
+  for (const streaming of [true, false]) {
+    const [paragraph] = lexMarkdown(source, streaming);
+    assert.deepEqual(paragraph.tokens.filter(token => token.type !== "text").map(token => token.raw),
+      ["**「检查」**", "**提醒：**", "*普通*"]);
+  }
+});
+
+test("single tildes keep numeric ranges intact across streaming, settlement and file preview", async () => {
+  const {parseMarkdownFile} = await loadMarkdownGrammar();
+  const cold = await import("../src/plugins/markdown.ts?range");
+  for (const ranges of ["10~20 or 30~40", "约 10~20 分钟，或 30~40 分钟"]) {
+    assert(!cold.needsSettledMarkdown(ranges));
+    const source = ranges + " ~~old~~ ~literal~";
+    assert(cold.needsSettledMarkdown(source));
+    const {doc} = createFakeDoc();
+    const live = doc.createElement("div");
+    const settled = doc.createElement("div");
+    const append = appendStream(live);
+    append(ranges + " ~");
+    assert.equal(live.textContent, ranges + " ~");
+    append(source);
+    renderSafeMarkdown(settled, source);
+    for (const body of [live, settled]) {
+      assert.equal(body.textContent, ranges + " old ~literal~");
+      assert.deepEqual(body.querySelectorAll("del").map(node => node.textContent), ["old"]);
+    }
+    const [paragraph] = parseMarkdownFile(source).tokens;
+    assert.deepEqual(paragraph.tokens.filter(token => token.type === "del").map(token => token.text), ["old"]);
+  }
+});
+
 test("streamed text keeps its selected node as entities and emphasis complete", async () => {
   await loadMarkdownGrammar();
   const {doc} = createFakeDoc();

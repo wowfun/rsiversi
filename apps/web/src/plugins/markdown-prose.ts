@@ -1,7 +1,7 @@
 import type { Tokens } from "marked";
 
 const BLOCK_START = /^(?:[ \t#>+-]|[0-9]+[.)])/;
-const MARKUP = /[\n\r\\`*_[\]<>&~@$]|:\/\/|www\./i;
+const MARKUP = /[\n\r\\`*_[\]<>&@$]|~~|:\/\/|www\./i;
 
 /** A previously plain prefix ends at from and can split "www." or "://". */
 export function isPlainSingleLineProse(source: string, from = 0): boolean {

@@ -1,9 +1,20 @@
-import { getDefaults, Lexer, Marked, walkTokens, type Token, type TokenizerExtension } from "marked";
+import { getDefaults, Lexer, Marked, walkTokens, type MarkedExtension, type Token, type TokenizerExtension } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import { isPlainSingleLineProse, textToken } from "./markdown-prose.ts";
 export { decodeHTMLStrict as decodeHtmlEntities } from "entities/decode";
 
 const NON_ASCII_RE = /[^\x00-\x7f]/;
+
+const cjkStrong = markedCjkFriendly().tokenizer!.emStrong!;
+const delimiters: MarkedExtension = {
+  tokenizer: {
+    // Returning false delegates to GFM. Undefined leaves a single tilde literal.
+    emStrong(source, masked, previous) {
+      return source.startsWith("**") ? cjkStrong.call(this, source, masked, previous) : false;
+    },
+    del(source) { return source.startsWith("~~") ? false : undefined; },
+  },
+};
 
 const math: TokenizerExtension = {
   name: "math",
@@ -52,8 +63,9 @@ export function lexMarkdown(source: string, streaming: boolean): Token[] {
   // Marked stores the tokenizer, lexer and last token tree on the options.
   const notes = !streaming && source.includes("[^");
   const formulas = !streaming && (notes || source.includes("$"));
-  if (!formulas && !NON_ASCII_RE.test(source)) return new MarkdownLexer(getDefaults()).lex(source);
-  const engine = new Marked(markedCjkFriendly());
+  const cjk = source.includes("**") && NON_ASCII_RE.test(source);
+  if (!formulas && !cjk && !source.includes("~")) return new MarkdownLexer(getDefaults()).lex(source);
+  const engine = new Marked(delimiters);
   if (formulas) engine.use({extensions:notes ? [math, footnote, footnoteReference] : [math]});
   return new MarkdownLexer(engine.defaults).lex(source);
 }
