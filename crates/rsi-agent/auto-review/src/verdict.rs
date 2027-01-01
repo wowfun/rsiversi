@@ -92,11 +92,11 @@ fn index<'de, D: serde::Deserializer<'de>>(input: D) -> Result<usize, D::Error> 
     #[serde(untagged)]
     enum Index<'a> {
         Number(usize),
-        Digits(&'a str),
+        Digits(#[serde(borrow)] std::borrow::Cow<'a, str>),
     }
     match Index::deserialize(input)? {
         Index::Number(i) => Ok(i),
-        Index::Digits(text) if text.bytes().all(|c| c.is_ascii_digit()) => {
+        Index::Digits(text) if text.starts_with(|c: char| c.is_ascii_digit()) => {
             text.parse().map_err(serde::de::Error::custom)
         }
         Index::Digits(_) => Err(serde::de::Error::custom("invalid index")),
@@ -262,6 +262,25 @@ mod tests {
         }
         assert!(parse(&answer(&[FIRST, SECOND]), 1..3, Standard).is_err());
         assert!(parse(&answer(&[&format!("{FIRST},{SECOND}")]), 4..6, Standard).is_ok());
+    }
+
+    #[test]
+    fn indices_follow_decoded_digits_and_still_identify_one_pending_call() {
+        let escaped = FIRST.replace('4', r"0\u0034");
+        assert_eq!(
+            parse(&answer(&[&escaped]), 4..5, Strict).unwrap(),
+            parse(&answer(&[FIRST]), 4..5, Strict).unwrap()
+        );
+        assert!(parse(&answer(&[FIRST, &escaped]), 4..5, Strict).is_err());
+        for invalid in [
+            "", " 4", "4 ", "+4", "-4", "４", "4e0", "4.0", "4a", r"\u002b4",
+        ] {
+            let entry = FIRST.replace('4', invalid);
+            assert!(
+                parse(&answer(&[&entry]), 4..5, Strict).is_err(),
+                "{invalid}"
+            );
+        }
     }
 
     #[test]

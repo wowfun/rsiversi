@@ -27,7 +27,8 @@ instructions across compactions. Each compaction includes its predecessor.
 The compactor sees only trusted blocks and its own predecessor. A failed summary cannot promote a conversation summary or erase constraints.
 
 The sole tool is `verdict`. Collect all invocations in the completed response. Together they must form a bijection
-between pending call indices and decisions. One denial denies the whole batch.
+between pending call indices and decisions. Accept an index as a JSON integer
+or a string of ASCII digits after JSON decoding. One denial denies the whole batch.
 The verdict fields describe the selected calibration. Strict calibration
 rejects permission for a forbidden call. The reader trims
 explanations and omits blank ones. Denials and high risk require an explanation.
