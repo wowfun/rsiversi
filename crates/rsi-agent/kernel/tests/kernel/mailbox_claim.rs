@@ -200,6 +200,29 @@ async fn mailbox_initial_claim_orders_both_horizons_and_retries_on_memory_and_sq
 }
 
 #[tokio::test]
+async fn refused_claim_leaves_waking_and_step_inputs_available_to_retry() {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let ordered = seed(store.clone(), 3, false).await;
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let workers = kernel.start_workers();
+    let id = SessionId::new("claim-order").unwrap();
+    let before = store.read_watermarks(&id).await.unwrap();
+    *store.commit_admission_refusal.lock().unwrap() = Some(StoreError::ValidationBusy);
+    assert!(matches!(
+        claim_batch(&kernel).await,
+        Err(TurnError::Capacity)
+    ));
+    assert_eq!(store.read_watermarks(&id).await.unwrap(), before);
+    *store.commit_admission_refusal.lock().unwrap() = None;
+    claim_batch(&kernel).await.unwrap();
+    check_claims(&kernel, store.as_ref(), &ordered, false).await;
+    kernel.shutdown(workers).await.unwrap();
+}
+
+#[tokio::test]
 async fn mailbox_initial_claim_does_not_let_unrelated_turns_hide_held_input() {
     let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
     let ordered = seed(store.clone(), 2, true).await;
@@ -258,6 +281,16 @@ async fn mailbox_step_claim_drains_all_selected_inputs_without_payload_pages() {
         .mailbox
         .claim_references
         .store(true, Ordering::Relaxed);
+    *store.commit_admission_refusal.lock().unwrap() = Some(StoreError::ValidationBusy);
+    assert!(matches!(
+        kernel.claim_pending_step_messages(&claim).await,
+        Err(TurnError::Capacity)
+    ));
+    assert_eq!(
+        store.read_watermarks(claim.session_id()).await.unwrap(),
+        before
+    );
+    *store.commit_admission_refusal.lock().unwrap() = None;
     assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 2);
     assert!(
         store

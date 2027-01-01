@@ -1,6 +1,65 @@
 //! Native inbox wake transitions share the message acceptance transaction.
 use super::*;
 
+pub(super) fn claim_facts(
+    mut after: u64,
+    timestamp_ms: u64,
+    bodies: impl IntoIterator<Item = SessionFactBody>,
+) -> TurnResult<Vec<Arc<SessionFact>>> {
+    bodies
+        .into_iter()
+        .map(|body| {
+            after = after
+                .checked_add(1)
+                .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
+            SessionFact::new(after, timestamp_ms, body)
+                .map(Arc::new)
+                .map_err(|error| TurnError::Invalid(error.to_string()))
+        })
+        .collect()
+}
+
+pub(super) fn append_claims(
+    batch: &mut AtomicSessionAppend,
+    turn: &mut TurnControl,
+    activation_id: &rsi_agent_session_protocol::ActivationId,
+    pending: Vec<rsi_agent_store_protocol::StoreSelectedMessage>,
+) -> TurnResult<u64> {
+    let step = batch.facts.last().expect("claims follow a Step start");
+    let SessionFactBody::StepStarted { turn_id, step_id } = step.body() else {
+        unreachable!("claims follow a Step start")
+    };
+    // The start just applied to this private Turn establishes the open Step.
+    turn_state::ensure_no_active_effect(turn)?;
+    let mut seq = step.seq();
+    for input in pending {
+        seq = seq
+            .checked_add(1)
+            .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
+        let human = input.source_kind == rsi_agent_session_protocol::AgentMessageSourceKind::Human;
+        turn_state::record_claim(turn, seq, human);
+        let control_seq = batch
+            .expected_control_seq
+            .checked_add(batch.controls.len() as u64 + 1)
+            .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?;
+        batch.controls.push(
+            AgentControlRecord::new(
+                control_seq,
+                step.timestamp_ms(),
+                AgentControlRecordBody::MessageClaimed {
+                    message_id: input.message_id,
+                    activation_id: activation_id.clone(),
+                    turn_id: turn_id.clone(),
+                    step_id: step_id.clone(),
+                    claimed_fact_seq: seq,
+                },
+            )
+            .map_err(|error| TurnError::Invalid(error.to_string()))?,
+        );
+    }
+    Ok(seq)
+}
+
 pub(super) enum InboxCancel {
     Clear,
     Stop { keep_inbox: bool },

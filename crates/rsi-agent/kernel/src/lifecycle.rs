@@ -830,11 +830,15 @@ impl AgentKernel {
                 let header = read_validated_header_bounded(&self.inner, &message.session_id)
                     .await
                     .map_err(turn_store_error)?;
-                let execution = self
-                    .inner
-                    .execution_messages
-                    .get(&message.session_id, &message.message_id);
-                if execution_admission::admit(&header, execution.as_ref()).is_err() {
+                if execution_admission::admit(
+                    &header,
+                    self.inner
+                        .execution_messages
+                        .get(&message.session_id, &message.message_id)
+                        .as_ref(),
+                )
+                .is_err()
+                {
                     continue;
                 }
                 let path = header.agent_path().clone();
@@ -843,11 +847,6 @@ impl AgentKernel {
                     biased;
                     () = cancellation.cancelled() => return Ok(RootProgress::Skipped),
                     result = self.prepare_selection(&message.session_id, Some(header), true) => result?,
-                };
-                let prepared = if let Some(execution) = execution {
-                    prepared.with_execution(execution)?
-                } else {
-                    prepared
                 };
                 let claimed = self
                     .claim_message_with_lane(

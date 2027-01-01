@@ -759,7 +759,7 @@ impl TurnExecution for AgentKernel {
             return Ok(0);
         }
         self.flush_claim_tail(claim).await?;
-        let (expected_fact_seq, activation_id, current_step, original) = {
+        let (expected_fact_seq, activation_id, current_step, mut staged) = {
             let state = lock_state(&self.inner);
             let (session, turn) = state.validate_claim_with_session(claim)?;
             if turn_is_ending(turn) || turn.cancel_requested {
@@ -782,18 +782,15 @@ impl TurnExecution for AgentKernel {
         };
         let next_step =
             rsi_agent_session_protocol::StepId::message(pending[0].accepted_control_seq);
-        let mut bodies = Vec::new();
-        if let Some(source) = original
+        let superseded = staged
             .tool_source
             .as_ref()
             .and_then(|source| source.pending_source())
-        {
-            bodies.push(SessionFactBody::ToolCallsSuperseded {
+            .map(|source| SessionFactBody::ToolCallsSuperseded {
                 turn_id: claim.turn_id().clone(),
                 source_model_effect_id: source.clone(),
             });
-        }
-        bodies.extend([
+        let bodies = superseded.into_iter().chain([
             SessionFactBody::StepEnded {
                 turn_id: claim.turn_id().clone(),
                 step_id: current_step,
@@ -801,88 +798,28 @@ impl TurnExecution for AgentKernel {
             },
             SessionFactBody::StepStarted {
                 turn_id: claim.turn_id().clone(),
-                step_id: next_step.clone(),
+                step_id: next_step,
             },
         ]);
-        let input_fact_offset = bodies.len();
-        let timestamp_ms = self.inner.clock.now_ms().max(1);
-        let facts = bodies
-            .into_iter()
-            .enumerate()
-            .map(|(offset, body)| {
-                SessionFact::new(
-                    expected_fact_seq
-                        .checked_add(
-                            u64::try_from(offset)
-                                .map_err(|_| {
-                                    TurnError::Invariant("Fact offset exceeds u64".into())
-                                })?
-                                .checked_add(1)
-                                .ok_or_else(|| {
-                                    TurnError::Invariant("Fact offset exhausted".into())
-                                })?,
-                        )
-                        .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?,
-                    timestamp_ms,
-                    body,
-                )
-                .map_err(|error| TurnError::Invalid(error.to_string()))
-            })
-            .collect::<TurnResult<Vec<_>>>()?;
-        let mut staged = original;
+        let facts =
+            inbox::claim_facts(expected_fact_seq, self.inner.clock.now_ms().max(1), bodies)?;
         for fact in &facts {
             apply_executor_body(&mut staged, fact.body(), fact.seq())?;
         }
-        let first_input_seq = expected_fact_seq
-            .checked_add(input_fact_offset as u64 + 1)
-            .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
-        let final_fact_seq = first_input_seq
-            .checked_add(pending.len() as u64 - 1)
-            .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
-        for (seq, input) in (first_input_seq..=final_fact_seq).zip(&pending) {
-            super::turn_state::apply_claimed_input(
-                &mut staged,
-                &next_step,
-                seq,
-                input.source_kind == rsi_agent_session_protocol::AgentMessageSourceKind::Human,
-            )?;
-        }
-        let controls = pending
-            .iter()
-            .enumerate()
-            .map(|(offset, entry)| {
-                let control_offset = u64::try_from(offset)
-                    .map_err(|_| TurnError::Invariant("control offset exceeds u64".into()))?;
-                let control_offset = control_offset
-                    .checked_add(1)
-                    .ok_or_else(|| TurnError::Invariant("control offset exhausted".into()))?;
-                AgentControlRecord::new(
-                    scan.durable_control_seq
-                        .checked_add(control_offset)
-                        .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?,
-                    timestamp_ms,
-                    AgentControlRecordBody::MessageClaimed {
-                        message_id: entry.message_id.clone(),
-                        activation_id: activation_id.clone(),
-                        turn_id: claim.turn_id().clone(),
-                        step_id: next_step.clone(),
-                        claimed_fact_seq: first_input_seq + offset as u64,
-                    },
-                )
-                .map_err(|error| TurnError::Invalid(error.to_string()))
-            })
-            .collect::<TurnResult<Vec<_>>>()?;
-        let facts = facts.into_iter().map(Arc::new).collect::<Vec<_>>();
+        let count = pending.len();
+        let mut batch = AtomicSessionAppend {
+            session_id: claim.session_id().clone(),
+            expected_fact_seq,
+            expected_control_seq: scan.durable_control_seq,
+            header: None,
+            facts,
+            controls: Vec::with_capacity(count),
+        };
+        let final_fact_seq =
+            inbox::append_claims(&mut batch, &mut staged, &activation_id, pending)?;
         self.inner
             .commit_agent(AtomicAgentCommit {
-                sessions: vec![AtomicSessionAppend {
-                    session_id: claim.session_id().clone(),
-                    expected_fact_seq,
-                    expected_control_seq: scan.durable_control_seq,
-                    header: None,
-                    facts: facts.clone(),
-                    controls,
-                }],
+                sessions: vec![batch],
                 required_active_activations: Vec::new(),
                 quiescent_descendants_of: None,
             })
@@ -909,7 +846,7 @@ impl TurnExecution for AgentKernel {
             session.publish_durable();
         }
         *drained = true;
-        Ok(pending.len())
+        Ok(count)
     }
 
     async fn close_current_step(&self, claim: &TurnClaim, outcome: &TurnOutcome) -> TurnResult<()> {

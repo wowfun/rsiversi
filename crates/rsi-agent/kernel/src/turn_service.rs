@@ -1647,7 +1647,6 @@ impl AgentKernel {
         mut ready: Option<lifecycle::ReadyClaim<'_>>,
     ) -> TurnResult<SubmittedTurn> {
         let (header, _) = self.inner.resume_issuer.inspect(&request.session)?;
-        let header = header.clone();
         let session_id = header.session_id().clone();
         let parent_session_id = header
             .fork_origin()
@@ -1664,7 +1663,7 @@ impl AgentKernel {
             .inner
             .execution_messages
             .get(&session_id, &request.message_id);
-        let execution_admission = execution_admission::admit(&header, execution.as_ref())?;
+        let execution_admission = execution_admission::admit(header, execution.as_ref())?;
         let (resume_admission, admissions) = self
             .reserve_resume_submission(
                 &request.session,
@@ -1736,7 +1735,7 @@ impl AgentKernel {
             }
             MessageState::Pending => {}
         }
-        {
+        let (expected_fact_seq, composition) = {
             let state = lock_state(&self.inner);
             let session = state
                 .sessions
@@ -1747,7 +1746,8 @@ impl AgentKernel {
                     "next-Turn message cannot be claimed while a Turn is active".into(),
                 ));
             }
-        }
+            (session.durable_seq, session.composition.clone())
+        };
 
         if scan.inbox_paused {
             return Err(TurnError::StaleClaim);
@@ -1792,17 +1792,10 @@ impl AgentKernel {
             }
         }
 
-        let (expected_fact_seq, composition) = {
-            let state = lock_state(&self.inner);
-            let session = state
-                .sessions
-                .get(&session_id)
-                .ok_or_else(|| TurnError::SessionNotFound(session_id.to_string()))?;
-            (session.durable_seq, session.composition.clone())
-        };
-        let model = entry.message.options.model.clone();
+        let source_kind = entry.message.source.kind();
+        drop((entry.message.content, entry.message.source));
         let sandbox = SessionPermission::bounded_sandbox(
-            &header,
+            header,
             match entry.message.options.sandbox.or_else(|| {
                 resume_admission
                     .cold_sandbox
@@ -1811,7 +1804,7 @@ impl AgentKernel {
             }) {
                 Some(mode) => mode,
                 None => self
-                    .current_permission(&header, &composition)
+                    .current_permission(header, &composition)
                     .await?
                     .map_or(header.settings().sandbox(), |value| value.sandbox),
             },
@@ -1830,43 +1823,30 @@ impl AgentKernel {
             selected
         };
         let timestamp_ms = self.inner.clock.now_ms().max(1);
-        let fact_bodies = vec![
-            SessionFactBody::MessageTurnAccepted {
-                turn_id: request.turn_id.clone(),
-                activation_id: request.activation_id.clone(),
-                message_ids: selected
-                    .iter()
-                    .map(|pending| pending.message_id.clone())
-                    .collect(),
-                reasoning_effort: entry.message.options.reasoning_effort.clone(),
-                model,
-                sandbox,
-                require_approval,
-            },
-            SessionFactBody::StepStarted {
-                turn_id: request.turn_id.clone(),
-                step_id: request.step_id.clone(),
-            },
-        ];
-        let facts = fact_bodies
-            .into_iter()
-            .enumerate()
-            .map(|(offset, body)| {
-                let offset = u64::try_from(offset)
-                    .map_err(|_| TurnError::Invariant("Fact offset exceeds u64".into()))?;
-                let seq = expected_fact_seq
-                    .checked_add(offset + 1)
-                    .ok_or_else(|| TurnError::Invariant("Fact sequence exhausted".into()))?;
-                SessionFact::new(seq, timestamp_ms, body)
-                    .map_err(|error| TurnError::Invalid(error.to_string()))
-            })
-            .collect::<TurnResult<Vec<_>>>()?;
-        let claimed_fact_seq = expected_fact_seq
-            .checked_add(3)
-            .ok_or_else(|| TurnError::Invariant("message Fact sequence exhausted".into()))?;
-        let final_fact_seq = expected_fact_seq
-            .checked_add(2 + selected.len() as u64)
-            .ok_or_else(|| TurnError::Invariant("message Fact sequence exhausted".into()))?;
+        let facts = inbox::claim_facts(
+            expected_fact_seq,
+            timestamp_ms,
+            [
+                SessionFactBody::MessageTurnAccepted {
+                    turn_id: request.turn_id.clone(),
+                    activation_id: request.activation_id.clone(),
+                    message_ids: selected
+                        .iter()
+                        .map(|pending| pending.message_id.clone())
+                        .collect(),
+                    reasoning_effort: entry.message.options.reasoning_effort,
+                    model: entry.message.options.model,
+                    sandbox,
+                    require_approval,
+                },
+                SessionFactBody::StepStarted {
+                    turn_id: request.turn_id.clone(),
+                    step_id: request.step_id,
+                },
+            ],
+        )?;
+        let mut turn = TurnControl::accepted(header, &facts[0]);
+        apply_executor_body(&mut turn, facts[1].body(), facts[1].seq())?;
         let mailbox_parent = header.completion_parent();
         let parent_activation = if let Some(parent_session_id) = mailbox_parent {
             self.fence_pending_terminal(parent_session_id).await?;
@@ -1876,7 +1856,7 @@ impl AgentKernel {
                 .active_activation(parent_session_id)
                 .await
                 .map_err(turn_store_error)?;
-            if active.is_none() && crate::ready::needs_active_parent(entry.message.source.kind()) {
+            if active.is_none() && crate::ready::needs_active_parent(source_kind) {
                 return Err(TurnError::Invalid(
                     "Agent-sourced child activation requires its parent activation to remain active".into(),
                 ));
@@ -1885,72 +1865,59 @@ impl AgentKernel {
         } else {
             None
         };
-        let mut controls = vec![AgentControlRecord::new(
-            scan.durable_control_seq
-                .checked_add(1)
-                .ok_or(TurnError::Capacity)?,
-            timestamp_ms,
-            AgentControlRecordBody::ActivationStarted {
-                activation_id: request.activation_id.clone(),
-                root_session_id: entry.root_session_id,
-                parent_session_id: parent_session_id.clone(),
-                path: request.path,
-            },
-        )];
-        for (index, pending) in selected.iter().enumerate() {
-            controls.push(AgentControlRecord::new(
+        let mut controls =
+            Vec::with_capacity(1 + selected.len() + usize::from(mailbox_parent.is_some()));
+        controls.push(
+            AgentControlRecord::new(
                 scan.durable_control_seq
-                    .checked_add(controls.len() as u64 + 1)
+                    .checked_add(1)
                     .ok_or(TurnError::Capacity)?,
                 timestamp_ms,
-                AgentControlRecordBody::MessageClaimed {
-                    message_id: pending.message_id.clone(),
+                AgentControlRecordBody::ActivationStarted {
                     activation_id: request.activation_id.clone(),
-                    turn_id: request.turn_id.clone(),
-                    step_id: request.step_id.clone(),
-                    claimed_fact_seq: claimed_fact_seq + index as u64,
-                },
-            ));
-        }
-        if let Some(parent_session_id) = mailbox_parent {
-            controls.push(AgentControlRecord::new(
-                scan.durable_control_seq
-                    .checked_add(controls.len() as u64 + 1)
-                    .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?,
-                timestamp_ms,
-                AgentControlRecordBody::CompletionReserved {
-                    activation_id: request.activation_id.clone(),
+                    root_session_id: entry.root_session_id,
                     parent_session_id: parent_session_id.clone(),
-                    maximum_bytes: u64::try_from(
-                        rsi_agent_session_protocol::MAXIMUM_AGENT_MESSAGE_BYTES,
-                    )
-                    .map_err(|_| {
-                        TurnError::Invariant("completion byte bound exceeds u64".into())
-                    })?,
+                    path: request.path,
                 },
-            ));
+            )
+            .map_err(|error| TurnError::Invalid(error.to_string()))?,
+        );
+        let mut batch = AtomicSessionAppend {
+            session_id: session_id.clone(),
+            expected_fact_seq,
+            expected_control_seq: scan.durable_control_seq,
+            header: None,
+            facts,
+            controls,
+        };
+        let final_fact_seq =
+            inbox::append_claims(&mut batch, &mut turn, &request.activation_id, selected)?;
+        if let Some(parent_session_id) = mailbox_parent {
+            batch.controls.push(
+                AgentControlRecord::new(
+                    scan.durable_control_seq
+                        .checked_add(batch.controls.len() as u64 + 1)
+                        .ok_or_else(|| TurnError::Invariant("control sequence exhausted".into()))?,
+                    timestamp_ms,
+                    AgentControlRecordBody::CompletionReserved {
+                        activation_id: request.activation_id,
+                        parent_session_id: parent_session_id.clone(),
+                        maximum_bytes: rsi_agent_session_protocol::MAXIMUM_AGENT_MESSAGE_BYTES
+                            as u64,
+                    },
+                )
+                .map_err(|error| TurnError::Invalid(error.to_string()))?,
+            );
         }
-        let controls = controls
-            .into_iter()
-            .collect::<rsi_agent_session_protocol::Result<Vec<_>>>()
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
         if ready
             .as_ref()
             .is_some_and(|r| r.cancellation.is_cancelled())
         {
             return Err(TurnError::Cancelled);
         }
-        let lane = ready.map(|r| r.lane);
-        let facts = facts.into_iter().map(Arc::new).collect::<Vec<_>>();
-        let _parts = self.inner.resume_issuer.consume(request.session)?;
-        let sessions = vec![AtomicSessionAppend {
-            session_id: session_id.clone(),
-            expected_fact_seq,
-            expected_control_seq: scan.durable_control_seq,
-            header: None,
-            facts: facts.clone(),
-            controls,
-        }];
+        drop(request.session);
+        turn.prepared_lane = ready.map(|r| r.lane);
+        turn.execution = execution;
         let kernel = self.clone();
         self.owned_commit(async move {
             let mut admissions = admissions;
@@ -1958,7 +1925,7 @@ impl AgentKernel {
             kernel
                 .inner
                 .commit_agent(AtomicAgentCommit {
-                    sessions,
+                    sessions: vec![batch],
                     required_active_activations: parent_activation
                         .map(|activation| AgentActivationGuard {
                             session_id: parent_session_id
@@ -1983,31 +1950,9 @@ impl AgentKernel {
                         "resident session changed across atomic message claim".into(),
                     ));
                 }
-                for fact in &facts {
-                    apply_recovered_fact(
-                        &mut session.turns,
-                        &mut session.turn_order,
-                        &session.header,
-                        fact,
-                    )
-                    .map_err(turn_kernel_error)?;
-                }
-                let turn = session
-                    .turns
-                    .get_mut(&request.turn_id)
-                    .expect("committed Turn is installed");
-                for (seq, input) in (claimed_fact_seq..=final_fact_seq).zip(&selected) {
-                    super::turn_state::apply_claimed_input(
-                        turn,
-                        &request.step_id,
-                        seq,
-                        input.source_kind
-                            == rsi_agent_session_protocol::AgentMessageSourceKind::Human,
-                    )?;
-                }
                 turn.review.clone_from(&session.review);
-                turn.prepared_lane = lane;
-                turn.execution = execution;
+                session.turns.insert(request.turn_id.clone(), turn);
+                session.turn_order.push(request.turn_id.clone());
                 session.durable_seq = final_fact_seq;
                 session.publish_durable();
                 enqueue(&mut state, session_id.clone(), request.turn_id.clone());

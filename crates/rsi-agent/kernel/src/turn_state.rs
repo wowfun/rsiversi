@@ -90,15 +90,6 @@ pub(super) fn apply_executor_body(
         ));
     }
     match body {
-        SessionFactBody::InputMessageClaimed {
-            step_id, source, ..
-        } => {
-            let human = matches!(
-                source,
-                rsi_agent_session_protocol::InputMessageSource::Human { .. }
-            );
-            apply_claimed_input(turn, step_id, seq, human)?;
-        }
         SessionFactBody::ImportedExchange { .. } | SessionFactBody::ManualCompaction { .. } => {
             return Err(TurnError::Invalid(
                 "standalone history cannot be published by a turn".into(),
@@ -130,6 +121,7 @@ pub(super) fn apply_executor_body(
             }
         }
         SessionFactBody::StepStarted { .. }
+        | SessionFactBody::InputMessageClaimed { .. }
         | SessionFactBody::ToolContextsClaimed { .. }
         | SessionFactBody::StepInputsPrepared { .. }
         | SessionFactBody::StepPrepared { .. }
@@ -161,26 +153,11 @@ pub(super) fn apply_executor_body(
     Ok(())
 }
 
-pub(super) fn apply_claimed_input(
-    turn: &mut TurnControl,
-    step_id: &rsi_agent_session_protocol::StepId,
-    seq: u64,
-    human: bool,
-) -> TurnResult<()> {
-    if turn.terminal_seq.is_some()
-        || turn.conclusion.is_some()
-        || turn.current_step.as_ref() != Some(step_id)
-    {
-        return Err(TurnError::Invalid(
-            "input claim requires its live open Step".into(),
-        ));
-    }
-    ensure_no_active_effect(turn)?;
+pub(super) fn record_claim(turn: &mut TurnControl, seq: u64, human: bool) {
     turn.pending_inputs.insert(seq, 1);
     if human {
         turn.latest_human_seq = seq;
     }
-    Ok(())
 }
 
 fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> TurnResult<()> {
@@ -195,7 +172,8 @@ fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> 
                 ));
             }
         }
-        SessionFactBody::ToolContextsClaimed { step_id, .. }
+        SessionFactBody::InputMessageClaimed { step_id, .. }
+        | SessionFactBody::ToolContextsClaimed { step_id, .. }
         | SessionFactBody::StepInputsPrepared { step_id, .. }
         | SessionFactBody::StepPrepared { step_id, .. }
         | SessionFactBody::WorkspaceTouched { step_id, .. } => {
@@ -204,15 +182,17 @@ fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> 
                     "Step-scoped Fact does not match the open Step".into(),
                 ));
             }
-            if matches!(
-                body,
-                SessionFactBody::ToolContextsClaimed { .. }
-                    | SessionFactBody::StepInputsPrepared { .. }
-                    | SessionFactBody::StepPrepared { .. }
-            ) {
+            if !matches!(body, SessionFactBody::WorkspaceTouched { .. }) {
                 ensure_no_active_effect(turn)?;
             }
             match body {
+                SessionFactBody::InputMessageClaimed { source, .. } => {
+                    let human = matches!(
+                        source,
+                        rsi_agent_session_protocol::InputMessageSource::Human { .. }
+                    );
+                    record_claim(turn, seq, human);
+                }
                 SessionFactBody::ToolContextsClaimed { messages, .. } => {
                     turn.pending_inputs.insert(
                         seq,

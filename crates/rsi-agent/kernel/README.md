@@ -80,8 +80,11 @@ the set once and retains whether preparation was rejected. Reordered or repeated
 presentation cannot consume an acceptance twice. Conversation model admission
 requires no outstanding input claim and no rejected decision. Claiming still
 retains exact original content and acceptance provenance for Store validation.
-Mailbox claims move their already owned message bodies into the atomic Fact batch;
-selecting and ordering that batch does not copy the pending message payloads.
+A mailbox claim commits one ordered batch. Wake and next-Step claims
+share the mapping from selected identities to consecutive Fact positions.
+Store supplies the accepted payloads. Both paths stage the Turn before
+commit, checking the open Step once per batch and recording the positions
+and most recent Human input. Only a committed batch enters resident state.
 An activation atomically opens with message acceptance, Step start and one or
 more claimed inputs. A claim at exactly two Facts past that acceptance can
 therefore attest a single initial input to the [observer](../turn-protocol/README.md)
@@ -971,6 +974,8 @@ already selected batches. The ordinary timeout leaves its owned drain alive.
 Cold resume and cold resource/projection reads obtain immutable Header metadata
 and prepare history for the current Domain cut. During ready-message activation
 the scheduler passes the Header checked for execution admission into cold resume.
+Recheck the pending execution owner under submission admission before claiming.
+The resume token supplies the immutable Header and composition only.
 Mailbox submission uses the immutable Header on this Kernel's resume token.
 The validated mailbox read checks current membership, both tails and any
 existing acceptance. A fresh submission compares a durable Header before
