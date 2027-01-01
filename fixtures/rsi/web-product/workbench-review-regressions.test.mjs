@@ -1094,9 +1094,12 @@ async function checkLocalFrameIsolation(context, origin, locale) {
         if (tag === "template") templates++;
         return create(tag,...rest);
       };
+      const script = new Uint8Array(512 * 1024).fill(65);
+      const style = Uint8Array.of(0,0,66,67).subarray(2);
       const pack = (base,signal) => packDocument(owner,"html",base,bytes,async path => {
-        reads.push(new TextDecoder().decode(Uint8Array.fromHex(path)));
-        return {mime:"text/plain",bytes:new Uint8Array()};
+        const name = new TextDecoder().decode(Uint8Array.fromHex(path));
+        reads.push(name);
+        return {mime:"text/plain",bytes:name.endsWith(".js") ? script : style};
       },signal).linked;
       const stale = new AbortController();
       const retired = pack("old/page.html",stale.signal);
@@ -1113,7 +1116,10 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       });
       linked.close();
       retired.close();
-      return {initial,templates,reads,shared:data.has("local.css") && data.get("local.css") === data.get("local.css?v=2")};
+      return {
+        initial,templates,reads,transferred:script.buffer.byteLength === 0,
+        entries:data.map(({kind,refs,bytes})=>[kind,refs,bytes.buffer.byteLength,bytes[0],bytes.at(-1)]),
+      };
     });
     await page.setContent('<iframe sandbox="allow-scripts" src="/preview-local.html"></iframe>');
     await page.evaluate(locale => {
@@ -1133,13 +1139,14 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       port1.onmessage = ({data}) => {
         if (data !== null) throw Error("Preview cannot request a path");
         window.activations++;
-        const light = {kind:"stylesheet",data:"p{color:navy}"};
-        window.reply = () => port1.postMessage(new Map([
-          ["local.js",{kind:"script",data:'window.local="Executed";'}],
-          ["local.css",{kind:"stylesheet",data:"h1{color:rgb(11,93,83)}"}],
-          [daylight,light],["assets/light/theme.css?v=2",light],
-          [night,{kind:"stylesheet",data:"p{color:white}"}],
-        ]));
+        const encode = text => new TextEncoder().encode(text);
+        window.reply = () => port1.postMessage([
+          {kind:"script",refs:["broken.js","broken.js?v=1"],bytes:Uint8Array.of(0xff)},
+          {kind:"script",refs:["local.js"],bytes:encode('window.local="Executed";')},
+          {kind:"stylesheet",refs:["local.css"],bytes:encode("h1{color:rgb(11,93,83)}")},
+          {kind:"stylesheet",refs:[daylight,"assets/light/theme.css?v=2"],bytes:encode("p{color:navy}")},
+          {kind:"stylesheet",refs:[night],bytes:encode("p{color:white}")},
+        ]);
       };
       document.querySelector("iframe").contentWindow.postMessage({
         name:"report.html",mime:"text/html",bytes:new TextEncoder().encode(html),locale,linked:port2,
@@ -1182,7 +1189,10 @@ async function checkLocalFrameIsolation(context, origin, locale) {
       links, color:await title.evaluate(el=>getComputedStyle(el).color),
       modules:await inner.locator('script[type="module"]').count(),
     },{
-      links:{initial:{templates:0,reads:0},templates:1,reads:["docs/local.css","docs/local.js"],shared:true},
+      links:{
+        initial:{templates:0,reads:0},templates:1,reads:["docs/local.css","docs/local.js"],transferred:true,
+        entries:[["stylesheet",["local.css","local.css?v=2"],2,66,67],["script",["local.js"],524288,65,65]],
+      },
       color:"rgb(11, 93, 83)",modules:0,
     });
     assert.equal(await outer.locator("iframe").getAttribute("sandbox"),"allow-scripts");

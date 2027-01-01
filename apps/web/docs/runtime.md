@@ -1018,9 +1018,12 @@ identifies eligible targets in an inert template from that original source.
 No message data contributes a path. Replacing the document cancels pending
 reads and retires the port. Neither nested child receives it. Each document
 can reference 64 distinct local assets, with a 32 MiB combined limit and
-at most 4 MiB per text asset. Resolve duplicate paths once. A missing
-asset leaves the document usable. Do not cache a bundle against a watch
-of only its main file.
+at most 4 MiB per text asset. Resolve duplicate paths once. For HTML send
+the bytes and all aliases for each path together. Transfer the backing
+buffer when the read owns it. The combined limit covers the document and
+the raw assets sent to the renderer, including any it cannot decode.
+A missing asset leaves the document usable. Do not cache a bundle against
+a watch of only its main file.
 
 A line target is presentation state on the selected file, never part of
 its identity or read. A new target while the file is loading replaces the

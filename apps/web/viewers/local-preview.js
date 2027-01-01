@@ -178,7 +178,17 @@ export function createLocalPreviewRenderer(hostElement, options) {
       function receive({data}) {
         linked.close();
         linked = undefined;
-        assets = data;
+        if (data.length) {
+          assets = new Map();
+          const decoder = new TextDecoder("utf-8",{fatal:true});
+          for (const {kind,refs,bytes} of data) {
+            let text;
+            try { text = decoder.decode(bytes); }
+            catch { continue; }
+            const asset = {kind,data:text};
+            for (const ref of refs) assets.set(ref,asset);
+          }
+        }
         if (mode === "preview") render();
         else if (mode === "source") showSourceFile();
       }

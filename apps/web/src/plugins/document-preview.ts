@@ -102,10 +102,10 @@ export function mountDocument(
 }
 
 type AssetKind = "image" | "script" | "stylesheet";
-type Asset = {kind:"image"; data:Blob} | {kind:"script" | "stylesheet"; data:string};
-type PreviewAssets = Map<string,Asset>;
-type AssetTargets = Map<string, {type: AssetKind; refs: string[]}>;
-type AssetRead = (path:string, image:boolean, signal:AbortSignal) => Promise<{mime:string; bytes:Uint8Array<ArrayBuffer>}>;
+type PreviewImages = Map<string,{kind:"image"; data:Blob}>;
+type AssetTarget = {kind:AssetKind; refs:string[]};
+type AssetBody = {mime:string; bytes:Uint8Array<ArrayBuffer>};
+type AssetRead = (path:string, image:boolean, signal:AbortSignal) => Promise<AssetBody>;
 
 function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
   // A template's inert owner document never fetches URLs or upgrades elements.
@@ -119,17 +119,17 @@ function* packHtml(doc:Document, source:string): Generator<[string,AssetKind]> {
 }
 
 function assetTargets(base:string, references:Iterable<[string,AssetKind]>) {
-  const targets: AssetTargets = new Map();
+  const targets = new Map<string,AssetTarget>();
   const seenRefs = new Set<string>();
-  for (const [reference, type] of references) {
+  for (const [reference, kind] of references) {
     if (seenRefs.has(reference)) continue;
     const path = relativeAsset(base, reference);
-    if (!path || (type === "script" && !/\.js$/i.test(path)) || (type === "stylesheet" && !/\.css$/i.test(path))) continue;
+    if (!path || (kind === "script" && !/\.js$/i.test(path)) || (kind === "stylesheet" && !/\.css$/i.test(path))) continue;
     seenRefs.add(reference);
     let entry = targets.get(path);
     if (!entry) {
       if (targets.size >= 64) break;
-      entry = {type, refs: [reference]};
+      entry = {kind, refs: [reference]};
       targets.set(path, entry);
     } else {
       entry.refs.push(reference);
@@ -144,7 +144,7 @@ interface PackedDocument {
     source:string;
     prepare?: () => BoundedPreviewTask<{
       parsed:ReturnType<typeof parseMarkdownFile>;
-      assets:PreviewAssets | undefined;
+      assets:PreviewImages | undefined;
     }>;
   };
 }
@@ -162,8 +162,12 @@ export function packDocument(doc:Document, kind:"markdown"|"html", base:string|n
       active.throwIfAborted();
       const parsed = grammar.parseMarkdownFile(source);
       const targets = assetTargets(base,grammar.markdownImages(parsed.tokens));
-      const assets = await readAssets(targets,remaining,read,active);
-      return {parsed,assets};
+      const images:PreviewImages = new Map();
+      await readAssets(targets,remaining,read,active,({refs},{bytes,mime}) => {
+        const image = {kind:"image" as const, data:new Blob([bytes],{type:mime})};
+        for (const ref of refs) images.set(ref,image);
+      });
+      return {parsed,assets:images.size ? images : undefined};
     },signal);
     return {markdown:{source,prepare}};
   }
@@ -179,35 +183,43 @@ export function packDocument(doc:Document, kind:"markdown"|"html", base:string|n
   signal.addEventListener("abort", close, {once:true});
   port1.onmessage = async () => {
     port1.onmessage = null;
-    const task = createBoundedPreviewTask(active => {
+    const task = createBoundedPreviewTask(async active => {
       const targets = assetTargets(base,packHtml(doc,source));
-      return readAssets(targets,remaining,read,active);
+      const assets: (AssetTarget & {bytes:Uint8Array<ArrayBuffer>})[] = [];
+      const transfer:ArrayBuffer[] = [];
+      await readAssets(targets,remaining,read,active,({kind,refs},{bytes}) => {
+        // A single Mux chunk includes its header. Send just the file.
+        if (bytes.byteLength !== bytes.buffer.byteLength) bytes = bytes.slice();
+        if (bytes.length) transfer.push(bytes.buffer);
+        assets.push({kind,refs,bytes});
+      });
+      return {assets,transfer};
     },signal);
-    const assets = await task.promise.catch(() => undefined);
-    if (!signal.aborted) port1.postMessage(assets);
+    const {assets,transfer} = await task.promise.catch(() => ({assets:[],transfer:[]}));
+    if (!signal.aborted) port1.postMessage(assets,transfer);
     signal.removeEventListener("abort", close);
     close();
   };
   return {linked:port2};
 }
 
-async function readAssets(targets:AssetTargets, remaining:number, read:AssetRead, signal:AbortSignal) {
-  const assets:PreviewAssets = new Map();
-  const decoder = new TextDecoder("utf-8",{fatal:true});
-  for (const [path,{type,refs}] of targets) {
+async function readAssets(
+  targets:Map<string,AssetTarget>, remaining:number, read:AssetRead, signal:AbortSignal,
+  receive:(target:AssetTarget,body:AssetBody) => void,
+) {
+  for (const [path,target] of targets) {
     if (remaining <= 0) break;
     signal.throwIfAborted();
-    try {
-      const body = await read(workspacePathHex(path),type === "image",signal);
+    const image = target.kind === "image";
+    let body;
+    try { body = await read(workspacePathHex(path),image,signal); }
+    catch {
       signal.throwIfAborted();
-      if (body.bytes.length > remaining || (type !== "image" && body.bytes.length > 4 * 1024 * 1024)) continue;
-      const asset:Asset = type === "image" ? {kind:type,data:new Blob([body.bytes],{type:body.mime})}
-        : {kind:type,data:decoder.decode(body.bytes)};
-      remaining -= body.bytes.length;
-      for (const ref of refs) assets.set(ref,asset);
-    } catch {
-      signal.throwIfAborted();
+      continue;
     }
+    signal.throwIfAborted();
+    if (body.bytes.length > remaining || (!image && body.bytes.length > 4 * 1024 * 1024)) continue;
+    remaining -= body.bytes.length;
+    receive(target,body);
   }
-  return assets.size ? assets : undefined;
 }
