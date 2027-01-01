@@ -1978,7 +1978,7 @@ impl AgentKernel {
         }];
         let kernel = self.clone();
         self.owned_commit(async move {
-            let _admissions = admissions;
+            let mut admissions = admissions;
             let _execution_admission = execution_admission;
             kernel
                 .inner
@@ -2041,6 +2041,7 @@ impl AgentKernel {
                 publish_live_watermarks(session);
                 enqueue(&mut state, session_id.clone(), request.turn_id.clone());
             }
+            *admissions.steps_drained(&session_id) = true;
             drop(resume_admission);
             kernel.inner.claim_changed.notify_waiters();
             Ok(SubmittedTurn {

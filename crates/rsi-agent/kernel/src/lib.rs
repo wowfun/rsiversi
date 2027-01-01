@@ -308,7 +308,8 @@ const MAXIMUM_PENDING_SUBMISSIONS: usize = MAXIMUM_ACTIVE_SESSIONS;
 
 struct SubmissionKey {
     id: SessionId,
-    mutex: Arc<AsyncMutex<()>>,
+    // True after a complete Step selection until the next input admission.
+    mutex: Arc<AsyncMutex<bool>>,
     registry: Weak<SubmissionSessions>,
     maintenance: Mutex<Option<MaintenanceOwner>>,
 }
@@ -342,7 +343,7 @@ impl Drop for SubmissionKey {
 
 // Fields drop in declaration order: unlock before withdrawing the key owner.
 struct SubmissionGuard {
-    _guard: OwnedMutexGuard<()>,
+    steps_drained: OwnedMutexGuard<bool>,
     key: Arc<SubmissionKey>,
 }
 
@@ -364,7 +365,9 @@ impl SubmissionAdmission {
     }
 
     async fn acquire(&self, session: &SessionId) -> TurnResult<SubmissionAdmissionLease> {
-        self.acquire_all(&mut [session]).await
+        self.acquire_without_input(session)
+            .await
+            .map(SubmissionAdmissionLease::for_input)
     }
 
     // Only an already admitted mutation may enter after producer shutdown.
@@ -375,6 +378,7 @@ impl SubmissionAdmission {
     ) -> TurnResult<SubmissionAdmissionLease> {
         self.reserve(|| smallvec::smallvec![self.register(session)])
             .await
+            .map(SubmissionAdmissionLease::for_input)
     }
 
     async fn acquire_pair(
@@ -398,7 +402,7 @@ impl SubmissionAdmission {
         }
         let key = Arc::new(SubmissionKey {
             id: id.clone(),
-            mutex: Arc::new(AsyncMutex::new(())),
+            mutex: Arc::new(AsyncMutex::new(false)),
             registry: Arc::downgrade(&self.sessions),
             maintenance: Mutex::default(),
         });
@@ -426,6 +430,16 @@ impl SubmissionAdmission {
                 .collect()
         })
         .await
+        .map(SubmissionAdmissionLease::for_input)
+    }
+
+    // These operations cannot enqueue messages.
+    async fn acquire_without_input(
+        &self,
+        session: &SessionId,
+    ) -> TurnResult<SubmissionAdmissionLease> {
+        self.acquire_keys(|| smallvec::smallvec![self.register(session)])
+            .await
     }
 
     async fn acquire_resident(
@@ -502,7 +516,10 @@ impl SubmissionAdmission {
                 deadline = Instant::now() + DURABILITY_WAIT_TIMEOUT;
                 guard
             };
-            guards.push(SubmissionGuard { _guard: guard, key });
+            guards.push(SubmissionGuard {
+                steps_drained: guard,
+                key,
+            });
         }
         rsi_counters::observe!(Budgets);
         let slot = Self::before_deadline(
@@ -543,6 +560,22 @@ struct SubmissionAdmissionLease {
 }
 
 impl SubmissionAdmissionLease {
+    fn for_input(mut self) -> Self {
+        for guard in &mut self.guards {
+            *guard.steps_drained = false;
+        }
+        self
+    }
+
+    fn steps_drained(&mut self, id: &SessionId) -> &mut bool {
+        &mut self
+            .guards
+            .iter_mut()
+            .find(|guard| guard.key.id == *id)
+            .expect("admitted Session")
+            .steps_drained
+    }
+
     fn key(&self, id: &SessionId) -> &Arc<SubmissionKey> {
         &self
             .guards

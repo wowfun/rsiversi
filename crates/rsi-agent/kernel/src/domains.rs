@@ -99,7 +99,7 @@ impl AgentKernel {
         let admission = self
             .inner
             .submission_admission
-            .acquire(claim.session_id())
+            .acquire_without_input(claim.session_id())
             .await?;
         let composition = self.composition(claim)?;
         request.proposals.sort_by(|left, right| {

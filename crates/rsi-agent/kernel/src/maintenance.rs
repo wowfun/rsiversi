@@ -50,7 +50,7 @@ pub(super) async fn begin_callback(
     if key.maintenance.lock().expect("maintenance lock").is_some() {
         return Err(TurnError::SessionBusy);
     }
-    if !driver_idle(kernel, id).await? {
+    if !matches!(driver(kernel, id).await?, Driver::Idle) {
         return Err(TurnError::SessionBusy);
     }
     let stop = admission.closed.child_token();
@@ -85,12 +85,20 @@ pub(super) async fn wait_idle(kernel: &AgentKernel, id: &SessionId) -> TurnResul
         }
         let mut changes = kernel.inner.session_changes.session(id);
         let finished = {
-            let admission = kernel.inner.submission_admission.acquire(id).await?;
+            let admission = kernel
+                .inner
+                .submission_admission
+                .acquire_without_input(id)
+                .await?;
             let finished = admission
                 .key(id)
                 .with_callback(|callback| callback.finished.clone());
-            if finished.is_none() && driver_idle(kernel, id).await? {
-                return Ok(());
+            if finished.is_none() {
+                match driver(kernel, id).await? {
+                    Driver::Idle => return Ok(()),
+                    Driver::Live => continue,
+                    Driver::Waking => {}
+                }
             }
             finished
         };
@@ -102,14 +110,37 @@ pub(super) async fn wait_idle(kernel: &AgentKernel, id: &SessionId) -> TurnResul
     }
 }
 
-// The caller holds this Session's submission admission. A draft has no Store row.
-pub(super) async fn driver_idle(kernel: &AgentKernel, id: &SessionId) -> TurnResult<bool> {
-    kernel.flush_resident_admitted(id).await?;
-    match kernel.inner.store.read_inbox_control_state(id, false).await {
-        Ok(state) => {
-            Ok(!state.has_open_turn && !state.has_active_activation && !state.has_waking_message)
+enum Driver {
+    Live,
+    Waking,
+    Idle,
+}
+
+// Check again under submission admission. A Turn may have opened while we queued.
+async fn driver(kernel: &AgentKernel, id: &SessionId) -> TurnResult<Driver> {
+    let wait = {
+        let state = lock_state(&kernel.inner);
+        match state.sessions.get(id) {
+            Some(session) if session.has_open_turn() && session.permanent_flush_error.is_none() => {
+                return Ok(Driver::Live);
+            }
+            Some(session) => Some(DurabilityWait::tail(session)?),
+            None => None,
         }
-        Err(StoreError::NotFound(_)) => Ok(true),
+    };
+    if let Some(wait) = wait {
+        kernel
+            .wait_for_durable(wait)
+            .await
+            .map_err(turn_kernel_error)?;
+    }
+    match kernel.inner.store.read_inbox_control_state(id, false).await {
+        Ok(state)
+            if state.has_open_turn || state.has_active_activation || state.has_waking_message =>
+        {
+            Ok(Driver::Waking)
+        }
+        Ok(_) | Err(StoreError::NotFound(_)) => Ok(Driver::Idle),
         Err(error) => Err(turn_store_error(error)),
     }
 }
@@ -170,7 +201,10 @@ pub(super) fn reserve(
         if key.maintenance.lock().expect("maintenance lock").is_some() {
             return Err(TurnError::Capacity);
         }
-        guards.push(SubmissionGuard { _guard: guard, key });
+        guards.push(SubmissionGuard {
+            steps_drained: guard,
+            key,
+        });
     }
     {
         let state = lock_state(&kernel.inner);

@@ -92,9 +92,11 @@ reopen model admission.
 A live nonterminal Turn proves the driver is busy. An idle waiter follows
 its existing flush notifications, including permanent failure, without
 taking submission admission or forcing an append on intermediate progress.
-Only the indexed control check under submission admission establishes
-idleness. Subscribe before that check and follow activation cleanup and
-waking input until one idle cut is observed. Idle waiting never polls,
+A waiter queued behind a new Turn follows the same live progress once
+admitted. Its observation leaves the drained Step queue intact. Only the
+indexed control check under submission admission establishes idleness.
+Subscribe before that check and follow activation cleanup and waking input
+until one idle cut is observed. Idle waiting never polls,
 loads a composition, reads message bodies or captures an Agent subtree.
 Dropping a waiter releases its subscription. Shutdown ends pending waits.
 
@@ -103,7 +105,8 @@ latest one covered by input preparation. The latter sets the historical
 read boundary for [contributions](../composition-protocol/README.md).
 Neither cursor outlives the resident Turn.
 
-At a model Step boundary, Kernel requests the next-Step mailbox directly.
+At a model Step boundary, Kernel selects the next-Step mailbox directly
+unless the same admission key still records a complete drain.
 Earlier next-Turn payloads cannot consume its page or hide a pending steer.
 Direct waits observe the first pending next-Step source through the metadata-only
 mailbox summary. Only foreground program waits need the selected identities.
@@ -1032,6 +1035,14 @@ Safe-boundary mailbox entry returns zero for ending, cancelled or budget-exhaust
 Turns even after their last Step closes. Terminal settlement promotes pending
 completion notifications and bound Human Steer messages; explicit NextStep
 messages remain non-waking for a future Step.
+
+A successful wake or Step claim consumes every pending NextStep message.
+The existing Session admission mutex records that the Step queue was drained.
+Step checks, contribution reads and Fact or domain publications can reuse
+this result after acquiring the same mutex in FIFO order. Every admission
+that can add input clears it before handing out the guard, including
+parent, command and retained work.
+New keys start unknown. A failed or cancelled claim never certifies a drain.
 
 While holding the recipient's submission admission, the Kernel selects
 the open message Turn from its resident Session. Recovery resolves every

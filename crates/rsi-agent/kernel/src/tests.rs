@@ -829,6 +829,10 @@ async fn a_durable_prefix_does_not_request_another_worker_scan() {
 async fn idle_wait_follows_live_progress_without_forcing_a_flush() {
     let (kernel, header, pin) = session_fixture("live-idle").await;
     let id = header.session_id();
+    let submissions = &kernel.inner.submission_admission;
+    let mut activation = submissions.acquire(id).await.unwrap();
+    let mut queued = std::pin::pin!(kernel.wait_idle(id));
+    assert!(futures_util::poll!(&mut queued).is_pending());
     let turn_id = TurnId::new("waiting").unwrap();
     let mut session = fresh_session(&kernel, header.clone(), pin);
     let fact = accepted_fact(1, &turn_id);
@@ -843,12 +847,22 @@ async fn idle_wait_follows_live_progress_without_forcing_a_flush() {
         .insert(id.clone(), session);
 
     let requested = kernel.inner.flush_requested.notified();
+    *activation.steps_drained(id) = true;
+    drop(activation);
+    assert!(futures_util::poll!(&mut queued).is_pending());
+    assert!(
+        futures_util::poll!(std::pin::pin!(kernel.inner.flush_requested.notified())).is_pending()
+    );
+    let mut step = submissions.acquire_without_input(id).await.unwrap();
+    assert!(*step.steps_drained(id));
+    drop(step);
     let mut idle = std::pin::pin!(kernel.wait_idle(id));
     assert!(futures_util::poll!(&mut idle).is_pending());
     assert!(futures_util::poll!(std::pin::pin!(requested)).is_pending());
 
     kernel.complete_flush(id, Err(StoreError::Corrupt("lost writer".into())));
     assert!(matches!(idle.await, Err(TurnError::Flush(_))));
+    assert!(matches!(queued.await, Err(TurnError::Flush(_))));
 }
 
 #[tokio::test]
@@ -1205,6 +1219,27 @@ async fn resident_turn_reuses_its_admission_key_without_holding_a_slot() {
     assert!(admission.sessions.lock().unwrap().is_empty());
 }
 
+#[tokio::test]
+async fn queued_step_check_waits_for_input_to_either_session_in_a_pair() {
+    let admission = SubmissionAdmission::new();
+    let child = SessionId::new("child").unwrap();
+    let parent = SessionId::new("parent").unwrap();
+    let key = admission.register(&parent);
+    let mut first = admission.acquire_resident(Arc::clone(&key)).await.unwrap();
+    *first.steps_drained(&parent) = true;
+    let input = admission.acquire_pair(&child, Some(&parent));
+    tokio::pin!(input);
+    assert!(futures_util::poll!(&mut input).is_pending());
+    let next = admission.acquire_resident(key);
+    tokio::pin!(next);
+    assert!(futures_util::poll!(&mut next).is_pending());
+    drop(first);
+    let writer = input.await.unwrap();
+    assert!(futures_util::poll!(&mut next).is_pending());
+    drop(writer);
+    assert!(!*next.await.unwrap().steps_drained(&parent));
+}
+
 #[tokio::test(start_paused = true)]
 async fn close_releases_a_multi_key_waiter_before_granting_a_newly_free_slot() {
     let admission = SubmissionAdmission::new();
@@ -1496,7 +1531,7 @@ fn retired_submission_key_cannot_remove_its_replacement() {
     }
     let replacement = Arc::new(SubmissionKey {
         id: id.clone(),
-        mutex: Arc::new(AsyncMutex::new(())),
+        mutex: Arc::new(AsyncMutex::new(false)),
         registry: Arc::downgrade(&admission.sessions),
         maintenance: Mutex::default(),
     });

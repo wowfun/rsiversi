@@ -313,6 +313,12 @@ async fn contributions_read_only_prepared_human_history_missing_from_their_curso
         .unwrap()
         .unwrap();
     assert!(claim.initial_activation());
+    assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 0);
+    assert_eq!(
+        store.mailbox.claim_selections.load(Ordering::Relaxed),
+        0,
+        "the wake consumed every Step input"
+    );
     tool_origin::prepare_claimed_inputs(&kernel, &claim).await;
     kernel.release(&claim).unwrap();
     let claim = kernel
@@ -321,8 +327,20 @@ async fn contributions_read_only_prepared_human_history_missing_from_their_curso
         .unwrap()
         .unwrap();
     assert!(!claim.initial_activation());
+    assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 0);
+    assert_eq!(
+        store.mailbox.claim_selections.load(Ordering::Relaxed),
+        0,
+        "Fact publication adds no input"
+    );
     submit(&kernel, &session, "steer", MessageDelivery::Steer).await;
     assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 1);
+    assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 0);
+    assert_eq!(
+        store.mailbox.claim_selections.load(Ordering::Relaxed),
+        1,
+        "read only for the new steer"
+    );
 
     let context = kernel
         .contribution_context(&claim, Vec::new(), CancellationToken::new())
@@ -366,6 +384,12 @@ async fn contributions_read_only_prepared_human_history_missing_from_their_curso
         .await
         .unwrap();
     assert_eq!(context.prepared_human_seq, pending[0].seq());
+    assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 0);
+    assert_eq!(
+        store.mailbox.claim_selections.load(Ordering::Relaxed),
+        1,
+        "contribution reads add no input"
+    );
     kernel
         .finish_turn(&claim, &TurnOutcome::Completed)
         .await

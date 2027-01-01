@@ -741,15 +741,20 @@ impl TurnExecution for AgentKernel {
             }
             Arc::clone(&session.submission_key)
         };
-        let _admission = self
+        let mut admission = self
             .inner
             .submission_admission
             .acquire_resident(key)
             .await?;
+        let drained = admission.steps_drained(claim.session_id());
+        if *drained {
+            return Ok(0);
+        }
         let scan =
             read_mailbox_selection(&self.inner, claim.session_id(), MailboxSelection::Step).await?;
         let pending = scan.pending;
         if pending.is_empty() {
+            *drained = true;
             return Ok(0);
         }
         self.flush_claim_tail(claim).await?;
@@ -906,6 +911,7 @@ impl TurnExecution for AgentKernel {
             });
             publish_live_watermarks(session);
         }
+        *drained = true;
         Ok(pending.len())
     }
 

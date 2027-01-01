@@ -61,7 +61,10 @@ pub(super) async fn reserve(
     *key.maintenance.lock().expect("maintenance lock") =
         Some(MaintenanceOwner::Compaction(cancellation.clone()));
     let reservation = Arc::new(Reservation {
-        guard: SubmissionGuard { _guard: guard, key },
+        guard: SubmissionGuard {
+            steps_drained: guard,
+            key,
+        },
         cancellation,
     });
     kernel.flush_resident_admitted(id).await?;

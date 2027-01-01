@@ -130,7 +130,7 @@ impl AgentKernel {
         let admission = self
             .inner
             .submission_admission
-            .acquire(claim.session_id())
+            .acquire_without_input(claim.session_id())
             .await?;
         let (snapshot, wait) = {
             let state = lock_state(&self.inner);
