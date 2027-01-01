@@ -12,10 +12,7 @@ use rsi_process::{
 use rsi_tools_protocol::{ToolDefinition, ToolResult};
 use serde::Deserialize;
 use serde_json::{Value, value::RawValue};
-use std::sync::{
-    Arc, OnceLock,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
@@ -24,7 +21,15 @@ use rsi_agent_session_protocol::{
     MAXIMUM_PROGRAM_OUTSTANDING_CALLS, MAXIMUM_PROGRAM_RESULT_BYTES as MAXIMUM_RESULT,
 };
 
-type CompletionSender = watch::Sender<Option<Result<Value, ProgramError>>>;
+#[derive(Debug)]
+pub(crate) struct Outcome {
+    result: Result<Arc<Value>, ProgramError>,
+    cancelled: bool,
+    stderr: Option<rsi_process::ProcessRead>,
+}
+
+type CompletionSender = watch::Sender<Option<Outcome>>;
+type OutcomeReceiver = watch::Receiver<Option<Outcome>>;
 type Scope = (
     Arc<rsi_agent_turn_protocol::ProgramScope>,
     rsi_sandbox::EnforcementStamp,
@@ -69,7 +74,7 @@ impl JobProducer for Producer {
                 spawning: None,
                 process: None,
                 calls: FuturesUnordered::new(),
-                completion: Completion(Some(completion)),
+                completion,
             },
             self.tasks.clone(),
         );
@@ -87,9 +92,7 @@ impl JobProducer for Producer {
 pub(crate) struct Control {
     pub start: CancellationToken,
     pub cancel: CancellationToken,
-    pub outcome: watch::Receiver<Option<Result<Value, ProgramError>>>,
-    cancelled_at_settlement: AtomicBool,
-    stderr: OnceLock<rsi_process::ProcessRead>,
+    pub outcome: OutcomeReceiver,
 }
 impl Control {
     pub fn channel(cancel: CancellationToken) -> (Arc<Self>, CompletionSender) {
@@ -98,16 +101,26 @@ impl Control {
             start: CancellationToken::new(),
             cancel,
             outcome,
-            cancelled_at_settlement: AtomicBool::new(false),
-            stderr: OnceLock::new(),
         });
         (control, completion)
+    }
+    pub fn stderr_end(&self) -> u64 {
+        self.outcome
+            .borrow()
+            .as_ref()
+            .and_then(|o| o.stderr.as_ref())
+            .map_or(0, |r| r.next_offset)
     }
 }
 #[async_trait]
 impl JobControl for Control {
     fn read(&self, stream: JobStream, offset: u64) -> rsi_jobs::Result<JobOutputRead> {
-        let Some(output) = self.stderr.get().filter(|_| stream == JobStream::Stderr) else {
+        let outcome = self.outcome.borrow();
+        let Some(output) = outcome
+            .as_ref()
+            .and_then(|o| o.stderr.as_ref())
+            .filter(|_| stream == JobStream::Stderr)
+        else {
             return Ok(JobOutputRead {
                 full_output: None,
                 bytes: vec![],
@@ -127,21 +140,25 @@ impl JobControl for Control {
             lossy: offset < output.oldest_offset,
         })
     }
+    fn stream_end(&self, stream: JobStream) -> rsi_jobs::Result<u64> {
+        Ok(if stream == JobStream::Stderr {
+            self.stderr_end()
+        } else {
+            0
+        })
+    }
     fn cancel(&self) {
         self.cancel.cancel();
     }
     async fn wait(&self) -> rsi_jobs::Result<JobTerminal> {
         let mut outcome = self.outcome.clone();
         let settled = outcome.wait_for(Option::is_some).await;
-        let result = settled
-            .as_ref()
-            .ok()
-            .and_then(|slot| slot.as_ref())
-            .map_or(Err(&ProgramError::OutcomeUnknown), Result::as_ref);
+        let published = settled.as_deref().ok().and_then(Option::as_ref);
+        let result = published.map_or(Err(&ProgramError::OutcomeUnknown), |o| o.result.as_ref());
         Ok(JobTerminal {
             status: if matches!(result, Err(ProgramError::OutcomeUnknown)) {
                 JobStatus::OutcomeUnknown
-            } else if self.cancelled_at_settlement.load(Ordering::Acquire) {
+            } else if published.is_some_and(|o| o.cancelled) {
                 JobStatus::Cancelled
             } else if result.is_ok() {
                 JobStatus::Completed
@@ -156,18 +173,16 @@ impl JobControl for Control {
         })
     }
 }
-pub(crate) async fn wait_result(
-    mut result: watch::Receiver<Option<Result<Value, ProgramError>>>,
-) -> Result<Value, ProgramError> {
-    loop {
-        if let Some(value) = result.borrow_and_update().clone() {
-            return value;
-        }
-        result
-            .changed()
-            .await
-            .map_err(|_| ProgramError::OutcomeUnknown)?;
-    }
+pub(crate) async fn wait_result(mut outcome: OutcomeReceiver) -> Result<Arc<Value>, ProgramError> {
+    let settled = outcome
+        .wait_for(Option::is_some)
+        .await
+        .map_err(|_| ProgramError::OutcomeUnknown)?;
+    settled
+        .as_ref()
+        .expect("waited for settlement")
+        .result
+        .clone()
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -219,20 +234,6 @@ struct ProgramOutput {
     bindings: Option<(Scope, Box<RawValue>)>,
 }
 
-struct Completion(Option<CompletionSender>);
-impl Completion {
-    fn publish(&mut self, result: Result<Value, ProgramError>) {
-        if let Some(sender) = self.0.take() {
-            sender.send_replace(Some(result));
-        }
-    }
-}
-impl Drop for Completion {
-    fn drop(&mut self) {
-        self.publish(Err(ProgramError::OutcomeUnknown));
-    }
-}
-
 // Resource slots live outside the caught/abortable driver. A dropped driver
 // transfers them, including a move-only pending spawn, without replaying work.
 struct Execution {
@@ -241,7 +242,7 @@ struct Execution {
     process: Option<ManagedDuplexProcess>,
     rpc_cancel: CancellationToken,
     calls: Calls,
-    completion: Completion,
+    completion: CompletionSender,
 }
 impl Execution {
     async fn drive(
@@ -295,6 +296,7 @@ impl Execution {
             merge_error(&mut result, error);
         }
         result = drain_calls(&mut self.calls, result).await;
+        let mut stderr = None;
         if let Some(process) = &self.process {
             if let Err(error) =
                 contain(async { process.wait_settlement().await.map_err(ProgramError::from) }).await
@@ -302,9 +304,7 @@ impl Execution {
                 merge_error(&mut result, error);
             }
             match contain_sync(|| process.stderr().read_from(0)) {
-                Ok(Ok(read)) => {
-                    let _ = self.control.stderr.set(read);
-                }
+                Ok(Ok(read)) => stderr = Some(read),
                 // A panic violates the Process boundary even though ordinary stderr
                 // read errors only lose diagnostics; script success is still provisional.
                 Err(error) => merge_error(&mut result, error),
@@ -312,17 +312,19 @@ impl Execution {
             }
         }
         let cancelled = self.control.cancel.is_cancelled();
-        self.control
-            .cancelled_at_settlement
-            .store(cancelled, Ordering::Release);
-        self.completion.publish(result.and_then(|output| {
+        let result = result.and_then(|output| {
             if cancelled {
                 return Err("program cancelled".into());
             }
             if let Some(((scope, stamp), bindings)) = output.bindings {
                 scope.store(stamp, bindings);
             }
-            Ok(output.value)
+            Ok(Arc::new(output.value))
+        });
+        self.completion.send_replace(Some(Outcome {
+            result,
+            cancelled,
+            stderr,
         }));
     }
 }

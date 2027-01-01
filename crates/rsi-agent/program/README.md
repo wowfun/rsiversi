@@ -23,9 +23,14 @@ SSH uses the target's configured selector and environment.
 [Jobs request](../../rsi-jobs/core/README.md) transfers the reviewed plan
 and completion sender to one execution. Its spawn future stays unpolled until
 the caller opens the start latch. Cancellation before that point launches
-no worker. After settlement the shared control retains the result and bounded
-stderr tail. The script, tool definitions, RPC handler and scope belong only
-to the execution and its admitted calls.
+no worker. One publication settles the result, cancellation decision and
+bounded stderr tail for all observers. Losing the publisher without settlement
+leaves the outcome unknown. Result readers share the same JSON value. The
+coordinator reports the Job at the stderr end cursor and releases its control
+before transferring the value into the Tool result. Readers asking for actual
+diagnostics still receive the retained bytes at whole-stream offsets. The
+script, tool definitions, RPC handler and scope belong only to the execution
+and its admitted calls.
 
 Node starts with `--max-old-space-size=512`. This limits V8 old space, without imposing a
 whole-process memory limit. The VM supplies a scoped REPL for a single Agent. Top-level bindings with

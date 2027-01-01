@@ -3,7 +3,10 @@ use rsi_process::DuplexRead;
 use serde_json::json;
 use std::{
     collections::VecDeque,
-    sync::{Mutex, atomic::AtomicUsize},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 #[tokio::test]
@@ -228,12 +231,7 @@ impl rsi_process::DuplexControl for ControlledProcess {
     }
 }
 
-fn owned_execution(
-    tasks: &tokio_util::task::TaskTracker,
-) -> (
-    ExecutionGuard,
-    watch::Receiver<Option<Result<Value, ProgramError>>>,
-) {
+fn owned_execution(tasks: &tokio_util::task::TaskTracker) -> (ExecutionGuard, OutcomeReceiver) {
     let (control, sender) = Control::channel(CancellationToken::new());
     let receiver = control.outcome.clone();
     let execution = Execution {
@@ -242,7 +240,7 @@ fn owned_execution(
         spawning: None,
         process: None,
         calls: Calls::new(),
-        completion: Completion(Some(sender)),
+        completion: sender,
     };
     (ExecutionGuard::new(execution, tasks.clone()), receiver)
 }
@@ -252,6 +250,62 @@ fn provisional_output() -> ProgramOutput {
         value: json!(42),
         bindings: None,
     }
+}
+
+#[tokio::test]
+async fn settled_result_readers_share_the_same_json() {
+    let tasks = tokio_util::task::TaskTracker::new();
+    let (mut guard, receiver) = owned_execution(&tasks);
+    let mut state = guard.state.take().unwrap();
+    let output = ProgramOutput {
+        value: json!([{"x": 1}]),
+        bindings: None,
+    };
+    state.settle(Ok(output)).await;
+    let first = wait_result(receiver.clone()).await.unwrap();
+    let second = wait_result(receiver).await.unwrap();
+    assert!(Arc::ptr_eq(&first, &second));
+    drop(second);
+    drop(state);
+    assert_eq!(Arc::try_unwrap(first).unwrap(), json!([{"x":1}]));
+}
+
+#[test]
+fn reporting_at_the_end_skips_stderr_without_losing_whole_stream_offsets() {
+    let (control, completion) = Control::channel(CancellationToken::new());
+    completion.send_replace(Some(Outcome {
+        result: Ok(Arc::new(json!(42))),
+        cancelled: false,
+        stderr: Some(rsi_process::ProcessRead {
+            bytes: b"tail".to_vec(),
+            oldest_offset: 40,
+            next_offset: 44,
+            lossy: true,
+            full_output: None,
+        }),
+    }));
+    assert_eq!(control.stream_end(JobStream::Stdout).unwrap(), 0);
+    assert_eq!(control.stream_end(JobStream::Stderr).unwrap(), 44);
+    let report = control
+        .read(JobStream::Stderr, control.stderr_end())
+        .unwrap();
+    assert!(report.bytes.is_empty() && !report.lossy);
+    assert_eq!((report.oldest_offset, report.next_offset), (40, 44));
+    assert_eq!(control.read(JobStream::Stderr, 41).unwrap().bytes, b"ail");
+}
+
+#[tokio::test]
+async fn losing_the_publisher_settles_both_observers_as_unknown() {
+    let (control, completion) = Control::channel(CancellationToken::new());
+    drop(completion);
+    assert_eq!(
+        control.wait().await.unwrap().status,
+        JobStatus::OutcomeUnknown
+    );
+    assert_eq!(
+        wait_result(control.outcome.clone()).await,
+        Err(ProgramError::OutcomeUnknown)
+    );
 }
 
 #[tokio::test]
@@ -284,7 +338,13 @@ async fn settlement_preserves_execution_failure_and_still_escalates_uncertainty(
 #[tokio::test]
 async fn settlement_distinguishes_diagnostic_errors_from_process_boundary_failure() {
     for (capture_failure, panic_termination, fail_settlement, initial_unknown, expected) in [
-        (Some(CaptureFailure::Io), false, false, false, Ok(json!(42))),
+        (
+            Some(CaptureFailure::Io),
+            false,
+            false,
+            false,
+            Ok(Arc::new(json!(42))),
+        ),
         (
             Some(CaptureFailure::Panic),
             false,
@@ -386,7 +446,7 @@ async fn repl_bindings_and_value_require_successful_uncancelled_settlement() {
         tasks.wait().await;
         assert_eq!(control.wait().await.unwrap().status, status);
         if status == JobStatus::Completed {
-            assert_eq!(result, Ok(json!(42)));
+            assert_eq!(result, Ok(Arc::new(json!(42))));
             assert_eq!(scope.take(&stamp).unwrap().get(), r#"{"answer":42}"#);
         } else {
             assert!(result.is_err());

@@ -426,7 +426,7 @@ replies.every((row, i) => !row.is_error && row.value.i === i && row.value.text =
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(result, json!(true));
+    assert_eq!(*result, json!(true));
     drop(program);
     fixture.close().await;
 }
@@ -441,7 +441,7 @@ async fn stderr_tail_keeps_whole_stream_coordinates() {
         )
         .await;
     program.start().unwrap();
-    assert_eq!(program.result().await.unwrap(), json!(42));
+    assert_eq!(*program.result().await.unwrap(), json!(42));
     let read = fixture
         .jobs
         .wait(&fixture.scope, program.job_id(), 0, 0)
@@ -519,11 +519,11 @@ async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
         )
         .await;
     first.start().unwrap();
-    assert_eq!(first.result().await.unwrap(), 1);
+    assert_eq!(*first.result().await.unwrap(), 1);
     fixture.workspace = tempfile::tempdir().unwrap();
     let mut moved = fixture.prepare("typeof retained", gate.clone()).await;
     moved.start().unwrap();
-    assert_eq!(moved.result().await.unwrap(), "undefined");
+    assert_eq!(*moved.result().await.unwrap(), "undefined");
     assert_eq!(gate.effects.load(Ordering::SeqCst), 1);
 
     let mut program = fixture
@@ -558,7 +558,7 @@ async fn cancellation_joins_admitted_rpc_and_process_before_terminal() {
     assert!(program.result().await.is_err());
     let mut next = fixture.prepare("typeof partial", gate.clone()).await;
     next.start().unwrap();
-    assert_eq!(next.result().await.unwrap(), "undefined");
+    assert_eq!(*next.result().await.unwrap(), "undefined");
     assert_eq!(gate.effects.load(Ordering::SeqCst), 2);
     fixture.close().await;
 }
@@ -708,7 +708,7 @@ async fn actual_node_can_catch_known_rpc_refusals_and_return_a_curated_result() 
             .await;
         program.start().unwrap();
         assert_eq!(
-            tokio::time::timeout(Duration::from_secs(5), program.result())
+            *tokio::time::timeout(Duration::from_secs(5), program.result())
                 .await
                 .unwrap()
                 .unwrap(),
@@ -883,6 +883,6 @@ async fn old_space_exhaustion_reaps_worker_and_preserves_the_host() {
         .prepare("const n: number = 40; n + 2", Arc::new(Echo))
         .await;
     next.start().unwrap();
-    assert_eq!(next.result().await.unwrap(), 42);
+    assert_eq!(*next.result().await.unwrap(), 42);
     fixture.close().await;
 }

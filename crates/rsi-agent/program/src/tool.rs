@@ -217,7 +217,11 @@ impl ToolExecutor for Tool {
             () = tokio::time::sleep(Duration::from_millis(timeout_ms)) => program.cancel_with("program deadline exceeded").await,
             result = program.result() => result,
         };
-        let reported = self.jobs.wait(scope, program.job_id(), 0, 0).await;
+        let reported = self
+            .jobs
+            .wait(scope, program.job_id(), 0, program.control.stderr_end())
+            .await;
+        drop(program);
         if result == Err(ProgramError::OutcomeUnknown)
             || matches!(&reported, Ok(read) if read.job.status == rsi_jobs::JobStatus::OutcomeUnknown)
             || matches!(&reported, Err(rsi_jobs::JobsError::OutcomeUnknown))
@@ -226,7 +230,7 @@ impl ToolExecutor for Tool {
         }
         reported.map_err(|error| ToolError::Execution(error.to_string()))?;
         match result {
-            Ok(value) => ToolResult::new(value, vec![], false),
+            Ok(value) => ToolResult::new(Arc::unwrap_or_clone(value), vec![], false),
             Err(error) => ToolResult::new(json!({"error": error.to_string()}), vec![], true),
         }
     }

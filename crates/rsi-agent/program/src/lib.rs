@@ -181,19 +181,19 @@ impl AdmittedProgram {
     pub fn cancel(&self) {
         self.control.cancel.cancel();
     }
-    pub(crate) async fn cancel_with(&self, reason: &str) -> Result<Value, ProgramError> {
+    pub(crate) async fn cancel_with(&self, reason: &str) -> Result<Arc<Value>, ProgramError> {
         self.cancel();
         match self.result().await {
             Err(ProgramError::OutcomeUnknown) => Err(ProgramError::OutcomeUnknown),
             _ => Err(reason.into()),
         }
     }
-    /// Waits for RPC and process settlement and their bounded result/diagnostic.
+    /// Joins RPC and process settlement. All readers share the bounded result.
     /// A non-cooperative handler can retain settlement after process termination.
     ///
     /// # Errors
     /// Reports script, protocol, cancellation or process-settlement failure.
-    pub async fn result(&self) -> Result<Value, ProgramError> {
+    pub async fn result(&self) -> Result<Arc<Value>, ProgramError> {
         runtime::wait_result(self.control.outcome.clone()).await
     }
 }
