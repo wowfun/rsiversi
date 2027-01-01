@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 #[derive(Debug)]
 pub(super) struct Definitions {
     source: Arc<dyn WorkspaceContext>,
-    inline: Arc<BTreeMap<String, DelegationRole>>,
+    inline: Arc<[DelegationRole]>,
     mentions: MentionHistory,
 }
 const INLINE_SOURCE: &str = "inline role configuration";
@@ -46,7 +46,7 @@ fn source_error(value: WorkspaceContextError) -> ContributionError {
 impl Definitions {
     pub(super) fn install(
         plan: &ActivationPlan,
-        inline: Arc<BTreeMap<String, DelegationRole>>,
+        inline: Arc<[DelegationRole]>,
     ) -> rsi_meta::Result<Arc<Self>> {
         let source = Arc::new(Self {
             source: plan.local::<WorkspaceContextContract>()?,
@@ -99,7 +99,7 @@ impl Definitions {
                 coordinates,
                 execution,
                 id,
-                &self.inline.keys().cloned().collect(),
+                &self.inline.iter().map(|role| role.name.clone()).collect(),
                 stop,
             )
             .await
@@ -130,7 +130,8 @@ impl Definitions {
                 model: entry.seed.and_then(|seed| seed.model),
             })
             .collect();
-        for (name, role) in self.inline.iter() {
+        for role in self.inline.iter() {
+            let name = &role.name;
             if id.is_some_and(|id| name != id) || entries.iter().any(|entry| &entry.name == name) {
                 // The workspace source already reports reserved names as collisions.
                 continue;
@@ -263,12 +264,16 @@ impl SpawnRoleResolver for Definitions {
                 TurnError::Invalid(format!("{}: {}", entry.source, entry.description))
             });
         }
-        let role = self.inline.get(&reference.name).ok_or_else(|| {
-            TurnError::Invalid(format!(
-                "agent '{}' is absent from the current catalog",
-                reference.name
-            ))
-        })?;
+        let role = self
+            .inline
+            .iter()
+            .find(|role| role.name == reference.name)
+            .ok_or_else(|| {
+                TurnError::Invalid(format!(
+                    "agent '{}' is absent from the current catalog",
+                    reference.name
+                ))
+            })?;
         let mut hash = Sha256::new();
         serde_json::to_writer(&mut hash, role)
             .expect("a validated inline role serializes to an infallible digest writer");
@@ -549,7 +554,7 @@ mod tests {
                 )
                 .unwrap(),
             ),
-            inline: Arc::new(BTreeMap::new()),
+            inline: Arc::default(),
             mentions: MentionHistory::default(),
         };
         let fact = rsi_agent_session_protocol::SessionFact::new(
@@ -769,22 +774,14 @@ mod tests {
         let definitions = Definitions {
             mentions: MentionHistory::default(),
             source: source.clone(),
-            inline: Arc::new(
-                (0..32)
-                    .map(|index| {
-                        let name = format!("inline-{index}");
-                        (
-                            name.clone(),
-                            DelegationRole {
-                                name,
-                                persona: Some(format!("private persona {index}")),
-                                allow: None,
-                                deny: BTreeSet::new(),
-                            },
-                        )
-                    })
-                    .collect(),
-            ),
+            inline: (0..32)
+                .map(|index| DelegationRole {
+                    name: format!("inline-{index}"),
+                    persona: Some(format!("private persona {index}")),
+                    allow: None,
+                    deny: BTreeSet::new(),
+                })
+                .collect(),
         };
         let entries = definitions
             .load(header.coordinates(), None, None, CancellationToken::new())
@@ -826,7 +823,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(seed.reference, reference);
-        assert_eq!(seed.role, definitions.inline["inline-2"]);
+        assert_eq!(seed.role, definitions.inline[2]);
         assert_eq!(
             seed.sha256,
             format!(
@@ -900,18 +897,13 @@ mod tests {
         let collision = Definitions {
             mentions: MentionHistory::default(),
             source: definitions.source,
-            inline: Arc::new(
-                [(
-                    "role-32".into(),
-                    DelegationRole {
-                        name: "role-32".into(),
-                        persona: None,
-                        allow: None,
-                        deny: BTreeSet::new(),
-                    },
-                )]
-                .into(),
-            ),
+            inline: [DelegationRole {
+                name: "role-32".into(),
+                persona: None,
+                allow: None,
+                deny: BTreeSet::new(),
+            }]
+            .into(),
         };
         let entries = collision
             .load(header.coordinates(), None, None, CancellationToken::new())

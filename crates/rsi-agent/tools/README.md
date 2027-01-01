@@ -32,7 +32,10 @@ named child materializes and hashes an inline seed. Exact-name resolution
 also reads files outside
 that listing. A file/inline collision remains unavailable even outside the file
 listing. Persona text is bounded to
-32 KiB; allow/deny sets each contain at most 64 exact Tool names. Omitted allow
+32 KiB. Each allow or deny set accepts up to 1,024 exact Tool names.
+The Runtime's aggregate prepared-state limit applies to the retained roles,
+including persona and Tool names. A role does not reserve space for absent
+content. Omitted allow
 keeps the current catalog, while an empty allow keeps no ordinary Tools. Unknown
 configured Tool names fail spawn. These restrictions do not grant permissions:
 the canonical workspace, Sandbox and approval policy retain parent inheritance.

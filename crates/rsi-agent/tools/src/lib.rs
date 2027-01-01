@@ -44,12 +44,7 @@ pub struct AgentToolsFactory;
 impl PluginFactory for AgentToolsFactory {
     fn prepare(&self, desired: &ConfigValue) -> rsi_meta::Result<PreparedActivation> {
         let config = parse_config(desired)?;
-        let bytes = serde_json::to_vec(desired)
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
-            .len();
-        // Encoded bytes charge string payloads across configuration and prepared roles.
-        // The per-role allowance is for bounded container overhead, not persona text.
-        let retained = config.roles.len() * 16 * 1024 + bytes * 3;
+        let retained = config.retained_bytes();
         let markdown = config.markdown_agents;
         let mut prepared = PreparedActivation::unchanged_with_state(config, retained)
             .requiring_local::<ToolRegistrarContract>()
@@ -65,7 +60,7 @@ impl PluginFactory for AgentToolsFactory {
 
     async fn activate(&self, mut plan: ActivationPlan) -> rsi_meta::Result<()> {
         let config: PreparedConfig = plan.take_state()?;
-        let roles = Arc::new(config.roles);
+        let roles = config.roles;
         let registrar = plan.local::<ToolRegistrarContract>()?;
         let turns = plan.local::<TurnServiceContract>()?;
         let definitions = if config.markdown_agents {
@@ -110,15 +105,34 @@ struct Config {
     markdown_agents: bool,
 }
 struct PreparedConfig {
-    roles: BTreeMap<String, DelegationRole>,
+    roles: Arc<[DelegationRole]>,
     markdown_agents: bool,
 }
+impl PreparedConfig {
+    fn retained_bytes(&self) -> usize {
+        let mut bytes = size_of::<Self>() + 2 * size_of::<usize>() + size_of_val(&*self.roles);
+        for role in &*self.roles {
+            bytes += role.name.capacity() + role.persona.as_ref().map_or(0, String::capacity);
+            for names in role
+                .allow
+                .iter()
+                .chain([&role.deny])
+                .filter(|set| !set.is_empty())
+            {
+                // Allow a sparse B-tree root and partially filled nodes for the set's Strings.
+                bytes += 512 + 3 * size_of::<String>() * names.len();
+                bytes += names.iter().map(String::capacity).sum::<usize>();
+            }
+        }
+        bytes
+    }
+}
+
 fn parse_config(desired: &Value) -> rsi_meta::Result<PreparedConfig> {
     let config: Config = if desired.is_null() {
         Config::default()
     } else {
-        serde_json::from_value(desired.clone())
-            .map_err(|error| MetaError::InvalidInput(error.to_string()))?
+        Config::deserialize(desired).map_err(|error| MetaError::InvalidInput(error.to_string()))?
     };
     if config.roles.len() > 32 {
         return Err(MetaError::InvalidInput(
@@ -130,14 +144,14 @@ fn parse_config(desired: &Value) -> rsi_meta::Result<PreparedConfig> {
         .into_iter()
         .map(|(name, config)| {
             let role = DelegationRole {
-                name: name.clone(),
+                name,
                 persona: config.persona,
                 allow: config.allow,
                 deny: config.deny,
             };
             role.validate()
                 .map_err(|error| MetaError::InvalidInput(error.to_string()))?;
-            Ok((name, role))
+            Ok(role)
         })
         .collect::<rsi_meta::Result<_>>()?;
     Ok(PreparedConfig {
@@ -148,7 +162,7 @@ fn parse_config(desired: &Value) -> rsi_meta::Result<PreparedConfig> {
 
 #[derive(Debug, Clone)]
 enum SpawnRoles {
-    Inline(Arc<BTreeMap<String, DelegationRole>>),
+    Inline(Arc<[DelegationRole]>),
     Workspace(Arc<definitions::Definitions>),
 }
 #[derive(Debug)]
@@ -167,7 +181,7 @@ struct NativeExecutor {
     turns: Arc<dyn TurnService>,
 }
 
-fn role_schema(roles: &BTreeMap<String, DelegationRole>, markdown: bool) -> Option<Value> {
+fn role_schema(roles: &[DelegationRole], markdown: bool) -> Option<Value> {
     if markdown {
         Some(
             json!({"type":"string","minLength":1,"maxLength":64,"description":"Select an exact name from the available subagents listing or a known Markdown definition. Does not grant permissions."}),
@@ -176,7 +190,7 @@ fn role_schema(roles: &BTreeMap<String, DelegationRole>, markdown: bool) -> Opti
         None
     } else {
         Some(
-            json!({"type":"string","enum":roles.keys().collect::<Vec<_>>(),"description":"Select a configured inline role. Does not grant permissions."}),
+            json!({"type":"string","enum":roles.iter().map(|role| &role.name).collect::<Vec<_>>(),"description":"Select a configured inline role. Does not grant permissions."}),
         )
     }
 }
@@ -204,7 +218,7 @@ fn spawn_schema(role: Option<Value>) -> Value {
 
 fn registrations(
     turns: &Arc<dyn TurnService>,
-    roles: &Arc<BTreeMap<String, DelegationRole>>,
+    roles: &Arc<[DelegationRole]>,
     definitions: Option<&Arc<definitions::Definitions>>,
     models: Arc<dyn LanguageModels>,
 ) -> rsi_tools_protocol::Result<Vec<ToolRegistration>> {
@@ -335,13 +349,16 @@ impl NativeExecutor {
                         resolver: resolver.clone(),
                     })
                 }
-                SpawnRoles::Inline(roles) => {
-                    roles.get(&name).cloned().map(Into::into).ok_or_else(|| {
+                SpawnRoles::Inline(roles) => roles
+                    .iter()
+                    .find(|role| role.name == name)
+                    .cloned()
+                    .map(Into::into)
+                    .ok_or_else(|| {
                         rsi_tools_protocol::ToolError::InvalidInput(
                             "unknown configured role".into(),
                         )
-                    })
-                }
+                    }),
             })
             .transpose()?;
         let id = invocation_id(caller)?;
@@ -672,9 +689,40 @@ fn tool_error(code: &str, message: impl Into<String>) -> rsi_tools_protocol::Res
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn inline_role_admission_charges_the_retained_configuration() {
+        use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
+        let runtime = Runtime::default();
+        let prepare = |count, bytes| {
+            let roles = (0..count)
+                .map(|index| {
+                    (
+                        format!("role-{index}"),
+                        json!({"persona": "x".repeat(bytes)}),
+                    )
+                })
+                .collect::<serde_json::Map<_, _>>();
+            runtime.prepare(
+                ResolvedFactory::linked(
+                    "agent-tools",
+                    "1",
+                    UpdateMode::Replayable,
+                    Arc::new(AgentToolsFactory),
+                ),
+                json!({"markdown_agents": true, "roles": roles}),
+            )
+        };
+        prepare(32, 12).expect("a small full catalog fits the default prepared-state limit");
+        assert!(matches!(prepare(33, 12), Err(MetaError::InvalidInput(_))));
+        assert!(matches!(
+            prepare(9, rsi_agent_session_protocol::MAXIMUM_DELEGATION_PERSONA_BYTES),
+            Err(MetaError::PayloadTooLarge { maximum }) if maximum == runtime.limits().payloads.maximum_prepared_state_bytes
+        ));
+    }
+
     #[test]
     fn role_schema_tracks_the_configured_definition_source() {
-        let empty = BTreeMap::new();
+        let empty = [];
         assert!(role_schema(&empty, false).is_none());
         let inline = parse_config(&json!({"roles":{"review":{}}})).unwrap().roles;
         assert_eq!(
