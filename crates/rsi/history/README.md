@@ -3,7 +3,14 @@
 ProductHistorySearch owns a rebuildable SQLite FTS5 cache in an exclusively leased
 private directory outside the Agent Store root. On Unix, only the trusted first
 absolute path component may be a platform root alias; every suffix component is
-acquired without following links. It consumes the public Store,
+acquired without following links. On Windows the [native filesystem](../../rsi-files/native-fs/README.md)
+creates missing private directories. An existing cache directory must already
+be private, as must an existing database. Hold the directory pin and the
+single-link writer lock through the last
+database operation. The writer lock itself keeps the directory nonempty.
+Reject linked database files before opening or rebuilding the index.
+
+History consumes the public Store,
 [observed history](../../rsi-acp/protocol/README.md), Workspace and References contracts. Kernel, Meta and the
 Agent Store do not own search semantics or the FTS database. The
 [wire contract](../history-api/README.md) owns user-visible bounds and scope.

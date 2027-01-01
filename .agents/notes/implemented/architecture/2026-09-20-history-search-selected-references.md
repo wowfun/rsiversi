@@ -24,6 +24,13 @@ entire selected field regardless of the excerpt. Check workspace scope separatel
 for searching, reading and freezing a reference. Never manufacture native Facts
 from external observations.
 
+An index can contain private conversation text. SQLite opens paths and creates
+its own journals. An exclusive writer lock alone cannot keep the Windows
+directory in place. Use the existing lock as the pin for a private parent so
+the path stays valid without a second guard file. Refuse an unprotected
+pre-existing parent before touching its contents. A configured directory may
+belong to another application.
+
 A native message hit can be older than the loaded sidebar directory.
 Storing its title in FTS would require updating that cache on every rename.
 Waiting for a second client request rendered a raw ID until another network

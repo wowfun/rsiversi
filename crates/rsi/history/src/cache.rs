@@ -6,12 +6,7 @@ use super::{
 use rsi_agent_session_protocol::ReferenceSource;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use sha2::{Digest as _, Sha256};
-use std::{
-    borrow::Cow,
-    collections::BTreeMap,
-    fs::{File, OpenOptions},
-    path::Path,
-};
+use std::{borrow::Cow, collections::BTreeMap, fs::File, path::Path};
 mod query;
 
 const MAXIMUM_PAGES: i64 = 1024 * 1024 * 1024 / 4096;
@@ -28,6 +23,8 @@ struct LeasedCache {
     database: Option<Database>,
     path: PathBuf,
     _lease: File,
+    #[cfg(windows)]
+    directory: rsi_files_native_fs::Directory,
 }
 
 impl std::fmt::Debug for Database {
@@ -489,8 +486,9 @@ fn clear_documents(db: &mut Database, filter: &str, stop: &CancellationToken) ->
         }
     }
 }
-fn private_file(path: &Path) -> Result<File> {
-    let mut options = OpenOptions::new();
+#[cfg(not(windows))]
+fn private_file(path: &Path) -> Result<(File, u64)> {
+    let mut options = std::fs::OpenOptions::new();
     options.read(true).write(true).create(true).truncate(false);
     #[cfg(unix)]
     {
@@ -520,72 +518,116 @@ fn private_file(path: &Path) -> Result<File> {
             return Err(invalid("history cache file ownership mismatch"));
         }
     }
-    Ok(file)
+    Ok((file, metadata.len()))
 }
-fn directory(root: &Path) -> Result<File> {
+
+fn directory(root: &Path) -> Result<LeasedCache> {
     if !root.is_absolute() {
         return Err(invalid("history cache directory must be absolute"));
     }
-    #[cfg(unix)]
-    let _directory =
+    #[cfg(any(unix, windows))]
+    let directory =
         rsi_files_native_fs::create_absolute_directory_no_follow(root).map_err(invalid)?;
-    #[cfg(not(unix))]
-    std::fs::create_dir_all(root).map_err(invalid)?;
-    let metadata = std::fs::symlink_metadata(root).map_err(invalid)?;
-    if !metadata.is_dir() || metadata.file_type().is_symlink() {
-        return Err(invalid("history cache must be a dedicated directory"));
-    }
+    #[cfg(windows)]
+    directory.verify_private().map_err(invalid)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
+        let metadata = directory.dir_metadata().map_err(invalid)?;
         if metadata.uid() != rustix::process::geteuid().as_raw() || metadata.mode() & 0o077 != 0 {
             return Err(invalid("history directory must be private"));
         }
     }
+    #[cfg(not(any(unix, windows)))]
+    std::fs::create_dir_all(root).map_err(invalid)?;
     for item in std::fs::read_dir(root).map_err(invalid)? {
         let item = item.map_err(invalid)?;
+        let name = item.file_name();
         if ![".writer.lock", "history.sqlite3", "history.sqlite3-journal"]
             .iter()
-            .any(|name| item.file_name() == *name)
+            .any(|known| name == *known)
             || !item.file_type().map_err(invalid)?.is_file()
         {
             return Err(invalid("history directory contains unrelated files"));
         }
     }
-    let lease = private_file(&root.join(".writer.lock"))?;
+    #[cfg(windows)]
+    let (lease, directory) = directory
+        .open_pinned_private_lock_file(Path::new(".writer.lock"))
+        .map_err(invalid)?;
+    #[cfg(not(windows))]
+    let (lease, _) = private_file(&root.join(".writer.lock"))?;
     lease.try_lock().map_err(|_| ApiError::Capacity)?;
-    Ok(lease)
+    Ok(LeasedCache {
+        database: None,
+        path: root.join("history.sqlite3"),
+        _lease: lease,
+        #[cfg(windows)]
+        directory,
+    })
 }
-fn open_database(path: &Path) -> Result<(Database, Schema)> {
-    let size = private_file(path)?.metadata().map_err(invalid)?.len();
-    if size > 1024 * 1024 * 1024 {
-        return Err(invalid("history cache exceeds 1 GiB"));
-    }
-    let journal = path.with_file_name("history.sqlite3-journal");
-    let fresh = size == 0 && !journal.try_exists().map_err(invalid)?;
-    let result = open(path).and_then(|connection| {
-        let (meta, schema) = if fresh {
-            (empty_meta()?, Schema::New)
-        } else {
-            (valid(&connection)?, Schema::Installed)
-        };
-        Ok((Database { connection, meta }, schema))
-    });
-    match result {
-        Err(ApiError::Invalid(_)) if !fresh => {
-            // The cache directory lease covers reconstruction of these two derived files.
-            for entry in [&journal, path] {
-                if entry.try_exists().map_err(invalid)? {
-                    drop(private_file(entry)?);
-                    std::fs::remove_file(entry).map_err(invalid)?;
+
+impl LeasedCache {
+    fn file_size(&self, path: &Path) -> Result<u64> {
+        #[cfg(windows)]
+        let size = {
+            use rsi_files_native_fs as fs;
+            let name = Path::new(path.file_name().expect("known History file name"));
+            let file = if path == self.path {
+                match fs::open_relative_private_file_no_follow(&self.directory, name) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        fs::create_relative_private_file_no_follow(&self.directory, name)
+                    }
+                    result => result,
                 }
+            } else {
+                // Journals created by SQLite inherit the private parent's ACL.
+                fs::open_relative_file_read_write_no_follow(&self.directory, name)
             }
-            drop(private_file(path)?);
-            let connection = open(path)?;
-            let meta = empty_meta()?;
-            Ok((Database { connection, meta }, Schema::New))
+            .map_err(invalid)?;
+            let (size, links) = fs::file_length_and_links(&file).map_err(invalid)?;
+            if links != 1 {
+                return Err(invalid("history cache requires a single link"));
+            }
+            size
+        };
+        #[cfg(not(windows))]
+        let (_, size) = private_file(path)?;
+        if size > 1024 * 1024 * 1024 && path == self.path {
+            return Err(invalid("history cache exceeds 1 GiB"));
         }
-        other => other,
+        Ok(size)
+    }
+
+    fn open_database(&self) -> Result<(Database, Schema)> {
+        let path = &self.path;
+        let size = self.file_size(path)?;
+        let journal = path.with_file_name("history.sqlite3-journal");
+        let fresh = size == 0 && !journal.try_exists().map_err(invalid)?;
+        let result = open(path).and_then(|connection| {
+            let (meta, schema) = if fresh {
+                (empty_meta()?, Schema::New)
+            } else {
+                (valid(&connection)?, Schema::Installed)
+            };
+            Ok((Database { connection, meta }, schema))
+        });
+        match result {
+            Err(ApiError::Invalid(_)) if !fresh => {
+                // The cache directory lease covers reconstruction of these two derived files.
+                for entry in [&journal, path] {
+                    if entry.try_exists().map_err(invalid)? {
+                        self.file_size(entry)?;
+                        std::fs::remove_file(entry).map_err(invalid)?;
+                    }
+                }
+                self.file_size(path)?;
+                let connection = open(path)?;
+                let meta = empty_meta()?;
+                Ok((Database { connection, meta }, Schema::New))
+            }
+            other => other,
+        }
     }
 }
 
@@ -762,26 +804,18 @@ impl Cache {
             let directory_path =
                 rsi_files_native_fs::resolve_absolute_root_alias(&directory_path, true)
                     .map_err(invalid)?;
-            let lease = directory(&directory_path)?;
-            let path = directory_path.join("history.sqlite3");
-            let exists = path.try_exists().map_err(invalid)?;
-            let recover = exists
+            let mut owner = directory(&directory_path)?;
+            if owner.path.try_exists().map_err(invalid)?
                 || directory_path
                     .join("history.sqlite3-journal")
                     .try_exists()
-                    .map_err(invalid)?;
-            let database = recover
-                .then(|| {
-                    let (mut db, schema) = open_database(&path)?;
-                    schema.ensure(&mut db)?;
-                    Ok::<_, ApiError>(db)
-                })
-                .transpose()?;
-            Ok::<_, ApiError>(LeasedCache {
-                database,
-                path,
-                _lease: lease,
-            })
+                    .map_err(invalid)?
+            {
+                let (mut db, schema) = owner.open_database()?;
+                schema.ensure(&mut db)?;
+                owner.database = Some(db);
+            }
+            Ok::<_, ApiError>(owner)
         })
         .await
         .map_err(invalid)??;
@@ -824,7 +858,7 @@ impl Cache {
             let result = if let Some(db) = &mut owner.database {
                 apply(db, Schema::Installed)
             } else {
-                let (mut db, schema) = open_database(&owner.path)?;
+                let (mut db, schema) = owner.open_database()?;
                 let result = apply(&mut db, schema);
                 if result.is_ok() {
                     owner.database = Some(db);
@@ -1705,6 +1739,56 @@ mod tests {
         }).await.unwrap();
         cache.close().await;
     }
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_cache_lease_keeps_a_private_directory_in_place_until_close() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cache");
+        let other = root.path().join("moved");
+        let cache = Cache::open(path.clone()).await.unwrap();
+        rsi_files_native_fs::open_absolute_directory_no_follow(&path)
+            .unwrap()
+            .verify_private()
+            .unwrap();
+        assert!(std::fs::rename(&path, &other).is_err());
+        assert!(std::fs::remove_file(path.join(".writer.lock")).is_err());
+        cache.close().await;
+        std::fs::rename(&path, &other).unwrap();
+        Cache::open(other).await.unwrap().close().await;
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_cache_rejects_an_unprotected_parent_before_creating_the_lock() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("unprotected");
+        std::fs::create_dir(&path).unwrap();
+        assert!(Cache::open(path.clone()).await.is_err());
+        assert!(std::fs::read_dir(path).unwrap().next().is_none());
+    }
+
+    #[tokio::test]
+    async fn cache_rejects_a_linked_database_before_recovery() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("cache");
+        let cache = Cache::open(path.clone()).await.unwrap();
+        cache
+            .run(CancellationToken::new(), |_| Ok(()))
+            .await
+            .unwrap();
+        cache.close().await;
+        let sibling = root.path().join("other");
+        let database = path.join("history.sqlite3");
+        std::fs::write(&database, b"keep").unwrap();
+        std::fs::hard_link(&database, &sibling).unwrap();
+        assert!(Cache::open(path.clone()).await.is_err());
+        assert_eq!(std::fs::read(&sibling).unwrap(), b"keep");
+        assert_eq!(
+            std::fs::read(path.join("history.sqlite3")).unwrap(),
+            b"keep"
+        );
+    }
+
     #[tokio::test]
     async fn unused_cache_stays_empty_and_first_read_materializes_one_generation() {
         let root = tempfile::tempdir().unwrap();
