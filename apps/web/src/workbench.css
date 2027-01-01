@@ -4750,7 +4750,6 @@ button:is(.rsi-workspace-chip, .rsi-preset-trigger) span, .rsi-workspace-menu :i
 .rsi-preset-menu:popover-open { display: grid; align-content: start; gap: 2px; padding: 6px; }
 .rsi-preset-menu button { text-align: start; overflow-wrap: anywhere; }
 .rsi-preset-menu button:focus-visible { outline-offset: -2px; }
-.rsi-preset-menu button:disabled { color: var(--rsi-text-muted); cursor: default; }
 .rsi-preset-menu small { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--rsi-text-muted); }
 .rsi-preset-menu [aria-pressed="true"] { background: var(--rsi-surface-muted); }
 [data-slot="conversation.hero.frame"],

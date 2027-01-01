@@ -86,7 +86,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
 
   function refreshOptions() {
     const roster = setup.presetRoster.getSnapshot();
-    options = roster ? visibleModes(roster, chat) : [];
+    options = roster ? visibleModes(roster, "picker", chat) : [];
     unavailable = false;
     if (visible || binding) label();
     if (menu.matches(":popover-open")) {
@@ -114,7 +114,8 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     const roster = setup.presetRoster.getSnapshot();
     const current = selected?.preset_id ?? draft.preset?.id ?? roster?.default;
     const hidden = !setup.store.getSnapshot().allowed || (!!activeSessionId && !selected?.revision)
-      || (visible && !roster && !unavailable) || (options.length === 1 && options[0]!.id === current);
+      || (roster ? !options.length : visible && !unavailable)
+      || (options.length === 1 && options[0]!.id === current);
     if (hidden && picker.contains(doc.activeElement)) editor.focus();
     button.hidden = hidden;
     const mode = options.find(row => row.id === current)
@@ -157,7 +158,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
 
   function offerTip() {
     if (dismissed || yielded.has(controller.store.getSnapshot().draft) || editor.value) return;
-    if (!["ptc","chat"].every(id => options.some(row => row.id === id && row.source === "system" && !row.broken))) {
+    if (!["ptc","chat"].every(id => options.some(row => row.id === id && row.source === "system"))) {
       hideTip();
       return;
     }
@@ -338,10 +339,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       item.dataset.preset = row?.id ?? "";
       item.textContent = row ? row.name ?? row.id : t("preset.default");
       item.setAttribute("aria-pressed", String(row?.id === selectedId));
-      if (row?.broken) {
-        item.disabled = true;
-        item.append(" · " + row.broken);
-      } else if (row?.description) {
+      if (row?.description) {
         item.setAttribute("aria-label", item.textContent);
         item.setAttribute("aria-description", row.description);
         const detail = doc.createElement("small");
@@ -353,16 +351,19 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       };
       return item;
     }
-    const followDefault = binding ? null : choice(null);
-    if (followDefault) menu.append(followDefault);
+    let followDefault: HTMLButtonElement | undefined;
     let selected: HTMLButtonElement | undefined;
     for (const row of options) {
-      if (followDefault && row.id === roster.default) followDefault.append(" · " + (row.name ?? row.id));
+      if (!binding && row.id === roster.default) {
+        followDefault = choice(null);
+        followDefault.append(" · " + (row.name ?? row.id));
+        menu.prepend(followDefault);
+      }
       const item = choice(row);
       menu.append(item);
-      if (row.id === selectedId && !item.disabled) selected = item;
+      if (row.id === selectedId) selected = item;
     }
-    const initial = selected ?? followDefault ?? menu.querySelector<HTMLButtonElement>("button:enabled");
+    const initial = selected ?? followDefault ?? menu.querySelector("button");
     if (initial) {
       initial.autofocus = true;
       if (doc.activeElement === button && menu.matches(":popover-open")) initial.focus();

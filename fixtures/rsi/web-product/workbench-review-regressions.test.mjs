@@ -7797,7 +7797,7 @@ Object.assign(window.__E2E__, {
     const notesPreset = page.getByRole('button', {name:'Notebook',exact:true});
     await notesPreset.waitFor();
     assert.equal(await notesPreset.getAttribute('aria-description'), 'For taking notes');
-    assert(await page.getByRole('button',{name:/broken · Invalid preset source/}).isDisabled());
+    assert.equal(await page.locator(".rsi-preset-menu [data-preset=broken]").count(), 0);
     await page.keyboard.press('ArrowUp');
     assert(await notesPreset.evaluate(el => el === document.activeElement));
     await page.keyboard.press('Home');
@@ -18561,10 +18561,11 @@ async function checkQueuedPreset(context, origin, locale) {
     const stale = await menu.locator('[data-preset="notes"]').elementHandle();
     assert.equal(await reads(), initial, "the queued tip and menu share the pending empty-view roster");
     assert(await tip.isHidden());
+    assert.equal(await menu.locator("[data-preset=broken]").count(),0);
     const checkChoices = async () => assert(await menu.evaluate(el => [...el.querySelectorAll("button")].every(item => {
       const r = item.getBoundingClientRect();
       return item.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));
-    })), "the menu has room for the four choices beside the composer");
+    })), "the menu has room for all choices beside the composer");
     await checkChoices();
     if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"queued-menu-"+locale+".png")});
     await emit(5,0,"ptc");
@@ -18760,6 +18761,31 @@ async function checkSessionModes(context, origin, locale) {
     });
     const hero = page.locator(".rsi-preset-trigger");
     assert(await hero.isHidden());
+    await page.evaluate(() => {
+      window.__E2E__.controller.setup.presetRoster.setState(roster => ({
+        ...roster, presets:[...roster.presets,{id:"private",source:"user",broken:"Unavailable"}],
+      }));
+    });
+    assert(await hero.isHidden(), "a broken source adds no choice to Agent Mode");
+    const rosterForHero = await page.evaluate(() => {
+      const store = window.__E2E__.controller.setup.presetRoster;
+      const saved = store.getSnapshot();
+      store.setState({...saved,default:"private"});
+      return saved;
+    });
+    await hero.press("Enter");
+    const options = page.locator(".rsi-preset-menu:popover-open");
+    assert.equal(await options.getByRole("button").count(),1, "the default shortcut cannot select a broken mode");
+    await options.locator("[data-preset=ptc]").focus();
+    await page.evaluate(() => {
+      window.__E2E__.controller.setup.presetRoster.setState(roster => ({
+        ...roster, presets:roster.presets.filter(p => p.broken),
+      }));
+    });
+    assert(await hero.isHidden());
+    assert(await options.isHidden());
+    assert(await page.locator(".rsi-composer-input").evaluate(el => el === document.activeElement));
+    await page.evaluate(value => window.__E2E__.controller.setup.presetRoster.setState(value),rosterForHero);
     const setChat = enabled => page.evaluate(enabled => window.__E2E__.controller.preferences.setChatEnabled(enabled), enabled);
     await setChat(true);
     await hero.press("Enter");

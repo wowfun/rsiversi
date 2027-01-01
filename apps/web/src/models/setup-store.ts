@@ -22,9 +22,10 @@ export function modeLabel(row: AgentPresetRow) {
     description:systemPresetText(row.id, "description", row.description)};
 }
 
-export function visibleModes(roster: PresetRoster, chatEnabled?: boolean): AgentPresetRow[] {
+export function visibleModes(roster: PresetRoster, surface: "picker" | "settings", chatEnabled?: boolean): AgentPresetRow[] {
   const visible: AgentPresetRow[] = [];
   for (const row of roster.presets) {
+    if (surface === "picker" && row.broken != null) continue;
     if (row.visibility === "hidden" || (row.visibility === "legacy" && !roster.legacy_enabled)) continue;
     if (row.source === "system" && row.id === "chat" && !chatEnabled && roster.default !== "chat") continue;
     visible.push(modeLabel(row));

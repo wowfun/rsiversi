@@ -168,7 +168,7 @@ export function mountPresetSettingsSection(
     let list: HTMLUListElement | undefined;
     let source: AgentPresetRow["source"] | undefined;
     let trigger: HTMLButtonElement | undefined;
-    const rows = visibleModes(catalog, chatEnabled);
+    const rows = visibleModes(catalog, "settings", chatEnabled);
     header.hidden = advanced.hidden && !rows.some(row => row.source === "system");
     for (const row of rows) {
       if (!list || row.source !== source) {

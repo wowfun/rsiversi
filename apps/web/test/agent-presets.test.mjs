@@ -14,14 +14,14 @@ const catalog = {default:"ptc", version:revision(2), legacy_enabled:false, prese
 ]};
 
 test("the Host classifies system and custom modes independently of coding view", () => {
-  const ids = (roster,chat) => visibleModes(roster,chat).map(row => row.id);
+  const ids = (roster,chat) => visibleModes(roster,"picker",chat).map(row => row.id);
   assert.deepEqual(ids(catalog),["ptc"]);
   assert.deepEqual(ids({...catalog,default:"chat"}),["ptc","chat"]);
   assert.deepEqual(ids(catalog,false),["ptc"]);
   assert.deepEqual(ids({...catalog,legacy_enabled:true},true),["ptc","chat","standard"]);
   for (const id of ["standard","minimal","deploy-check","chat","creator"]) {
     const custom = {...system(id), name:"Private mode", source:"user"};
-    assert.equal(visibleModes({...catalog,presets:[custom]})[0],custom);
+    assert.equal(visibleModes({...catalog,presets:[custom]},"picker")[0],custom);
   }
   try {
     for (const [locale,labels] of [
@@ -29,10 +29,17 @@ test("the Host classifies system and custom modes independently of coding view",
       ["zh-CN",["智能体模式","聊天模式","传统模式"]],
     ]) {
       setLocale(locale);
-      assert.deepEqual(visibleModes({...catalog,legacy_enabled:true},true).map(row => row.name),labels);
+      assert.deepEqual(visibleModes({...catalog,legacy_enabled:true},"picker",true).map(row => row.name),labels);
       assert.equal(catalog.presets[0].name,"ptc");
     }
   } finally { setLocale("en"); }
+});
+
+test("only Settings exposes mode sources that cannot start a Session", () => {
+  const broken = {...system("notes"), source:"user", broken:"Invalid preset source"};
+  const roster = {...catalog,presets:[...catalog.presets,broken]};
+  assert.deepEqual(visibleModes(roster,"picker").map(row => row.id), ["ptc"]);
+  assert.equal(visibleModes(roster,"settings").at(-1),broken);
 });
 
 test("the hero, hint and menu share one read and reuse the Host revision after each edit", async () => {

@@ -974,8 +974,12 @@ picker. Hide modes marked hidden. Offer Chat and Legacy modes according
 to Advanced settings, keeping a saved or active choice intelligible.
 Each available description appears below its preset name and is available
 to assistive technologies. Touch targets are at least 44 px high. The up and
-down arrows, Home and End move between available choices and skip broken
-presets. Escape returns focus to the trigger. A new roster or change
+down arrows, Home and End move between available choices. Keep broken
+presets and their diagnostics in Settings. Neither composer offers them
+or shows a picker when the loaded roster has no usable modes.
+Offer the default shortcut only if it names a selectable mode. Keep
+displaying a saved choice even if the mode is no longer offered.
+Escape returns focus to the trigger. A new roster or change
 to Chat visibility retires open choices without changing the draft.
 Use the current roster name for the chosen ID even after a rename. Return
 focus within the picker to its trigger, or to the editor if the trigger
