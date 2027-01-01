@@ -492,21 +492,45 @@ async fn plan_application(binary: Option<std::path::PathBuf>) {
     terminal.absent("/plan").await;
     inspect_plan_projection(&mut terminal, false, "Durable").await;
     assert_eq!(requests.lock().unwrap().len(), 1);
+    if independent {
+        terminal.send(b"inspect addon\r");
+        terminal
+            .until_screen("second addon turn", |screen| {
+                screen.matches("hello from daemon").count() == 2
+            })
+            .await;
+        terminal.until_idle().await;
+    }
     terminal.send(b"\x04");
     terminal.finish().await;
     if independent {
-        assert!(
-            requests.lock().unwrap()[0]
-                .to_string()
-                .contains("Independent workbench A")
-        );
         independent_headless(&fixture);
         let requests = requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert!(requests[1].to_string().contains("Plan mode is enabled"));
-        assert!(requests[1].to_string().contains("Independent workbench A"));
+        let [tui_on, tui_off, headless_on, headless_off] = requests.as_slice() else {
+            panic!(
+                "expected two requests per client, received {}",
+                requests.len()
+            );
+        };
+        assert_addon_catalogs(tui_on, tui_off);
+        assert_addon_catalogs(headless_on, headless_off);
     }
     provider.abort();
+}
+
+fn assert_addon_catalogs(planning: &serde_json::Value, executing: &serde_json::Value) {
+    assert!(planning.to_string().contains("Plan mode is enabled"));
+    let names: Vec<_> = planning["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["function"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["subagent_fork"]);
+    assert!(executing["tools"].as_array().unwrap().iter().any(|tool| {
+        let function = &tool["function"];
+        function["name"] == "fixture_echo" && function["description"] == "Independent workbench A"
+    }));
 }
 
 fn independent_terminal(
@@ -533,37 +557,47 @@ fn independent_terminal(
     )
 }
 fn independent_headless(fixture: &CliFixture) {
-    let output = fixture.assert_success(&[
-        "--profile",
-        "test-headless",
-        "--commands",
-        "--session-id",
-        "addon-headless",
-        "--output",
-        "jsonl",
-    ]);
-    let list = super::commands::result(&output);
-    let descriptor = list["commands"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["name"] == "plan")
-        .unwrap();
-    let command = serde_json::json!({"command":descriptor["id"],"request_id":"headless-plan-on","expected_revision":list["revision"],"arguments":""});
-    let output = fixture.assert_success(&[
-        "--profile",
-        "test-headless",
-        "--command",
-        &command.to_string(),
-        "inspect addon",
-        "--session-id",
-        "addon-headless",
-        "--output",
-        "jsonl",
-    ]);
+    let command = |session: &str, id: &str, arguments: &str| {
+        let list = super::commands::result(&fixture.assert_success(&[
+            "--profile",
+            "test-headless",
+            "--commands",
+            session,
+            "addon-headless",
+            "--output",
+            "jsonl",
+        ]));
+        let descriptor = list["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == "plan")
+            .unwrap();
+        let command = serde_json::json!({
+            "command": descriptor["id"], "request_id": id,
+            "expected_revision": list["revision"], "arguments": arguments
+        });
+        fixture.assert_success(&[
+            "--profile",
+            "test-headless",
+            "--command",
+            &command.to_string(),
+            "inspect addon",
+            session,
+            "addon-headless",
+            "--output",
+            "jsonl",
+        ])
+    };
+    let output = command("--session-id", "headless-plan-on", "");
     assert_eq!(
         super::commands::result(&output)["outcome"]["kind"],
         "draft_changed"
+    );
+    let off = command("--resume", "headless-plan-off", "off");
+    assert_eq!(
+        super::commands::result(&off)["outcome"]["kind"],
+        "committed"
     );
     let events: Vec<serde_json::Value> = String::from_utf8_lossy(&output.stdout)
         .lines()

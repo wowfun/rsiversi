@@ -33,7 +33,9 @@ executable before starting any clients. Set `RSI_WORKBENCH_BINARY` to that absol
 path and `RSI_TUI_PTY_REPORT` to an evidence directory, then run
 `cargo test --locked -p rsi-cli --test service_host_cli independent_addon_tui -- --ignored`.
 The actual TUI and headless application factories share the same addon, command,
-projection, source generation and deterministic provider contract.
+projection, source generation and deterministic provider contract. Each
+client checks the exact provider Tool names under the active plan and sees
+the labelled addon Tool again after turning the plan off.
 
 With a successful current paired publication from the
 [product browser fixture](../web-product/README.md), run
