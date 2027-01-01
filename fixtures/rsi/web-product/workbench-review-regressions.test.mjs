@@ -23922,13 +23922,21 @@ async function checkStreamingMarkdown(page) {
     const entries = store.getSnapshot().entries;
     const cite = "[Guide](https://github.com/example/docs)\n\n[Learn more][ref]\n\nFollow-up\n\n";
     const guide = show(cite).querySelector("a");
+    const external = document.createElement("div");
+    renderSafeMarkdown(external, "[Mail](mailto:reader@github.com) [Other](https://notgithub.com) `https://gist.GitHub.com/a`");
     const badge = "[![Status][pic]](https://github.com/example/docs)";
     const picture = "\n\n[pic]: data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==";
     renderSafeMarkdown(fresh, badge);
     renderSafeMarkdown(fresh, badge + picture, undefined, undefined, "settle");
     await import('/document/assets/primitives/site-glyph.js');
+    // Check the rendered frame after links have handled the shared module load.
+    await new Promise(requestAnimationFrame);
     if (!fresh.querySelector('a img') || fresh.querySelector('[data-site-glyph]')) {
       throw Error("A late site glyph obscured a resolved image link");
+    }
+    if (external.querySelectorAll("[data-site-glyph]").length !== 1 ||
+        !external.querySelector('code a [data-site-glyph="github"]')) {
+      throw Error("Only the recognized HTTP host receives a site mark");
     }
     const glyph = guide.querySelector('[data-site-glyph]');
     const label = guide.lastChild;

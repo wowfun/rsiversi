@@ -14,9 +14,8 @@ import { CODE_FILE_ARTWORK, CODE_FILE_ICON_ID_TOKEN } from "../src/primitives/co
 import {
   SITE_GLYPH_PATHS,
   createSiteGlyph,
-  resolveSiteGlyphKey,
-  resolveSiteGlyphPath,
 } from "../src/primitives/site-glyph.ts";
+import { resolveSiteGlyphKey } from "../src/primitives/site-hosts.ts";
 import { connectorArtwork, pluginArtwork, pluginsEmpty } from "../src/plugins/plugin-artwork.ts";
 import { icon } from "../src/primitives/icon.ts";
 import { bindInputModality } from "../src/primitives/input-modality.ts";
@@ -128,27 +127,25 @@ test("FileTypeIcon covers all 48 CodeFileTypes, 11 traditional types, Flutter co
   }
 });
 
-test("SiteGlyph covers 34 external marks with longest-suffix matching and protocol filtering", () => {
+test("SiteGlyph covers 34 external marks with longest-suffix matching at hostname boundaries", () => {
   assert.equal(Object.keys(SITE_GLYPH_PATHS).length, 34);
-  assert.equal(resolveSiteGlyphKey("https://weixin.qq.com/docs"), "wechat");
-  assert.equal(resolveSiteGlyphKey("https://news.qq.com/a"), "qq");
-  assert.equal(resolveSiteGlyphKey("https://gist.github.com/user/1"), "github");
-  assert.equal(resolveSiteGlyphKey("https://youtu.be/dQw4w9WgXcQ"), "youtube");
-  assert.equal(resolveSiteGlyphKey("https://developer.mozilla.org/en-US/"), "mdnwebdocs");
-  assert.equal(resolveSiteGlyphKey("https://example.invalid/path"), undefined);
-  assert.equal(resolveSiteGlyphKey("javascript:alert(1)"), undefined);
-  assert.equal(resolveSiteGlyphKey("mailto:user@github.com"), undefined);
-  assert.equal(resolveSiteGlyphKey("not a url"), undefined);
-  assert.ok(resolveSiteGlyphPath("https://github.com/a/b")?.length > 10);
+  assert.equal(resolveSiteGlyphKey("weixin.qq.com"), "wechat");
+  assert.equal(resolveSiteGlyphKey("news.qq.com"), "qq");
+  assert.equal(resolveSiteGlyphKey("gist.github.com"), "github");
+  assert.equal(resolveSiteGlyphKey("youtu.be"), "youtube");
+  assert.equal(resolveSiteGlyphKey("developer.mozilla.org"), "mdnwebdocs");
+  assert.equal(resolveSiteGlyphKey("example.invalid"), undefined);
+  assert.equal(resolveSiteGlyphKey("notgithub.com"), undefined);
+  assert.equal(resolveSiteGlyphKey("github.com.example"), undefined);
+  assert.equal(resolveSiteGlyphKey("docs.weixin.qq.com"), "wechat");
 
   const doc = makeMiniDoc();
-  const glyph = createSiteGlyph(doc, { href: "https://github.com/org/repo", size: 14 });
+  const glyph = createSiteGlyph(doc, "github");
   assert.ok(glyph);
   assert.equal(glyph.getAttribute("data-site-glyph"), "github");
   assert.equal(glyph.getAttribute("viewBox"), "-2 -2 28 28");
   assert.equal(glyph.getAttribute("aria-hidden"), "true");
   assert.equal(glyph.children.length, 1);
-  assert.equal(createSiteGlyph(doc, { href: "https://unknown.example" }), undefined);
 });
 
 test("only repeated glyphs keep a template and each rendering is independent", () => {

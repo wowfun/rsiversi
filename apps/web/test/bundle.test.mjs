@@ -183,6 +183,9 @@ test("release workbench loads one JavaScript shell and stylesheet with source ma
   const grammar = maps.get(parser);
   assert.ok(grammar.sources.some(path => path.includes("marked/")), "the parser entry carries the lexer in a single request");
   assert.ok(!shell.sources.some(path => /(?:marked|entities)\//.test(path)));
+  assert.ok(grammar.sources.some(path => path.endsWith("/site-hosts.ts")));
+  assert.ok(![...shell.sources, ...grammar.sources].some(path => path.endsWith("/site-glyph.ts")),
+    "site artwork stays out of ordinary Markdown");
   const katexChunk = chunkAssets.find(path => path.startsWith("assets/chunks/katex-"));
   const math = maps.get(katexChunk);
   assert.ok(math.sources.some(path => path.includes("katex/")));

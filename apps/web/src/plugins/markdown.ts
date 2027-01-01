@@ -174,6 +174,8 @@ function image(doc: Document, token: Tokens.Image, linked: boolean) {
   return button;
 }
 
+let siteGlyphs: Promise<typeof import("../primitives/site-glyph.ts")> | undefined;
+
 function anchor(doc: Document, href: string, previous?: HTMLElement, image = false) {
   const a = previous?.tagName === "A" && previous.getAttribute("href") === href
     ? previous as HTMLAnchorElement : doc.createElement("a");
@@ -186,12 +188,15 @@ function anchor(doc: Document, href: string, previous?: HTMLElement, image = fal
   if (image) {
     if (a.firstElementChild?.hasAttribute("data-site-glyph")) a.firstElementChild.remove();
   } else if (a !== previous || a.querySelector("img, .rsi-md-image-alt")) {
-    void import("../primitives/site-glyph.ts").then(({ createSiteGlyph }) => {
-      // A reference can resolve to an image while the glyph module loads.
-      if (a.querySelector("[data-site-glyph], img, .rsi-md-image-alt")) return;
-      const icon = createSiteGlyph(doc, { href, size: 14 });
-      if (icon) a.prepend(icon);
-    }).catch(() => {});
+    const key = grammarModCache!.resolveSiteGlyphKey(a.hostname);
+    if (key) {
+      siteGlyphs ??= import("../primitives/site-glyph.ts");
+      void siteGlyphs.then(({ createSiteGlyph }) => {
+        // A reference can resolve to an image while the glyph module loads.
+        if (a.querySelector("[data-site-glyph], img, .rsi-md-image-alt")) return;
+        a.prepend(createSiteGlyph(doc, key));
+      }, () => {});
+    }
   }
   return a;
 }

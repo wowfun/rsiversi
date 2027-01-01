@@ -1,8 +1,4 @@
-/**
- * Site marks for 34 well-known external link hosts (Simple Icons CC0-1.0).
- * Longest-suffix matching keeps `weixin.qq.com` on WeChat while `qq.com` uses QQ.
- */
-
+/** Site marks for 34 well-known external link hosts (Simple Icons CC0-1.0). */
 export const SITE_GLYPH_PATHS = Object.freeze({
   "aliexpress": "M5.166 9.096a.022.022 0 0 0-.022.021c0 .396-.32.717-.713.717a.021.021 0 0 0-.021.022c0 .012.01.021.021.021.394 0 .713.322.713.718 0 .012.01.021.022.021.011 0 .021-.01.021-.021A.717.717 0 0 1 5.9 9.88a.021.021 0 0 0 0-.043.716.716 0 0 1-.713-.718v-.002a.021.021 0 0 0-.006-.015.022.022 0 0 0-.015-.006zm-3.693.526L0 13.462h.48l.355-.922h1.782l.354.922h.481L1.98 9.622zm2.264.002v3.838h.491V9.624zm2.375 0v3.838h2.413v-.502H6.613v-1.19H8.19v-.477H6.613v-1.166h1.773v-.502zm-4.386.592l.698 1.82H1.028zm14.689.402a1.466 1.466 0 0 0-.966.366V10.7h-.491v2.763h.49c.002-.477 0-.955.002-1.433a.969.969 0 0 1 .965-.918zm4.18.007c-.053 0-.105.003-.158.01-.315.031-.606.175-.753.377a.689.689 0 0 0-.14.465c.007.2.066.357.233.496.184.147.42.2.657.259.311.067.426.095.546.186.08.07.133.127.136.27 0 .25-.221.372-.42.41a.89.89 0 0 1-.894-.344l-.371.288c.33.382.777.505 1.09.5.54-.01.891-.217 1.029-.534.066-.153.063-.309.063-.38a.677.677 0 0 0-.267-.545c-.228-.177-.583-.228-.636-.242-.437-.078-.658-.196-.697-.341-.043-.192.102-.35.297-.411a.76.76 0 0 1 .857.277l.367-.247a1.166 1.166 0 0 0-.939-.494zm2.387 0c-.052 0-.105.003-.157.01-.316.031-.607.175-.753.377a.689.689 0 0 0-.14.465c.006.2.065.357.233.496.183.147.42.2.657.259.31.067.426.095.545.186.081.07.134.127.136.27.001.25-.221.372-.42.41a.89.89 0 0 1-.894-.344l-.371.288c.33.382.777.505 1.09.5.541-.01.891-.217 1.03-.534.065-.153.062-.309.062-.38a.677.677 0 0 0-.267-.545c-.227-.177-.583-.228-.636-.242-.437-.078-.658-.196-.696-.341-.043-.192.101-.35.297-.411a.76.76 0 0 1 .857.277l.367-.247a1.167 1.167 0 0 0-.94-.494zm-9.84.002a1.461 1.461 0 0 0-1.42 1.117 1.305 1.305 0 0 0-.041.327v2.833h.491v-1.813c.17.18.487.42.96.454a1.447 1.447 0 0 0 1.208-.627 1.457 1.457 0 0 0-1.199-2.292zm4.804 0a1.448 1.448 0 0 0-1.288 2.08c.255.53.811.87 1.412.833a1.452 1.452 0 0 0 1.012-.51l-.363-.291a.968.968 0 0 1-1.106.273 1.01 1.01 0 0 1-.602-.69h2.239l.002-.427a1.295 1.295 0 0 0-1.306-1.268zm-9.2.08l1.062 1.377-1.062 1.378h.581l.779-1.01.778 1.01h.581l-1.062-1.378 1.062-1.378h-.581l-.778 1.01-.779-1.01zm-3.825.015v2.74h.49v-2.74zm8.233.37a.96.96 0 0 1 .95.993.963.963 0 0 1-.863.998.962.962 0 0 1-1.034-.739c-.074-.382 0-.746.307-1.019a.959.959 0 0 1 .64-.233zm4.79.015a.823.823 0 0 1 .819.755h-1.76a.964.964 0 0 1 .94-.755z",
   "apple": "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701",
@@ -42,91 +38,16 @@ export const SITE_GLYPH_PATHS = Object.freeze({
 
 export type SiteGlyphKey = keyof typeof SITE_GLYPH_PATHS;
 
-const SITE_HOSTS: ReadonlyMap<string, SiteGlyphKey> = new Map<string, SiteGlyphKey>([
-  ["github.com", "github"],
-  ["github.io", "github"],
-  ["raw.githubusercontent.com", "github"],
-  ["gitlab.com", "gitlab"],
-  ["npmjs.com", "npm"],
-  ["pypi.org", "pypi"],
-  ["stackoverflow.com", "stackoverflow"],
-  ["developer.mozilla.org", "mdnwebdocs"],
-  ["wikipedia.org", "wikipedia"],
-  ["news.ycombinator.com", "ycombinator"],
-  ["youtube.com", "youtube"],
-  ["youtu.be", "youtube"],
-  ["x.com", "x"],
-  ["twitter.com", "x"],
-  ["bilibili.com", "bilibili"],
-  ["zhihu.com", "zhihu"],
-  ["juejin.cn", "juejin"],
-  ["csdn.net", "csdn"],
-  ["google.com", "google"],
-  ["baidu.com", "baidu"],
-  ["duckduckgo.com", "duckduckgo"],
-  ["tiktok.com", "tiktok"],
-  ["netflix.com", "netflix"],
-  ["spotify.com", "spotify"],
-  ["facebook.com", "facebook"],
-  ["instagram.com", "instagram"],
-  ["reddit.com", "reddit"],
-  ["telegram.org", "telegram"],
-  ["t.me", "telegram"],
-  ["weixin.qq.com", "wechat"],
-  ["qq.com", "qq"],
-  ["whatsapp.com", "whatsapp"],
-  ["wa.me", "whatsapp"],
-  ["weibo.com", "sinaweibo"],
-  ["taobao.com", "taobao"],
-  ["aliexpress.com", "aliexpress"],
-  ["ebay.com", "ebay"],
-  ["quora.com", "quora"],
-  ["v2ex.com", "v2ex"],
-  ["apple.com", "apple"],
-]);
-
-export function resolveSiteGlyphKey(href: string): SiteGlyphKey | undefined {
-  let host: string;
-  try {
-    const url = new URL(href);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-    host = url.hostname.toLowerCase();
-  } catch {
-    return undefined;
-  }
-  let match: SiteGlyphKey | undefined;
-  let matchedLen = 0;
-  for (const [suffix, key] of SITE_HOSTS) {
-    if ((host === suffix || host.endsWith(`.${suffix}`)) && suffix.length > matchedLen) {
-      match = key;
-      matchedLen = suffix.length;
-    }
-  }
-  return match;
-}
-
-export function resolveSiteGlyphPath(href: string): string | undefined {
-  const key = resolveSiteGlyphKey(href);
-  return key ? SITE_GLYPH_PATHS[key] : undefined;
-}
-
-export function createSiteGlyph(
-  doc: Document,
-  options: { readonly href: string | undefined; readonly size?: number; readonly className?: string },
-): SVGSVGElement | undefined {
-  if (!options.href) return undefined;
-  const key = resolveSiteGlyphKey(options.href);
-  if (!key) return undefined;
+export function createSiteGlyph(doc: Document, key: SiteGlyphKey): SVGSVGElement {
   const ns = "http://www.w3.org/2000/svg";
-  const size = options.size ?? 14;
   const svg = doc.createElementNS(ns, "svg");
-  svg.setAttribute("width", String(size));
-  svg.setAttribute("height", String(size));
+  svg.setAttribute("width", "14");
+  svg.setAttribute("height", "14");
   svg.setAttribute("viewBox", "-2 -2 28 28");
   svg.setAttribute("fill", "none");
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("data-site-glyph", key);
-  svg.setAttribute("class", ["rsi-site-glyph", options.className].filter(Boolean).join(" "));
+  svg.setAttribute("class", "rsi-site-glyph");
   const path = doc.createElementNS(ns, "path");
   path.setAttribute("d", SITE_GLYPH_PATHS[key]);
   path.setAttribute("fill", "currentColor");

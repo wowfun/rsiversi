@@ -235,6 +235,7 @@ class FakeElement {
     }
     return sum;
   }
+  get hostname() { return new URL(this.href).hostname; }
   get href() { return this.getAttribute("href") ?? ""; }
   set href(value) { this.setAttribute("href", value); }
   setAttribute(k, v) {

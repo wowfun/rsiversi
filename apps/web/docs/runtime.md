@@ -101,8 +101,11 @@ It decodes character references consistently from the first render. Append
 plain text as strings. Extending a rendered run preserves its text node and
 the reader’s selection in the existing prefix, including when closing a
 Markdown delimiter changes the suffix. Only
-a complete formula in settled content imports the separate KaTeX module,
-external HTTP links lazily import the site-glyph chunk, and browser documents
+a complete formula in settled content imports the separate KaTeX module.
+The Markdown parser chunk carries the host names for site glyphs, and
+only a matching HTTP or HTTPS anchor starts the shared artwork load.
+The match uses the anchor's resolved hostname. Missing artwork leaves
+the link label intact. Browser documents
 lazily import the multi-gradient code-file artwork table on first code-file
 icon render. Each code icon starts with a complete built-in glyph. The
 same SVG receives its language artwork when available. A failed optional

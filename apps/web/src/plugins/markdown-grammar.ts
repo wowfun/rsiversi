@@ -1,6 +1,7 @@
 import { getDefaults, Lexer, Marked, walkTokens, type MarkedExtension, type Token, type TokenizerExtension } from "marked";
 import markedCjkFriendly from "marked-cjk-friendly";
 import { isPlainSingleLineProse, textToken } from "./markdown-prose.ts";
+export { resolveSiteGlyphKey } from "../primitives/site-hosts.ts";
 export { decodeHTMLStrict as decodeHtmlEntities } from "entities/decode";
 
 const NON_ASCII_RE = /[^\x00-\x7f]/;
