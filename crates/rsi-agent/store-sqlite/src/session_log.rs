@@ -248,6 +248,19 @@ fn intent_ids(stages: BTreeMap<String, u8>) -> impl Iterator<Item = String> {
 impl IndexedTurn {
     pub const SPILL_EFFECTS_ABOVE: usize = 2048;
 
+    pub fn accepted(turn_id: String, accepted_seq: u64) -> Self {
+        Self {
+            turn_id,
+            accepted_seq,
+            terminal_seq: None,
+            interrupted: false,
+            terminal_control_seq: None,
+            model_effects: BTreeMap::new(),
+            model_intents: Box::default(),
+            has_spilled_effects: false,
+        }
+    }
+
     pub fn finish(&mut self, seq: u64, interrupted: bool) {
         self.terminal_seq = Some(seq);
         self.interrupted = interrupted;
@@ -1071,8 +1084,13 @@ pub(super) fn index_frame(blob: &[u8]) -> Result<(&[u8], usize)> {
     Ok((frame, raw_len))
 }
 
-// Only multi-Session History reads use this projection. Keep the stream and
-// Turn types shared with full reads, including their coordinate checks.
+// History looks up Turns only to match a projected Fact to its owner.
+#[derive(Deserialize)]
+struct HistoryTurn {
+    turn_id: String,
+    accepted_seq: u64,
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct HistoryIndex {
@@ -1083,7 +1101,7 @@ struct HistoryIndex {
     base_control_seq: u64,
     segments: Vec<LogSegmentMeta>,
     tail: TailMeta,
-    turns: Vec<IndexedTurn>,
+    turns: Vec<HistoryTurn>,
 }
 
 impl From<HistoryIndex> for SessionIndex {
@@ -1096,7 +1114,11 @@ impl From<HistoryIndex> for SessionIndex {
             base_control_seq: history.base_control_seq,
             segments: history.segments,
             tail: history.tail,
-            turns: history.turns,
+            turns: history
+                .turns
+                .into_iter()
+                .map(|turn| IndexedTurn::accepted(turn.turn_id, turn.accepted_seq))
+                .collect(),
             ..Self::default()
         }
     }
@@ -4665,8 +4687,11 @@ mod frame_tests {
             br#"{
                 "page_count":1, "page_bounds":[[1,2,1,1]],
                 "first_turn_ord":1, "base_fact_seq":2, "base_control_seq":1,
-                "turns":[{"turn_id":"new","accepted_seq":3}],
-                "tail":{"raw_len":256,"first_fact_seq":3,"facts":[[128,1,1]],"first_control_seq":2},
+                "turns":[
+                    {"turn_id":"new","accepted_seq":3,"model_effects":{"pending":1}},
+                    {"turn_id":"done","accepted_seq":4,"terminal_seq":5,"model_intents":["prior"]}
+                ],
+                "tail":{"raw_len":512,"first_fact_seq":3,"facts":[[128,1,1],[128,2,0],[128,2,0]],"first_control_seq":2},
                 "domain_versions":{"sample":[{"codec_version":1,"snapshot_bytes":8}]},
                 "queue_mutations":{"message":1}
             }"#,
@@ -4674,9 +4699,16 @@ mod frame_tests {
         .unwrap();
         let scan =
             read_session_index(&frame, IndexAccess::Scan(&mut HistoryScan::default())).unwrap();
-        assert_eq!((scan.durable_seq, scan.control_seq), (3, 1));
+        assert_eq!((scan.durable_seq, scan.control_seq), (5, 1));
         assert_eq!(scan.index.page_bounds, [(1, 2, 1, 1)]);
-        assert_eq!(scan.index.turn_by_global_ord(1).unwrap().turn_id, "new");
+        let open = scan.index.turn_by_global_ord(1).unwrap();
+        assert_eq!(open.turn_id, "new");
+        assert_eq!(open.accepted_seq, 3);
+        assert!(open.model_effects.is_empty());
+        let done = scan.index.turn_by_global_ord(2).unwrap();
+        assert_eq!(done.turn_id, "done");
+        assert_eq!(done.accepted_seq, 4);
+        assert!(done.model_intents.is_empty());
         assert!(scan.index.domain_versions.is_empty());
         assert!(scan.index.queue_mutations.is_empty());
 
@@ -4684,7 +4716,9 @@ mod frame_tests {
         assert_eq!(full.domain_versions["sample"][0].snapshot_bytes, 8);
         assert_eq!(full.queue_mutations["message"], 1);
         assert_eq!(full.tail, scan.index.tail);
-        assert_eq!(full.turns, scan.index.turns);
+        assert_eq!(full.turns[0].model_effects["pending"], 1);
+        assert_eq!(full.turns[1].terminal_seq, Some(5));
+        assert_eq!(&*full.turns[1].model_intents, &["prior"]);
     }
 
     #[test]

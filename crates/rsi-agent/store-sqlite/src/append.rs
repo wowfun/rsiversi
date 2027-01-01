@@ -17,7 +17,6 @@ use super::{
 };
 use rsi_agent_session_protocol::{AgentMessageSourceKind, MessageDelivery, QueueSlot};
 use std::borrow::Cow;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub(super) fn mailbox_slots(connection: &Connection, session: &SessionId) -> Result<usize> {
@@ -1323,16 +1322,9 @@ fn index_fact(
                 return Err(StoreError::Corrupt(role.rejected_message().into()));
             }
             let ord = index.next_turn_ord()?;
-            index.turns.push(IndexedTurn {
-                turn_id: turn_id.to_string(),
-                accepted_seq: fact.seq(),
-                terminal_seq: None,
-                interrupted: false,
-                terminal_control_seq: None,
-                model_effects: BTreeMap::new(),
-                model_intents: Box::default(),
-                has_spilled_effects: false,
-            });
+            index
+                .turns
+                .push(IndexedTurn::accepted(turn_id.to_string(), fact.seq()));
             ord
         }
         StoreFactTurnRole::Terminal | StoreFactTurnRole::Event => {

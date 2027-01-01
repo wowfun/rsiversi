@@ -115,10 +115,11 @@ outside the selected interval cannot block the page.
 The frame's size, checksum and final line terminator apply to the whole
 frame. Full replay and offline verification inspect all records.
 Multi-source History scans decode only the page directory, stream
-coordinates, segments, tail and Turns from the Session index. These
-fields pass the same directory, stream, frame and Turn checks as a
-point read. Independent mailbox, Domain, review and command indexes
-are skipped during JSON decoding. The projection
+coordinates, segments, tail and Turn bindings from the Session index.
+They use the same directory, stream, frame and Turn identity checks as a
+point read. Each hot Turn contributes its ID and acceptance coordinate.
+The scan skips settlement state, model effect indexes and independent
+mailbox, Domain, review and command indexes during JSON decoding. The projection
 never enters the shared index cache. Single-source reads can reuse the
 complete cached index.
 Multi-source scans reuse one open-tail decode buffer within the
