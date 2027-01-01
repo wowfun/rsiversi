@@ -554,7 +554,40 @@ async fn idle_observer_keeps_its_attachment_and_wakes_on_output() {
     scope.retire().await.unwrap();
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
+async fn echoes_and_ready_finite_reads_do_not_reschedule_the_reader() {
+    let (scope, term, _) = fixture();
+    let mut cursor = term.read("writer", 1, 0, false).await.unwrap().next_cursor;
+    for streaming in [true, false] {
+        term.feed("界".as_bytes()).unwrap();
+        term.feed(b"!").unwrap();
+        let read = term.read("writer", 1, cursor, streaming);
+        tokio::pin!(read);
+        let std::task::Poll::Ready(page) = futures_util::poll!(&mut read) else {
+            panic!("ready echo yielded, streaming={streaming}");
+        };
+        let page = page.unwrap();
+        assert_eq!(page.text, "界!");
+        cursor = page.next_cursor;
+    }
+    let mut empty = Box::pin(term.read("writer", 1, cursor, false));
+    assert!(futures_util::poll!(&mut empty).is_pending());
+    tokio::time::advance(Duration::from_millis(200)).await;
+    let std::task::Poll::Ready(page) = futures_util::poll!(&mut empty) else {
+        panic!("the empty finite read exceeded its deadline");
+    };
+    assert!(page.unwrap().text.is_empty());
+    let mut waiting = Box::pin(term.read("writer", 1, cursor, true));
+    assert!(futures_util::poll!(&mut waiting).is_pending());
+    term.feed(b"a").unwrap();
+    let std::task::Poll::Ready(page) = futures_util::poll!(&mut waiting) else {
+        panic!("a woken reader yielded again");
+    };
+    assert_eq!(page.unwrap().text, "a");
+    scope.retire().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
 async fn cancelled_reader_releases_the_attachment_before_a_ready_page_is_taken() {
     let (scope, term, _) = fixture();
     let cursor = term.read("writer", 1, 0, false).await.unwrap().next_cursor;
@@ -575,15 +608,16 @@ async fn cancelled_reader_releases_the_attachment_before_a_ready_page_is_taken()
         term.read("writer", 1, full.next_cursor + 1, true).await,
         Err(PtyError::Invalid(_))
     ));
-    term.feed("界".as_bytes()).unwrap();
-    let mut partial = Box::pin(term.read("writer", 1, full.next_cursor, false));
+    let prefix = "界".repeat(1024);
+    term.feed(prefix.as_bytes()).unwrap();
+    let mut partial = Box::pin(term.read("writer", 1, full.next_cursor, true));
     assert!(futures_util::poll!(&mut partial).is_pending());
     assert!(matches!(
         term.read("writer", 1, 0, true).await,
         Err(PtyError::Capacity)
     ));
     term.feed(b"!").unwrap();
-    assert_eq!(partial.await.unwrap().text, "界!");
+    assert_eq!(partial.await.unwrap().text, format!("{prefix}!"));
     assert!(matches!(
         term.read("writer", 1, full.next_cursor + 1, false).await,
         Err(PtyError::Invalid(_))
@@ -769,14 +803,16 @@ async fn streaming_bursts_share_a_page_and_a_short_tail_is_not_stranded() {
     assert_eq!(full.text.len(), MAXIMUM_OUTPUT_PAGE_BYTES);
     assert!(full.text.starts_with(&chunk.repeat(2)));
     term.feed(chunk.as_bytes()).unwrap();
-    let tail = tokio::time::timeout(
-        Duration::from_secs(1),
-        term.read("writer", 1, full.next_cursor, true),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(tail.text, chunk);
+    let mut tail = Box::pin(term.read("writer", 1, full.next_cursor, true));
+    assert!(futures_util::poll!(&mut tail).is_pending());
+    tokio::time::advance(Duration::from_micros(500)).await;
+    term.feed(b"!").unwrap();
+    assert!(futures_util::poll!(&mut tail).is_pending());
+    tokio::time::advance(Duration::from_micros(500)).await;
+    let std::task::Poll::Ready(page) = futures_util::poll!(&mut tail) else {
+        panic!("a new chunk extended the bulk deadline");
+    };
+    assert_eq!(page.unwrap().text, format!("{chunk}!"));
     scope.retire().await.unwrap();
 }
 

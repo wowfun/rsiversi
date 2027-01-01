@@ -23,8 +23,9 @@ into at most 64 KiB of UTF-8 bytes. A resize changes the grid after native
 acknowledgement and wakes waiting readers. A reader drains its previous
 grid before seeing the next one. Idle readers get a dimensions-only page.
 A resumed stream at a nonzero cursor reports the grid even when the last
-metadata page was lost. Interactive echoes never wait for a timer. A subscription receiving
-a partial bulk page (at least 2 KiB) can collect more data for up to one
+metadata page was lost. Interactive echoes and finite reads return all
+ready data up to the page boundary in the same poll. Only a subscription
+receiving a partial bulk page (at least 2 KiB) can collect more data for up to one
 millisecond before publishing the page. A full page, reset or exit releases
 the batch immediately.
 
@@ -51,10 +52,9 @@ separator without output or a new attachment between sizes avoids repeated
 grid copies and intermediate clipping of retained text. Finite reads wait at most
 200 ms. Each read tests readiness and collects a ready page under the same
 terminal lock. The lock excludes other readers while a page can return
-immediately. Reads that must yield or wait hold the only extra reference
+immediately. Reads waiting for data hold the only extra reference
 to the attachment's reader token until completion or cancellation. Only a
-reader holding the terminal lock can take that reference. Short fragments
-can coalesce for up to two scheduler yields. A subscription keeps a weak reference
+reader holding the terminal lock can take that reference. A subscription keeps a weak reference
 to its original scope and owns the two identifiers. Each demanded page resolves
 the live terminal and borrows those identifiers. Closing a terminal, detaching
 the follower or retiring the scope makes subsequent reads unavailable. Overflow

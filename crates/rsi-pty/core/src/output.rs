@@ -238,8 +238,7 @@ impl Term {
         first: bool,
     ) -> Result<OutputPage> {
         let mut reader = None;
-        let mut yields = 2;
-        let mut bulk_deadline = None;
+        let mut deadline = None;
         loop {
             let changed = self.changed.notified();
             let partial = {
@@ -279,8 +278,8 @@ impl Term {
                     || follower.delivered_size != state.status.size
                     || (first && cursor != 0)
                     || available == MAXIMUM_OUTPUT_PAGE_BYTES as u64
-                    || yields == 0
-                    || bulk_deadline.is_some_and(|end| tokio::time::Instant::now() >= end)
+                    || (available != 0 && (!wait_for_output || available < 2048))
+                    || deadline.is_some_and(|end| tokio::time::Instant::now() >= end)
                     || !matches!(state.status.phase, Phase::Running)
                 {
                     let mut terminal = state.status.clone();
@@ -310,22 +309,15 @@ impl Term {
                 reader.get_or_insert_with(|| follower.reader.clone());
                 available
             };
-            if wait_for_output && partial >= 2048 {
-                // Follow the producer during a burst. New chunks never extend the deadline.
-                let deadline = *bulk_deadline
-                    .get_or_insert_with(|| tokio::time::Instant::now() + Duration::from_millis(1));
-                if tokio::time::timeout_at(deadline, changed).await.is_err() {
-                    yields = 0;
-                }
-            } else if partial > 0 {
-                // Let ready pipe chunks coalesce without paying for OS timer ticks.
-                yields -= 1;
-                tokio::task::yield_now().await;
-            } else if wait_for_output {
+            if wait_for_output && partial == 0 {
                 changed.await;
             } else {
-                let _ = tokio::time::timeout(Duration::from_millis(200), changed).await;
-                yields = 0;
+                // New chunks never extend a bulk page's deadline.
+                let end = *deadline.get_or_insert_with(|| {
+                    tokio::time::Instant::now()
+                        + Duration::from_millis(if wait_for_output { 1 } else { 200 })
+                });
+                let _ = tokio::time::timeout_at(end, changed).await;
             }
         }
     }
