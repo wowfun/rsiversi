@@ -48,8 +48,10 @@ The brand ink follows primary text (#0f1115 in light mode and #f9fafb
 in dark mode). The accent for controls is #4176e6 or #5686fe, with
 #6b98ff for dark links. Muted surfaces are #f5f6f7 or #2c2c2e.
 Use black at 10% or white at 12% for default separators. Destructive
-markers are #ec1313 or #f25a5a. Normal-size labels and filled actions
-use separate contrast-tested inks. Diff backgrounds use #e6f4e7 and
+markers are #ec1313 or #f25a5a. Error messages, destructive labels and
+filled actions use separate contrast-tested inks. An armed Stop or
+highlighted delete action has an opaque tint so the row highlight below
+cannot reduce text contrast. Diff backgrounds use #e6f4e7 and
 #fce6e2 or #1f3124 and #3c1f1b. Their markers use #01a241 and #ba2723
 or #41c977 and #fa423e. Numbers use the same ink as their marker
 except on added lines in light mode, where they use the darker success
@@ -3464,8 +3466,9 @@ preserving line breaks and indentation, with status below. Elapsed time stays
 on the row. For a job with output, the heading and its chevron form
 one disclosure and share its focus ring. The separate Stop button stays
 available without changing that disclosure. The terminal preview preserves
-ANSI color and emphasis. Stop requires
-a second press on the same live job. Losing focus or pressing Escape disarms it. A failed subscription
+ANSI color and emphasis. Stop requires a second press on the same live job.
+Its confirmation fits doubled text and keeps the same minimum touch target.
+Losing focus or pressing Escape disarms it. A failed subscription
 offers Retry. A live job with an originating Tool or a finished job with
 retained output opens a bounded terminal preview (`[data-terminal]`, omitting the
 duplicate card run-state dot while wrapping command and output lines inside a

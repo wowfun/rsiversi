@@ -114,7 +114,7 @@
   --rsi-hover-bg: light-dark(rgb(38 49 72 / 6%), rgb(255 255 255 / 8%));
   --rsi-active-bg: light-dark(rgb(38 49 72 / 11%), rgb(255 255 255 / 13%));
   --rsi-hover-bg-solid: light-dark(#f1f3f5, #353638);
-  --rsi-hover-bg-danger: light-dark(rgb(236 19 19 / 5%), rgb(242 90 90 / 15%));
+  --rsi-hover-bg-danger: light-dark(#fef3f3, #422b2c);
   --rsi-accent: light-dark(var(--rsi-static-brand-500), var(--rsi-static-brand-450));
   --rsi-focus-ring: light-dark(rgb(65, 118, 230), rgb(122, 170, 255));
   --rsi-accent-ink: light-dark(#315eaf, #7aaaff);
@@ -2540,10 +2540,9 @@ button.rsi-job-heading[aria-expanded="true"] { background: var(--rsi-hover-bg); 
 .rsi-job-status-dot [data-activity-icon="done"] { color: var(--rsi-success); }
 .rsi-job-status-dot [data-activity-icon="failed"] { color: var(--rsi-danger); }
 .rsi-btn.rsi-job-stop[data-armed] {
-  width: auto;
   min-width: 44px;
   padding-inline: 6px;
-  color: var(--rsi-danger);
+  color: var(--rsi-danger-ink);
   background: var(--rsi-hover-bg-danger);
   font-size: 12px;
 }
@@ -2616,8 +2615,7 @@ button.rsi-job-heading[aria-expanded="true"] { background: var(--rsi-hover-bg); 
   grid-area: 1 / 4;
   display: inline-grid;
   place-items: center;
-  width: 24px;
-  height: 24px;
+  min-width: 24px;
   min-height: 24px;
   margin-inline-start: 2px;
   padding: 0;
@@ -2630,12 +2628,12 @@ button.rsi-job-heading[aria-expanded="true"] { background: var(--rsi-hover-bg); 
 @media (hover: hover) {
   .rsi-btn.rsi-job-stop:hover:not(:disabled) {
     background: var(--rsi-hover-bg-danger);
-    color: var(--rsi-danger);
+    color: var(--rsi-danger-ink);
   }
 }
 @media (pointer: coarse) {
   .rsi-tasks-section :is(button.rsi-job-heading, .rsi-btn.rsi-job-stop) { min-height: 44px; }
-  .rsi-tasks-section .rsi-btn.rsi-job-stop { min-width: 44px; width: 44px; }
+  .rsi-tasks-section .rsi-btn.rsi-job-stop { min-width: 44px; }
   .rsi-tasks-section summary { min-height: 44px; align-content: center; }
 }
 .rsi-job-output {
@@ -7888,7 +7886,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   margin: 0;
   font-size: 12px;
   line-height: 18px;
-  color: var(--rsi-danger);
+  color: var(--rsi-danger-ink);
 }
 
 .rsi-models-hint {
@@ -7996,7 +7994,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   gap: 6px;
   font-size: 12px;
   line-height: 18px;
-  color: var(--rsi-danger);
+  color: var(--rsi-danger-ink);
 }
 
 .rsi-models-row-tail {
@@ -8096,7 +8094,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 .rsi-models-btn-danger {
   background: transparent;
-  color: var(--rsi-danger);
+  color: var(--rsi-danger-ink);
 }
 
 @media (hover: hover) {
@@ -8118,7 +8116,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 
 .rsi-models-btn-secondary.is-delete-confirm:not(:disabled) {
   border-color: var(--rsi-danger);
-  color: var(--rsi-danger);
+  color: var(--rsi-danger-ink);
 }
 
 @media (hover: hover) {
@@ -9542,7 +9540,7 @@ select.rsi-models-input {
 .rsi-models-section .rsi-models-receipts .rsi-receipt.is-failed {
   border: 0;
   background: transparent;
-  color: var(--rsi-danger);
+  color: var(--rsi-danger-ink);
 }
 
 .rsi-models-section .rsi-models-receipts .rsi-receipt.is-unknown {
@@ -11725,7 +11723,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   line-height: calc(24px + var(--rsi-content-font-delta, 0px));
   color: inherit;
 }
-.rsi-process-summary.is-error { color: var(--rsi-danger); }
+.rsi-process-summary.is-error { color: var(--rsi-danger-ink); }
 .rsi-disclosure-row .rsi-process-title { flex-shrink: 1; min-width: 0; overflow-wrap: anywhere; }
 .rsi-tool-result > summary :is(button,a).rsi-process-summary {
   flex-basis: 0;
@@ -11816,7 +11814,7 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 .rsi-tool-details-badge[data-tone="info"] { color: var(--rsi-accent-ink); }
 .rsi-tool-details-badge[data-tone="success"] { color: var(--rsi-success); }
 .rsi-tool-details-badge[data-tone="warning"] { color: var(--rsi-warn-label); }
-.rsi-tool-details-badge[data-tone="error"] { color: var(--rsi-danger); }
+.rsi-tool-details-badge[data-tone="error"] { color: var(--rsi-danger-ink); }
 .rsi-tool-details-open {
   margin-inline-start: auto;
   display: inline-flex;

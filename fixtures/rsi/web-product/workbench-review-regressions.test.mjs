@@ -13623,7 +13623,15 @@ async function checkProviderProtocols(context, origin, locale) {
     await page.evaluate(()=>{window.__E2E__.listing={promise:Promise.resolve([{id:"same"},{id:"same"}])};});
     await discover.click();
     assert.equal(await page.locator(".rsi-models-candidate").count(),0);
-    assert.match(await builtIn.locator('.rsi-models-error[role="status"]:visible').innerText(),/Could not list|查询模型失败/);
+    const discoveryError = builtIn.locator('.rsi-models-error[role="status"]:visible');
+    assert.match(await discoveryError.innerText(),/Could not list|查询模型失败/);
+    for (const scheme of ['dark', 'light']) {
+      await emulateTheme(page, scheme);
+      const [ink, fill] = await discoveryError.evaluate(el => [
+        getComputedStyle(el).color, getComputedStyle(el.closest('.rsi-models-add-card')).backgroundColor,
+      ]);
+      assert(colorContrast(ink, fill) >= 4.5, ink + " on " + fill);
+    }
     assert.equal(await builtIn.locator("#rsi-prov-family").inputValue(),"gemini");
     await page.evaluate(()=>{window.__E2E__.listing=Promise.withResolvers();});
     await discover.click();
@@ -30332,6 +30340,21 @@ async function checkPanelJobs(context, origin, locale) {
     const stop = region.locator('.rsi-job-stop');
     await stop.click();
     assert.equal(await stop.getAttribute('data-armed'), '');
+    for (const scheme of ['dark', 'light']) {
+      await emulateTheme(page, scheme);
+      const [ink, fill] = await stop.evaluate(button => {
+        const style = getComputedStyle(button);
+        return [style.color, style.backgroundColor];
+      });
+      assert.match(fill, /^rgb\(/, "the expanded row cannot tint the confirmation");
+      assert(colorContrast(ink, fill) >= 4.5, ink + " on " + fill);
+    }
+    assert(await stop.evaluate(button => {
+      button.style.fontSize = parseFloat(getComputedStyle(button).fontSize) * 2 + "px";
+      const fits = button.scrollWidth <= button.clientWidth && button.scrollHeight <= button.clientHeight;
+      button.style.fontSize = "";
+      return fits;
+    }), "Stop fits at double text size");
     assert.equal(await heading.getAttribute('aria-expanded'), 'true');
     await stop.press('Escape');
     assert.equal(await stop.getAttribute('data-armed'), null);
