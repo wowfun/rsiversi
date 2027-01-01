@@ -27835,6 +27835,15 @@ async function checkTrajectoryRequests(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function checkExpandedAnswer(answer) {
+  const text = "The answer is forty-two.";
+  const disclosure = answer.getByRole("button", {name:new RegExp(text), expanded:true});
+  assert.equal(await disclosure.count(), 1, "the message remains identifiable to assistive technology");
+  assert(await disclosure.locator(":scope > span:last-child").evaluate(el =>
+    el.offsetWidth <= 1 && getComputedStyle(el).clipPath !== "none"), "only the body displays the answer");
+  assert.equal(await answer.locator(".rsi-entry-body").innerText(), text);
+}
+
 async function checkTouchTranscript(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -27871,6 +27880,22 @@ async function checkTouchTranscript(context, origin, locale) {
       await toolbar.locator('[data-trajectory=duration]').tap();
       await touchTargets(details, 1);
       await touchTargets(preview, 1);
+      await preview.tap();
+      const answer = page.locator('[data-entry-id=answer]');
+      await touchTargets(preview.or(answer.locator('.rsi-record-inspector > button')), 2);
+      await checkExpandedAnswer(answer);
+      assert(await answer.evaluate(row => {
+        const disclosure = row.querySelector(".rsi-record-toggle").getBoundingClientRect();
+        const body = row.querySelector(".rsi-entry-body").getBoundingClientRect();
+        const inspect = row.querySelector(".rsi-record-inspector > button").getBoundingClientRect();
+        return body.top >= disclosure.bottom && body.right >= inspect.right - 6 && row.scrollWidth <= row.clientWidth;
+      }), "the body has the space below the inspector on a compact screen");
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({
+        path:join(process.env.RSI_WEB_REPORT, 'trajectory-answer-'+width+'-'+locale+'.png'),
+      });
+      await preview.tap();
+      assert.equal(await preview.getAttribute("aria-expanded"), "false");
+      assert.match(await preview.innerText(), /The answer is forty-two/);
       assert.equal(await details.evaluate(el => getComputedStyle(el).opacity), '1');
       await search.tap();
       assert(await search.evaluate(el => el === document.activeElement));
@@ -28207,6 +28232,13 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await selected.waitFor();
     assert.equal(await selected.getAttribute("aria-expanded"), "true");
     assert(await selected.evaluate(el=>document.activeElement===el));
+    await checkExpandedAnswer(answer);
+    assert(await answer.evaluate(row => {
+      const button = row.querySelector(".rsi-record-toggle");
+      const body = row.querySelector(".rsi-entry-body").getBoundingClientRect();
+      const box = button.getBoundingClientRect();
+      return button.scrollWidth <= button.clientWidth && body.left >= box.right && body.top < box.bottom;
+    }), "a wide table keeps the disclosure beside the reply");
     const table = page.getByRole("table", {name:locale==='en'?'Trajectory':'轨迹',exact:true});
     const call = table.locator('[data-entry-id=call]');
     const inspect = call.locator(".rsi-record-inspector > button");

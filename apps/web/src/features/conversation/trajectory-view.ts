@@ -869,6 +869,9 @@ function createRow(
   let request:AbortController|undefined;
   let content:RecordBody|undefined;
   function show(open:boolean) {
+    if ((entry.role === "assistant" || entry.role === "user") && !entry.imported) {
+      article.classList.toggle("rsi-record-expanded", open);
+    }
     if (open) {
       expanded.add(entry);
       if (entry.role !== "request") {
