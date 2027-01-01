@@ -4,7 +4,7 @@ use super::{
 };
 use rsi_agent_session_protocol::{ContributionId, SessionCommandDescriptor};
 use rsi_meta::{
-    RegistrationContext, RegistrationLease, RegistrationOrderSnapshot, RegistrationPosition,
+    RegistrationContext, RegistrationLease, RegistrationOrderRevision, RegistrationPosition,
 };
 use rsi_meta_contract::LocalContract;
 use std::{collections::BTreeSet, fmt, sync::Arc};
@@ -148,14 +148,11 @@ impl ContributionCatalog {
                 ));
             }
         }
-        let positions: Vec<_> = entries
-            .iter()
-            .map(|(_, position)| position.clone())
-            .collect();
-        let snapshot = RegistrationOrderSnapshot::capture(&positions)
+        let positions: Vec<_> = entries.iter().map(|(_, position)| position).collect();
+        let (_, ranks) = RegistrationOrderRevision::capture(&positions)
             .map_err(|_| ContributionError::RegistrationUnavailable)?;
-        let mut ranked: Vec<_> = entries.into_iter().zip(snapshot.ranks()).collect();
-        ranked.sort_by(|((a, _), rank_a), ((b, _), rank_b)| {
+        let mut ranked: Vec<_> = entries.into_iter().zip(&ranks).collect();
+        ranked.sort_unstable_by(|((a, _), rank_a), ((b, _), rank_b)| {
             a.priority
                 .cmp(&b.priority)
                 .then_with(|| rank_a.compare_position(rank_b))

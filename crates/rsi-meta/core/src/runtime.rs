@@ -31,7 +31,8 @@ pub use registration::{RegistrationContext, RegistrationLease, RegistrationPosit
 mod composition_order;
 mod configuration;
 pub use composition_order::{
-    ChildPosition, RegistrationOrderSnapshot, RegistrationRank, RuntimeIdentity,
+    ChildPosition, RegistrationOrderRevision, RegistrationRank, RegistrationSnapshot,
+    RuntimeIdentity,
 };
 use composition_order::{CompositionOrder, PositionOccupancy};
 mod context_api;

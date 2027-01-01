@@ -1,7 +1,7 @@
 use super::*;
 use rsi_agent_turn_protocol::{FinalizationResult, MAXIMUM_TURN_FINALIZERS};
 use rsi_meta::{
-    RegistrationContext, RegistrationId, RegistrationOrderSnapshot, RegistrationPosition,
+    RegistrationContext, RegistrationId, RegistrationPosition, RegistrationSnapshot,
     RuntimeIdentity,
 };
 
@@ -11,7 +11,7 @@ type Snapshot = Arc<[Arc<Entry>]>;
 pub(super) struct Registry {
     pub(super) runtime: Option<RuntimeIdentity>,
     entries: BTreeMap<RegistrationId, Arc<Entry>>,
-    snapshot: Option<(RegistrationOrderSnapshot, Snapshot)>,
+    snapshot: Option<RegistrationSnapshot<Entry>>,
 }
 
 struct Entry {
@@ -22,36 +22,10 @@ struct Entry {
 
 impl Registry {
     fn snapshot(&mut self) -> FinalizationResult<Snapshot> {
-        if let Some((order, snapshot)) = &self.snapshot
-            && order.is_current()
-            && snapshot.iter().all(|entry| entry.position.is_admitting())
-        {
-            return Ok(snapshot.clone());
-        }
-        let entries: Vec<_> = self
-            .entries
-            .values()
-            .filter(|entry| entry.position.is_admitting())
-            .cloned()
-            .collect();
-        let positions: Vec<_> = entries.iter().map(|entry| entry.position.clone()).collect();
-        let order = RegistrationOrderSnapshot::capture(&positions).map_err(invalid)?;
-        let mut ranked: Vec<_> = entries.into_iter().zip(order.ranks()).collect();
-        ranked.sort_by(|left, right| left.1.cmp(right.1));
-        let entries: Snapshot = ranked.into_iter().map(|(entry, _)| entry).collect();
-        let entries = self
-            .snapshot
-            .as_ref()
-            .filter(|(_, previous)| {
-                previous.len() == entries.len()
-                    && previous
-                        .iter()
-                        .zip(entries.iter())
-                        .all(|(left, right)| Arc::ptr_eq(left, right))
-            })
-            .map_or(entries.clone(), |(_, previous)| previous.clone());
-        self.snapshot = Some((order, entries.clone()));
-        Ok(entries)
+        RegistrationSnapshot::capture(&mut self.snapshot, self.entries.values(), |entry| {
+            &entry.position
+        })
+        .map_err(invalid)
     }
 
     fn admit(&mut self, runtime: &RuntimeIdentity, name: &str) -> rsi_meta::Result<()> {

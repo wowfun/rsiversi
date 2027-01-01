@@ -32,10 +32,7 @@ struct State {
 #[derive(Debug, Default)]
 struct Inner {
     answerers: BTreeMap<rsi_meta::RegistrationId, Arc<AnswererEntry>>,
-    snapshot: Option<(
-        rsi_meta::RegistrationOrderSnapshot,
-        Arc<[Arc<AnswererEntry>]>,
-    )>,
+    snapshot: Option<rsi_meta::RegistrationSnapshot<AnswererEntry>>,
 }
 
 #[derive(Debug)]
@@ -46,37 +43,12 @@ struct AnswererEntry {
 
 impl Inner {
     fn snapshot(&mut self) -> Result<Arc<[Arc<AnswererEntry>]>> {
-        if let Some((order, snapshot)) = &self.snapshot
-            && order.is_current()
-            && snapshot.iter().all(|entry| entry.position.is_admitting())
-        {
-            return Ok(snapshot.clone());
-        }
-        let entries: Vec<_> = self
-            .answerers
-            .values()
-            .filter(|entry| entry.position.is_admitting())
-            .cloned()
-            .collect();
-        let positions: Vec<_> = entries.iter().map(|entry| entry.position.clone()).collect();
-        let order = rsi_meta::RegistrationOrderSnapshot::capture(&positions)
-            .map_err(|error| ApprovalError::Answerer(error.to_string()))?;
-        let mut ranked: Vec<_> = entries.into_iter().zip(order.ranks()).collect();
-        ranked.sort_by(|left, right| left.1.cmp(right.1));
-        let entries: Arc<[_]> = ranked.into_iter().map(|(entry, _)| entry).collect();
-        let entries = self
-            .snapshot
-            .as_ref()
-            .filter(|(_, previous)| {
-                previous.len() == entries.len()
-                    && previous
-                        .iter()
-                        .zip(entries.iter())
-                        .all(|(left, right)| Arc::ptr_eq(left, right))
-            })
-            .map_or(entries.clone(), |(_, previous)| previous.clone());
-        self.snapshot = Some((order, entries.clone()));
-        Ok(entries)
+        rsi_meta::RegistrationSnapshot::capture(
+            &mut self.snapshot,
+            self.answerers.values(),
+            |entry| &entry.position,
+        )
+        .map_err(|error| ApprovalError::Answerer(error.to_string()))
     }
 }
 

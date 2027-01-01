@@ -348,12 +348,13 @@ async fn observe_event_order(root: &Context, owner: &Context) {
     let one = dispatch(1);
     let second = listen();
     let two = dispatch(2);
+    let again = dispatch(2);
     assert!(first.dispose().await.is_clean());
     let remaining = dispatch(1);
     assert!(second.dispose().await.is_clean());
     assert_eq!(
-        [empty, one, two, remaining, dispatch(0)],
-        [1, 1, 2, 1, 1],
-        "only multiple listeners need the composition order guard"
+        [empty, one, two, again, remaining, dispatch(0)],
+        [1, 1, 2, 1, 1, 1],
+        "the second dispatch reuses the published order without taking its guard"
     );
 }

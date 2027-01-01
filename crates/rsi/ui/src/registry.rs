@@ -7,7 +7,7 @@ use crate::{
 use futures_util::future::BoxFuture;
 use rsi_meta::{
     ActivationPlan, Context, Execution, LocalContract, RegistrationLease,
-    RegistrationOrderSnapshot, RegistrationPosition, RuntimeIdentity,
+    RegistrationOrderRevision, RegistrationPosition, RuntimeIdentity,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, Weak};
@@ -394,12 +394,9 @@ impl Ui {
         if entries.len() < 2 {
             return Ok(entries);
         }
-        let positions: Vec<_> = entries
-            .iter()
-            .map(|(_, entry)| entry.position.clone())
-            .collect();
-        let order = RegistrationOrderSnapshot::capture(&positions)?;
-        let mut ranked: Vec<_> = entries.into_iter().zip(order.ranks()).collect();
+        let positions: Vec<_> = entries.iter().map(|(_, entry)| &entry.position).collect();
+        let (_, ranks) = RegistrationOrderRevision::capture(&positions)?;
+        let mut ranked: Vec<_> = entries.into_iter().zip(&ranks).collect();
         ranked.sort_unstable_by(|((_, left), lrank), ((_, right), rrank)| {
             lrank
                 .compare_position(rrank)

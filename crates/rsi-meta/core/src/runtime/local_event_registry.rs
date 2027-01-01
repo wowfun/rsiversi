@@ -35,7 +35,7 @@ pub(super) struct LocalEventListeners {
 }
 
 struct CachedListeners {
-    revision: Option<Arc<()>>,
+    revision: RegistrationOrderRevision,
     members: Arc<LocalEventBindings>,
 }
 
@@ -83,15 +83,19 @@ impl LocalEventListeners {
     }
 
     fn snapshot(&mut self, runtime: &Runtime) -> Arc<LocalEventBindings> {
-        if self.bindings.len() == 1 {
-            let cache = self.snapshot.get_or_insert_with(|| {
-                let (_, entry) = self.bindings.first_key_value().expect("one listener");
-                CachedListeners {
-                    revision: None,
-                    members: runtime.local_event_bindings(vec![entry.binding.clone()]),
-                }
-            });
+        if let Some(cache) = &self.snapshot
+            && cache.revision.is_current()
+        {
             return cache.members.clone();
+        }
+        if self.bindings.len() == 1 {
+            let (_, entry) = self.bindings.first_key_value().expect("one listener");
+            let members = runtime.local_event_bindings(vec![entry.binding.clone()]);
+            self.snapshot = Some(CachedListeners {
+                revision: RegistrationOrderRevision::STABLE,
+                members: members.clone(),
+            });
+            return members;
         }
         runtime
             .inner
@@ -104,12 +108,6 @@ impl LocalEventListeners {
         runtime: &Runtime,
         order: &OrderView<'_>,
     ) -> Arc<LocalEventBindings> {
-        if let Some(cache) = &self.snapshot
-            && let Some(revision) = &cache.revision
-            && Arc::ptr_eq(revision, order.revision())
-        {
-            return cache.members.clone();
-        }
         let mut entries: Vec<_> = self
             .bindings
             .iter()
@@ -140,7 +138,7 @@ impl LocalEventListeners {
                 .zip(&cache.members.bindings)
                 .all(|((_, _, _, current), old)| Arc::ptr_eq(current, old))
         {
-            cache.revision = Some(order.revision().clone());
+            cache.revision = order.revision();
             return cache.members.clone();
         }
         let bindings = entries
@@ -149,7 +147,7 @@ impl LocalEventListeners {
             .collect();
         let members = runtime.local_event_bindings(bindings);
         self.snapshot = Some(CachedListeners {
-            revision: Some(order.revision().clone()),
+            revision: order.revision(),
             members: members.clone(),
         });
         members

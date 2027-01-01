@@ -80,7 +80,12 @@ Rank snapshots remain current when a position is reserved or released, or a
 parent publishes its existing order. Publishing an existing prefix uses the
 current ranks without allocating another order or sorting the remaining
 positions. Vacant ranks are skipped. Registrars track membership separately.
-An actual reorder invalidates captured ranks for the next dispatch.
+Registrars keep a weak reference to the published order revision alongside
+their ordered membership. Only the order registry owns the revision.
+An actual reorder replaces it, invalidating caches before the next dispatch.
+Reading an unchanged cache never takes the order guard or retains rank paths.
+A selection sharing one exact position has no relative ranks to invalidate.
+Comparisons are local to one capture. Captured work keeps its original order.
 Ordinary concurrent child admission or registration inside a single plugin does
 not promise deterministic order across runs.
 

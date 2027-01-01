@@ -1,7 +1,7 @@
 use crate::{ScopeError, ScopeKey, ScopeRoot};
 use rsi_counters::Mutex;
 use rsi_meta::{
-    MetaError, RegistrationContext, RegistrationId, RegistrationLease, RegistrationOrderSnapshot,
+    MetaError, RegistrationContext, RegistrationId, RegistrationLease, RegistrationOrderRevision,
     RegistrationPosition, RuntimeIdentity,
 };
 use std::collections::BTreeMap;
@@ -16,7 +16,7 @@ struct Entry<V: ?Sized> {
 
 struct Cache<V: ?Sized> {
     chain: Vec<ScopeKey>,
-    order: RegistrationOrderSnapshot,
+    order: RegistrationOrderRevision,
     entries: Vec<Arc<Entry<V>>>,
     values: Arc<[Arc<V>]>,
 }
@@ -160,13 +160,10 @@ impl<V: ?Sized + Send + Sync + 'static> ScopedContributions<V> {
                 Some((layer, entry.clone()))
             })
             .collect();
-        let positions: Vec<_> = eligible
-            .iter()
-            .map(|(_, entry)| entry.position.clone())
-            .collect();
-        let order = RegistrationOrderSnapshot::capture(&positions)?;
-        let mut ranked: Vec<_> = eligible.into_iter().zip(order.ranks()).collect();
-        ranked.sort_by(|((left, _), left_rank), ((right, _), right_rank)| {
+        let positions: Vec<_> = eligible.iter().map(|(_, entry)| &entry.position).collect();
+        let (order, ranks) = RegistrationOrderRevision::capture(&positions)?;
+        let mut ranked: Vec<_> = eligible.into_iter().zip(&ranks).collect();
+        ranked.sort_unstable_by(|((left, _), left_rank), ((right, _), right_rank)| {
             left.cmp(right).then_with(|| left_rank.cmp(right_rank))
         });
         let entries: Vec<_> = ranked.into_iter().map(|((_, entry), _)| entry).collect();

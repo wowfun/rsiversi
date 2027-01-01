@@ -3,12 +3,18 @@
 The public composition seam is `Runtime -> Context -> FiberHandle`. The crate
 contains no unsafe code.
 
-`RegistrationOrderSnapshot` captures all registration positions at one order
-revision. Its ranks compare composition position and then owner-local
+`RegistrationOrderRevision::capture` borrows the selected positions and returns
+a revision for cache reuse and temporary ranks for sorting this capture.
+Within one capture, ranks compare composition position and then owner-local
 registration sequence. `RegistrationRank::compare_position` compares only the
 composition position, allowing a product with stable contribution identities
 to supply its own final tie-break. Neither comparison key grants authority or
 serves as an identity.
+
+`RegistrationSnapshot` serves registrars that select all admitting entries in
+declaration order. The registrar owns entries and clears its cached snapshot
+on membership changes. Capture checks admission, preserves the same shared
+slice through unrelated reorders, and releases temporary ranks before dispatch.
 
 ## Runtime
 

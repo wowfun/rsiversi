@@ -683,9 +683,10 @@ async fn contribution_order_capture_is_consistent_across_reorder_and_rejects_oth
         .values()
         .cloned()
         .collect();
-    let captured = rsi_meta::RegistrationOrderSnapshot::capture(&positions).unwrap();
+    let positions: Vec<_> = positions.iter().collect();
+    let (captured, ranks) = rsi_meta::RegistrationOrderRevision::capture(&positions).unwrap();
     assert!(captured.is_current());
-    assert!(captured.ranks()[1] < captured.ranks()[0]);
+    assert!(ranks[1] < ranks[0]);
     let extra = root.child_position().unwrap();
     assert!(
         captured.is_current(),
@@ -708,9 +709,9 @@ async fn contribution_order_capture_is_consistent_across_reorder_and_rejects_oth
     );
     root.reorder_children(std::slice::from_ref(&b)).unwrap();
     assert!(!captured.is_current());
-    assert!(captured.ranks()[1] < captured.ranks()[0]);
-    let current = rsi_meta::RegistrationOrderSnapshot::capture(&positions).unwrap();
-    assert!(current.ranks()[0] < current.ranks()[1]);
+    assert!(ranks[1] < ranks[0]);
+    let (current, ranks) = rsi_meta::RegistrationOrderRevision::capture(&positions).unwrap();
+    assert!(ranks[0] < ranks[1]);
     root.reorder_children(std::slice::from_ref(&b)).unwrap();
     assert!(
         current.is_current(),
@@ -733,10 +734,53 @@ async fn contribution_order_capture_is_consistent_across_reorder_and_rejects_oth
         .values()
         .cloned()
         .collect();
-    assert!(rsi_meta::RegistrationOrderSnapshot::capture(&mixed).is_err());
+    let mixed: Vec<_> = mixed.iter().collect();
+    assert!(rsi_meta::RegistrationOrderRevision::capture(&mixed).is_err());
     assert!(other.shutdown().await.is_clean());
     assert!(runtime.shutdown().await.is_clean());
     assert_eq!(runtime.resource_snapshot().fibers.current, 0);
+}
+
+#[tokio::test]
+async fn ordered_snapshot_keeps_unchanged_members_and_observes_retired_entries() {
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    let mut entries = Vec::new();
+    let mut leases = Vec::new();
+    let first = root.child_position().unwrap();
+    let second = root.child_position().unwrap();
+    for position in [&second, &first] {
+        let (_, context) = owner(&root.with_child_position(position).unwrap()).await;
+        let (entry, lease) = context
+            .registration_context()
+            .unwrap()
+            .register("ordered entry", |_| Ok(()), Ok)
+            .unwrap();
+        entries.push(Arc::new(entry));
+        leases.push(lease);
+    }
+    let mut cache = None;
+    let mut snapshot = || {
+        rsi_meta::RegistrationSnapshot::capture(&mut cache, entries.iter(), |entry| entry).unwrap()
+    };
+    let original = snapshot();
+    assert!(Arc::ptr_eq(&original[0], &entries[1]));
+    root.reorder_children(&[root.child_position().unwrap()])
+        .unwrap();
+    assert!(Arc::ptr_eq(&original, &snapshot()));
+    root.reorder_children(&[second, first]).unwrap();
+    let reversed = snapshot();
+    assert!(Arc::ptr_eq(&reversed[0], &entries[0]));
+    assert!(Arc::ptr_eq(&reversed, &snapshot()));
+    // Removal can close admission before the registrar's undo acquires its lock.
+    drop(leases.pop());
+    let remaining = snapshot();
+    assert_eq!(remaining.len(), 1);
+    assert!(Arc::ptr_eq(&remaining[0], &entries[0]));
+    assert_eq!(original.len(), 2);
+    assert!(Arc::ptr_eq(&original[0], &entries[1]));
+    assert!(runtime.shutdown().await.is_clean());
+    assert!(snapshot().is_empty());
 }
 
 #[tokio::test]
@@ -754,10 +798,15 @@ async fn business_order_can_replace_the_owner_local_registration_tie_break() {
         .values()
         .cloned()
         .collect::<Vec<_>>();
-    let order = rsi_meta::RegistrationOrderSnapshot::capture(&positions).unwrap();
-    assert!(order.ranks()[0] < order.ranks()[1]);
+    let positions: Vec<_> = positions.iter().collect();
+    let (order, ranks) = rsi_meta::RegistrationOrderRevision::capture(&positions).unwrap();
+    let root = runtime.root();
+    let unrelated = root.child_position().unwrap();
+    root.reorder_children(&[unrelated]).unwrap();
+    assert!(order.is_current());
+    assert!(ranks[0] < ranks[1]);
     assert_eq!(
-        order.ranks()[0].compare_position(&order.ranks()[1]),
+        ranks[0].compare_position(&ranks[1]),
         std::cmp::Ordering::Equal
     );
     assert!(runtime.shutdown().await.is_clean());

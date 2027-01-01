@@ -378,6 +378,7 @@ fn inspect_fiber(fiber: &Arc<Fiber>, maximum: usize, runtime: &Runtime) -> Inspe
             .inner
             .composition_order
             .snapshot(|order| order.key(&position))
+            .into_vec()
     });
     result.effects.items = effects.iter().map(|effect| effect.inspection()).collect();
     result

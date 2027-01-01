@@ -1,9 +1,10 @@
 use super::{Context, Fiber, FiberData, FiberId, MetaError, Owner, Result, Runtime};
 use rsi_counters::Mutex;
+use smallvec::SmallVec;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, MutexGuard};
+use std::sync::{Arc, MutexGuard, Weak};
 
 /// Stable identity of one direct child's composition position.
 ///
@@ -160,11 +161,11 @@ impl CompositionOrder {
 
 pub(super) struct OrderView<'a>(&'a OrderState);
 impl OrderView<'_> {
-    pub(super) fn revision(&self) -> &Arc<()> {
-        &self.0.revision
+    pub(super) fn revision(&self) -> RegistrationOrderRevision {
+        RegistrationOrderRevision(Some(Arc::downgrade(&self.0.revision)))
     }
-    pub(super) fn key(&self, position: &ChildPosition) -> Vec<u64> {
-        let mut result = Vec::new();
+    pub(super) fn key(&self, position: &ChildPosition) -> SmallVec<[u64; 2]> {
+        let mut result = SmallVec::new();
         let mut current = Some(position);
         while let Some(ChildPosition(node)) = current {
             result.push(self.0.ranks[&(node.owner, node.id)]);
@@ -415,10 +416,10 @@ mod tests {
     }
 }
 
-/// Frozen comparison key for one contribution; rank is never an identity or map key.
+/// Temporary comparison key for registrations in the same capture.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub struct RegistrationRank {
-    path: Vec<u64>,
+    path: SmallVec<[u64; 2]>,
     registration: crate::RegistrationId,
 }
 
@@ -430,31 +431,21 @@ impl RegistrationRank {
     }
 }
 
-/// One immutable capture of contribution order for a registry dispatch.
-/// Registrars invalidate their membership cache separately when inserting/removing.
-#[derive(Clone)]
-pub struct RegistrationOrderSnapshot {
-    order: Option<Arc<CompositionOrder>>,
-    revision: Arc<()>,
-    ranks: Vec<RegistrationRank>,
-}
-impl fmt::Debug for RegistrationOrderSnapshot {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RegistrationOrderSnapshot")
-            .field("ranks", &self.ranks)
-            .finish_non_exhaustive()
-    }
-}
-impl RegistrationOrderSnapshot {
-    /// Captures all supplied positions at one rank publication boundary.
+/// A registry's cached order remains valid until the published revision changes.
+/// Registrars track membership separately on insertion and removal.
+#[derive(Clone, Debug)]
+pub struct RegistrationOrderRevision(Option<Weak<()>>);
+
+impl RegistrationOrderRevision {
+    pub(super) const STABLE: Self = Self(None);
+
+    /// Returns the revision and temporary comparison keys in input order.
     /// Foreign Runtime positions are rejected. No plugin callback is invoked.
-    pub fn capture(positions: &[super::RegistrationPosition]) -> Result<Self> {
+    pub fn capture(
+        positions: &[&super::RegistrationPosition],
+    ) -> Result<(Self, Vec<RegistrationRank>)> {
         let Some(first) = positions.first() else {
-            return Ok(Self {
-                order: None,
-                revision: Arc::new(()),
-                ranks: Vec::new(),
-            });
+            return Ok((Self::STABLE, Vec::new()));
         };
         let order = &first.position.0.order;
         rsi_counters::observe!(Budgets);
@@ -463,38 +454,93 @@ impl RegistrationOrderSnapshot {
                 resource: "registration order snapshot entries",
             });
         }
-        if positions[1..].iter().any(|position| {
+        let mut shared = true;
+        for position in &positions[1..] {
             rsi_counters::observe!(Verification);
-            !Arc::ptr_eq(order, &position.position.0.order)
-        }) {
-            return Err(MetaError::InvalidInput(
-                "contribution order cannot combine different Runtimes".into(),
-            ));
+            if !Arc::ptr_eq(order, &position.position.0.order) {
+                return Err(MetaError::InvalidInput(
+                    "contribution order cannot combine different Runtimes".into(),
+                ));
+            }
+            shared &= first.position == position.position;
         }
-        Ok(order.snapshot(|view| Self {
-            order: Some(order.clone()),
-            revision: view.revision().clone(),
-            ranks: positions
+        let ranks = |view: Option<&OrderView<'_>>| {
+            positions
                 .iter()
                 .map(|position| RegistrationRank {
-                    path: view.key(&position.position),
+                    path: view.map_or_else(SmallVec::new, |view| view.key(&position.position)),
                     registration: position.id(),
                 })
-                .collect(),
-        }))
+                .collect()
+        };
+        if shared {
+            return Ok((Self::STABLE, ranks(None)));
+        }
+        Ok(order.snapshot(|view| (view.revision(), ranks(Some(view)))))
     }
 
-    /// Immutable comparison keys in exactly the input order passed to capture.
-    pub fn ranks(&self) -> &[RegistrationRank] {
-        &self.ranks
-    }
-
-    /// Whether ranks have remained unchanged since capture. Existing dispatches
-    /// continue using their captured ranks even if this returns false.
+    /// Whether the captured order still applies to the same membership.
     pub fn is_current(&self) -> bool {
-        self.order
+        // Only OrderState owns a strong reference. Reorder replaces it under
+        // the order guard. No reader can keep the previous revision alive.
+        self.0
             .as_ref()
-            .is_none_or(|order| order.snapshot(|view| Arc::ptr_eq(&self.revision, view.revision())))
+            .is_none_or(|revision| revision.strong_count() != 0)
+    }
+}
+
+/// One immutable membership selection ordered by declaration.
+#[derive(Debug)]
+pub struct RegistrationSnapshot<T> {
+    revision: RegistrationOrderRevision,
+    entries: Arc<[Arc<T>]>,
+}
+
+impl<T> RegistrationSnapshot<T> {
+    /// Reuses the last ordered slice while selected entries and order match.
+    /// Callers clear the cache under their membership lock on insert and removal.
+    /// The projection only borrows a field. It must not invoke callbacks.
+    pub fn capture<'a>(
+        cache: &mut Option<Self>,
+        entries: impl Iterator<Item = &'a Arc<T>>,
+        position: fn(&T) -> &super::RegistrationPosition,
+    ) -> Result<Arc<[Arc<T>]>>
+    where
+        T: 'a,
+    {
+        if let Some(previous) = cache
+            && previous.revision.is_current()
+            && previous
+                .entries
+                .iter()
+                .all(|entry| position(entry).is_admitting())
+        {
+            return Ok(previous.entries.clone());
+        }
+        let entries: Vec<_> = entries
+            .filter(|entry| position(entry).is_admitting())
+            .collect();
+        let positions: Vec<_> = entries.iter().map(|entry| position(entry)).collect();
+        let (revision, ranks) = RegistrationOrderRevision::capture(&positions)?;
+        let mut ranked: Vec<_> = entries.into_iter().zip(&ranks).collect();
+        ranked.sort_unstable_by(|left, right| left.1.cmp(right.1));
+        if let Some(previous) = cache
+            && previous.entries.len() == ranked.len()
+            && previous
+                .entries
+                .iter()
+                .zip(&ranked)
+                .all(|(old, (new, _))| Arc::ptr_eq(old, new))
+        {
+            previous.revision = revision;
+            return Ok(previous.entries.clone());
+        }
+        let entries: Arc<[_]> = ranked.into_iter().map(|(entry, _)| entry.clone()).collect();
+        *cache = Some(Self {
+            revision,
+            entries: entries.clone(),
+        });
+        Ok(entries)
     }
 }
 
