@@ -3991,6 +3991,12 @@ await controller.selectSession("sess_a");
 
 const {ModelLiveDecoder} = await import('/document/assets/models/model-live.js');
 Object.assign(window.__E2E__, {
+  jobOutput(stream, {status="running",stdout="",stderr="",stdout_keep=0,stdoutStart=stdout_keep}) {
+    if (!stream.path.endsWith("/session/job-output/2/stream")) throw new Error("job output operation differs");
+    const tail = (bytes,start) => ({base64:btoa(bytes),start,end:start+bytes.length,truncated:start>0});
+    stream.handlers.onItem({target:stream.req.target,body:{stdout_keep,stderr_keep:0,
+      append:{status, stdout:tail(stdout,stdoutStart),stderr:tail(stderr,0)}}});
+  },
   textStream(kind = "text") {
     const decoder = new ModelLiveDecoder();
     let source = "", events = 0, cursor;
@@ -6188,8 +6194,7 @@ Object.assign(window.__E2E__, {
     await page.evaluate(() => {
       const stream = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/job-output/'));
       if (stream.req.input.kind !== 'background' || stream.req.input.id !== 'job-progress' || stream.req.input.origin !== 'effect-1') throw new Error('job identity differs');
-      stream.handlers.onItem({target:stream.req.target, body:{status:'running',
-        stdout:{base64:btoa('ready'),truncated:true},stderr:{base64:btoa('warning'),truncated:false}}});
+      window.__E2E__.jobOutput(stream,{stdout:'ready',stdoutStart:200,stderr:'warning'});
     });
     assert.deepEqual(await jobs.locator('pre').allTextContents(), ['ready','warning']);
     await jobs.getByText(locale === 'en' ? 'Earlier output omitted' : '已省略较早的输出').waitFor();
@@ -21739,8 +21744,7 @@ async function checkToolResults(page, locale) {
     assert.equal(await previewCount(),1);
     assert.deepEqual(await page.evaluate(() => {
       const stream = [...window.__E2E__.streams.values()].find(s => s.path.includes('/session/job-output/'));
-      stream.handlers.onItem({target:stream.req.target,body:{status:'running',
-        stdout:{base64:btoa('2 suites passed\x1b]0;unfinished'),truncated:false},stderr:{base64:btoa('warning'),truncated:false}}});
+      window.__E2E__.jobOutput(stream,{stdout:'2 suites passed\x1b]0;unfinished',stderr:'warning'});
       return stream.req.input;
     }),{kind:"foreground",turn_id:"checks",effect_id:"command-1"});
     await shellRow.locator('[data-terminal-output]').filter({hasText:"2 suites passed"}).waitFor();
@@ -30799,8 +30803,7 @@ async function checkPanelJobs(context, origin, locale) {
     await page.evaluate(() => {
       const env = window.__E2E__;
       const stream = env.jobStream = [...env.streams.values()].find(s => s.path.includes('/session/job-output/'));
-      stream.handlers.onItem({target:stream.req.target,body:{status:'running',
-        stdout:{base64:btoa('\x1b[32mready\x1b[0m\n'),truncated:false},stderr:{base64:btoa('warnings: 0'),truncated:false}}});
+      env.jobOutput(stream,{stdout:'\x1b[32mready\x1b[0m\n',stderr:'warnings: 0'});
     });
     assert.deepEqual(await region.locator('pre').allTextContents(),['ready','warnings: 0']);
     assert.equal(await region.locator('pre span').first().textContent(),'ready');
@@ -30817,12 +30820,12 @@ async function checkPanelJobs(context, origin, locale) {
     await checkTerminalCopy(region.locator("[data-terminal]"),command,locale);
     const output = region.locator('[data-terminal-output]');
     const lines = Array.from({length:40},(_,i) => 'test case ' + i).join('\n');
-    const sample = (error) => page.evaluate(({lines,error}) => {
-      const stream = window.__E2E__.jobStream;
-      stream.handlers.onItem({target:stream.req.target,body:{status:'running',
-        stdout:{base64:btoa('\x1b[32m' + lines),truncated:false},stderr:{base64:btoa(error),truncated:false}}});
-    },{lines,error});
-    await sample('warnings: 0');
+    const stdout = '\x1b[32m' + lines;
+    const sample = patch => page.evaluate(patch => {
+      const env = window.__E2E__;
+      env.jobOutput(env.jobStream,patch);
+    },patch);
+    await sample({stdout,stderr:'warnings: 0'});
     assert.deepEqual(await output.locator('pre').allTextContents(),[lines,'warnings: 0']);
     assert.equal(await output.getByRole('group',{name:locale === 'en' ? 'Standard output' : '标准输出'}).textContent(),lines);
     assert.equal(await output.getByRole('group',{name:locale === 'en' ? 'Standard error' : '标准错误'}).textContent(),'warnings: 0');
@@ -30847,7 +30850,7 @@ async function checkPanelJobs(context, origin, locale) {
       getSelection().setBaseAndExtent(text,n,text,text.length);
       return el.scrollTop;
     });
-    await sample('warnings: 1');
+    await sample({stdout_keep:stdout.length,stderr:'warnings: 1'});
     assert.deepEqual(await output.evaluate(el => [el.scrollTop,String(getSelection()),el.lastElementChild.textContent]),
       [top,'test case 39','warnings: 1']);
     if (process.env.RSI_WEB_REPORT) await panel.screenshot({path:join(process.env.RSI_WEB_REPORT,'job-sample-'+locale+'.png')});
@@ -30938,8 +30941,7 @@ async function checkRetainedJob(page,region,locale) {
   await page.evaluate(() => {
     const env=window.__E2E__;
     const stream=env.watchedOutput=[...env.streams.values()].find(s=>s.path.includes("/session/job-output/"));
-    stream.handlers.onItem({target:stream.req.target,body:{status:"running",
-      stdout:{base64:btoa("building"),truncated:false},stderr:{base64:"",truncated:false}}});
+    env.jobOutput(stream,{stdout:"building"});
   });
   await publish("completed");
   assert(await preview.evaluate(el=>el.isConnected),"settlement while another job runs must keep the preview");
@@ -30951,8 +30953,7 @@ async function checkRetainedJob(page,region,locale) {
   assert.deepEqual(await streams(),[true]);
   await page.evaluate(() => {
     const stream=window.__E2E__.watchedOutput;
-    stream.handlers.onItem({target:stream.req.target,body:{status:"completed",
-      stdout:{base64:btoa("docs checked"),truncated:false},stderr:{base64:"",truncated:false}}});
+    window.__E2E__.jobOutput(stream,{status:"completed",stdout:"docs checked"});
   });
   await watched.getByText("docs checked",{exact:true}).waitFor();
   if (process.env.RSI_WEB_REPORT) await region.screenshot({

@@ -206,14 +206,13 @@ pub(super) async fn job_output(
     let operation = Operation::ObserveJobOutput;
     let (session, mut source) = open(handle, operation, job).await?;
     Ok(Box::pin(async_stream::try_stream! {
+        let mut cursor = rsi_session_protocol::JobOutputCursor::default();
         while let Some(message) = source.next().await {
             let message = message.map_err(|error| stream_error(operation, error))?;
-            let sample: rsi_agent_turn_protocol::JobPreview = decode(&session.target, operation, &message)?;
+            let update = decode(&session.target, operation, &message)?;
             drop(message);
-            for tail in [&sample.stdout, &sample.stderr] {
-                tail.validate(rsi_session_protocol::JOB_OUTPUT_TAIL_BYTES).map_err(|_|client::malformed(operation))?;
-            }
-            yield sample;
+            cursor.accept(&update).map_err(|_|client::malformed(operation))?;
+            yield update;
         }
     }))
 }

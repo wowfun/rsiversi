@@ -1941,7 +1941,7 @@ impl SessionHandle for LocalSessionHandle {
         }
         let owner = self.clone();
         Ok(Box::pin(async_stream::try_stream! {
-            let mut previous = None;
+            let mut cursor = rsi_session_protocol::JobOutputCursor::default();
             let (binding,mut changes) = match target {
                 JobOutputTarget::Background(job) => {
                     let (jobs, scope) = owner.background_scope().await?;
@@ -1987,10 +1987,8 @@ impl SessionHandle for LocalSessionHandle {
                 };
                 let Some(sample) = sample else {break};
                 let terminal = sample.status.is_terminal();
-                let position = (sample.stdout.end, sample.stderr.end, sample.status);
-                if previous != Some(position) {
-                    previous = Some(position);
-                    yield sample;
+                if let Some(update) = cursor.advance(sample) {
+                    yield update;
                 }
                 if terminal || (roster.is_none() && changes.is_none()) {break}
                 tokio::select! {

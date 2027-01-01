@@ -101,9 +101,12 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
         .await
         .unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
+        let mut output = Vec::new();
         while let Some(sample) = live.next().await {
             let sample = sample.unwrap();
-            if sample.stdout.bytes == b"preview-before-exit" {
+            assert_eq!(sample.stdout_keep, output.len());
+            output.extend(sample.append.stdout.bytes);
+            if output == b"preview-before-exit" {
                 return;
             }
         }
@@ -321,17 +324,22 @@ async fn background_round_trip(explicit: bool) {
     };
     drop(before);
     child.write_all(b"finish\n").await.unwrap();
-    let final_output = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    let mut stdout = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
         loop {
             let frame = reopened.next().await.unwrap().unwrap();
-            if frame.status.is_terminal() {
-                break frame;
+            assert_eq!(frame.stdout_keep, stdout.len());
+            stdout.extend(frame.append.stdout.bytes);
+            assert_eq!(frame.stderr_keep, b"progress".len());
+            assert!(frame.append.stderr.bytes.is_empty());
+            if frame.append.status.is_terminal() {
+                break;
             }
         }
     })
     .await
     .unwrap();
-    assert_eq!(final_output.stdout.bytes, b"fixture complete");
+    assert_eq!(stdout, b"fixture complete");
     assert!(reopened.next().await.is_none());
     assert_completion_wake(&handle, &requests, identity.origin.as_str(), cursor).await;
     daemon.shutdown().await;
@@ -351,8 +359,8 @@ async fn follow_background_progress(
         .await
         .unwrap();
     let start = output.next().await.unwrap().unwrap();
-    assert_eq!(start.status, rsi_jobs::JobStatus::Running);
-    assert!(start.stderr.bytes.is_empty());
+    assert_eq!(start.append.status, rsi_jobs::JobStatus::Running);
+    assert!(start.append.stderr.bytes.is_empty());
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(250), output.next())
             .await
@@ -364,7 +372,7 @@ async fn follow_background_progress(
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(progress.stderr.bytes, b"progress");
+    assert_eq!(progress.append.stderr.bytes, b"progress");
     drop(output);
     let mut reopened = handle
         .observe_job_output(rsi_session_protocol::JobOutputTarget::Background(

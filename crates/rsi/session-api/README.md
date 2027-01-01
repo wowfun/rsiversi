@@ -51,10 +51,14 @@ the encoded message in this adapter. Cancelling the surface releases every sourc
 background jobs. Combined surfaces subscribe to this roster alongside other
 sources in one request. A row may include the approved description.
 `session/job-kill/1` requests a Host-authorized stop by job and effect ID.
-The `session/job-output/1` read subscription accepts a `background` target
+The `session/job-output/2` read subscription accepts a `background` target
 with job `id` and `origin` or a `foreground` target with `turn_id` and
-`effect_id` under its attached Session. Its bounded initial sample,
-subsequent changes and cancellation follow the [Session contract](../session-protocol/README.md).
+`effect_id` under its attached Session. Each reply has `stdout_keep`,
+`stderr_keep` and `append`. The latter carries status and the two appended
+ranges with padded base64 bytes, absolute offsets and any completed output
+references. A retained suffix must fit the previous tail and end exactly
+where the new range starts. Initial delivery, size bounds and cancellation
+follow the [Session contract](../session-protocol/README.md).
 
 The Host owner can author reminders through `execute-command` using the
 [Schedule command](../../rsi-agent/schedule/README.md) and the ordinary

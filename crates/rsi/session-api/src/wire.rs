@@ -452,6 +452,7 @@ impl Operation {
             Self::History => 12,
             Self::Recent | Self::Observe | Self::SurfaceObserve => 11,
             Self::InheritedHistory
+            | Self::ObserveJobOutput
             | Self::TeamTasks
             | Self::Metrics
             | Self::DeleteScheduledTask => 2,
@@ -860,6 +861,10 @@ mod terminal_admission_tests {
     use super::*;
     #[test]
     fn output_polling_does_not_occupy_data_admission() {
+        let jobs = Operation::ObserveJobOutput.spec();
+        assert_eq!(jobs.id.version(), 2);
+        assert_eq!(jobs.class, OperationClass::Subscription);
+        assert_eq!(jobs.effect, OperationEffect::Read);
         let spec = Operation::TerminalOutput.spec();
         assert_eq!(spec.class, OperationClass::Subscription);
         assert_eq!(spec.effect, OperationEffect::Read);

@@ -259,15 +259,35 @@ async fn output_observation_rejects_invalid_or_oversized_tails_at_admission() {
         effect_id: rsi_agent_session_protocol::EffectId::new("tool").unwrap(),
     };
     let one = json!({"base64":"YQ==","start":0,"end":1,"truncated":false});
-    let sample = |stderr| envelope(json!({"status":"running","stdout":one,"stderr":stderr}));
-    for tail in [
-        json!({"base64":"YQ==","start":0,"end":2,"truncated":false}),
-        json!({"base64":"YQ==","start":1,"end":2,"truncated":false}),
-        json!({"base64":"AAAA".repeat(2731),"start":0,"end":8193,"truncated":false}),
+    let sample = |keep, stderr| {
+        envelope(json!({"stdout_keep":0,"stderr_keep":keep,
+        "append":{"status":"running","stdout":one,"stderr":stderr}}))
+    };
+    for (keep, tail) in [
+        (
+            0,
+            json!({"base64":"YQ==","start":0,"end":2,"truncated":false}),
+        ),
+        (
+            0,
+            json!({"base64":"YQ==","start":1,"end":2,"truncated":false}),
+        ),
+        (
+            0,
+            json!({"base64":"AAAA".repeat(2731),"start":0,"end":8193,"truncated":false}),
+        ),
+        (
+            1,
+            json!({"base64":"YQ==","start":2,"end":3,"truncated":true}),
+        ),
+        (2, json!({"base64":"","start":1,"end":1,"truncated":true})),
     ] {
-        remote.stream(&[sample(one.clone()), sample(tail)]);
+        remote.stream(&[sample(0, one.clone()), sample(keep, tail)]);
         let mut stream = handle.observe_job_output(target.clone()).await.unwrap();
-        assert_eq!(stream.next().await.unwrap().unwrap().stdout.bytes, b"a");
+        assert_eq!(
+            stream.next().await.unwrap().unwrap().append.stdout.bytes,
+            b"a"
+        );
         assert!(matches!(
             stream.next().await.unwrap(),
             Err(SessionError::Api(ApiError::Invalid(_)))

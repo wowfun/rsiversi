@@ -37,8 +37,14 @@ target identifies its exact job and origin. A foreground target identifies
 the Turn and admitted Tool effect. The Host binds the current claim and
 watches only that job. It delivers up to 8 KiB of the current retained
 bytes per stream, wakes when output changes and drains the terminal sample.
-Both standard output and standard error carry their own byte range and
-omission flag. A client checks these bounds when admitting a wire sample. Collapsing the row releases
+Each observation starts with the complete tails. Later updates keep a
+suffix of each previous tail and append only the new bytes. A zero keep
+count replaces that tail, including after an overrun. The appended byte
+ranges are absolute. The start of the displayed range is the appended
+start minus the keep count. A positive displayed start means earlier
+output was omitted. Each new subscription starts independently, including
+when the same command becomes visible again. These cursors live only in
+the observation. They never advance the model's reporting position. Collapsing the row releases
 the observation. A quiet native command produces no output reads over the transport.
 Stopping a published Session's work requires Host owner access. This applies to
 exact Message and Turn cancellation, inbox and Session cancellation, stopping a

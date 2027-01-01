@@ -61,8 +61,8 @@ pub use surface::{SurfaceSource, SurfaceStream, SurfaceUpdate, SurfaceView};
 mod interactions;
 mod jobs;
 pub use jobs::{
-    BackgroundJobId, BackgroundJobsStream, JOB_OUTPUT_TAIL_BYTES, JobOutputStream, JobOutputTarget,
-    JobsCollection, JobsRetention, JobsSnapshot,
+    BackgroundJobId, BackgroundJobsStream, JOB_OUTPUT_TAIL_BYTES, JobOutputCursor, JobOutputStream,
+    JobOutputTarget, JobOutputUpdate, JobsCollection, JobsRetention, JobsSnapshot,
 };
 pub use rsi_jobs::{JobRosterRow, MAXIMUM_JOBS_PER_LIST as MAXIMUM_BACKGROUND_JOBS};
 mod projections;

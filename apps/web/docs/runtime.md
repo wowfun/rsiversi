@@ -338,9 +338,12 @@ its top-level display fields. The transcript text never includes argument
 fragments. Nested data, program source and write bodies stay out of the
 preview. A recorded intent replaces preparation metadata and its recorded
 start enables the running view. Only an open, visible running command
-subscribes to `session/job-output/1` for its exact Turn and effect.
+subscribes to [`session/job-output/2`](../../../crates/rsi/session-api/README.md) for its exact Turn and effect.
 The same subscription serves an expanded background job by job and origin.
-Closing the row releases that work. Streaming, settlement and history replay derive the same reply ID
+Keep raw bytes for each visible stream so a character or escape sequence
+split across appends displays correctly. An unchanged channel retains its
+text and selection. Hiding or closing the row releases the observation and
+both byte windows. At stream end only the rendered result stays in the row. Streaming, settlement and history replay derive the same reply ID
 `assistant-<turn_id>/<effect_id>`. The separator is outside the Agent
 identity alphabet. A [history row](../../../crates/rsi/session-protocol/README.md)
 for a user, Tool or imported reply uses `user-`, `tool-` or `imported-`
