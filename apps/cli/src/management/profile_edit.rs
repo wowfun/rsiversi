@@ -1,7 +1,6 @@
 use super::{
-    AgentPresetManager, BTreeMap, ManagementOutput, ProfileCatalog, ProfileCommand, ProfileKind,
-    ProfileOperationKind, RsiError, StandardComposition, application_profile_id, boot,
-    host_profile_id, report_error, standard_paths, write_json,
+    AgentPresetManager, BTreeMap, ManagementOutput, ProfileCatalog, ProfileId, RsiError,
+    StandardComposition, boot, write_json,
 };
 use rsi_meta_profile::{
     NodeChange, NodeChangeAspect, NodeChangeKind, ProfileSnapshot, SnapshotNode,
@@ -10,57 +9,62 @@ use serde_json::{Value, json};
 use std::io::Read as _;
 use std::os::unix::fs::OpenOptionsExt as _;
 
-pub(super) async fn run(command: &ProfileCommand) -> u8 {
-    match edit(command).await {
-        Ok(value) => {
-            let output = match command.output {
-                ManagementOutput::Json => write_json(&value),
-                ManagementOutput::Text => {
-                    rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&value))
-                        .map_err(|_| RsiError::Boot("Profile edit output could not encode".into()))
-                        .and_then(|text| rsi_terminal::write_text_line(&text))
-                }
-            };
-            output.map_or_else(|error| report_error(&error), |()| 0)
+pub(super) async fn run(
+    catalog: &ProfileCatalog,
+    id: &ProfileId,
+    source: &str,
+    digest: Option<&str>,
+    output: ManagementOutput,
+) -> rsi::Result<()> {
+    let value = edit(catalog, id, source, digest).await?;
+    match output {
+        ManagementOutput::Json => write_json(&value),
+        ManagementOutput::Text => {
+            let text = rsi_counters::observe!(Serialization, serde_json::to_string_pretty(&value))
+                .map_err(|_| RsiError::Boot("Profile edit output could not encode".into()))?;
+            rsi_terminal::write_text_line(&text)
         }
-        Err(error) => report_error(&error),
     }
 }
 
-async fn edit(command: &ProfileCommand) -> rsi::Result<Value> {
-    let proposed = read_source(&command.ids[1])?;
-    let paths = standard_paths()?;
-    let catalog = ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata());
+async fn edit(
+    catalog: &ProfileCatalog,
+    id: &ProfileId,
+    source: &str,
+    digest: Option<&str>,
+) -> rsi::Result<Value> {
+    let proposed = read_source(source)?;
     #[cfg(target_os = "linux")]
     let coding = super::super::standard_coding_tools()?;
     #[cfg(not(target_os = "linux"))]
     let coding = None;
-    let composition =
-        StandardComposition::new(paths, BTreeMap::new(), coding, rsi_app_catalog::metadata())
-            .with_standard_personal_directories()?;
+    let composition = StandardComposition::new(
+        catalog.paths().clone(),
+        BTreeMap::new(),
+        coding,
+        rsi_app_catalog::metadata(),
+    )
+    .with_standard_personal_directories()?;
     let presets = AgentPresetManager::open_standard(&composition).await?;
     let result = (|| {
         let composition = composition.with_agent_presets(&presets)?;
-        let host = match command.kind {
-            ProfileKind::Host => composition.build_for_preview().map_err(boot)?,
-            ProfileKind::Application => {
-                rsi::standard_application_host(rsi_app_catalog::compose(composition)?, Vec::new())?
-                    .0
+        let host;
+        let edit = match id {
+            ProfileId::Host(id) => {
+                host = composition.build_for_preview().map_err(boot)?;
+                catalog.preview_host_edit(&host, id, &proposed)
             }
-        };
-        let edit = match command.kind {
-            ProfileKind::Host => {
-                catalog.preview_host_edit(&host, &host_profile_id(&command.ids[0])?, &proposed)
+            ProfileId::Application(id) => {
+                (host, _) = rsi::standard_application_host(
+                    rsi_app_catalog::compose(composition)?,
+                    Vec::new(),
+                )?;
+                catalog.preview_application_edit(&host, id, &proposed)
             }
-            ProfileKind::Application => catalog.preview_application_edit(
-                &host,
-                &application_profile_id(&command.ids[0])?,
-                &proposed,
-            ),
         }
         .map_err(boot)?;
-        if command.operation == ProfileOperationKind::CommitEdit {
-            if command.ids[2] != edit.review_digest() {
+        if let Some(digest) = digest {
+            if digest != edit.review_digest() {
                 return Err(RsiError::Boot(
                     "Profile edit differs from the reviewed digest; preview again".into(),
                 ));

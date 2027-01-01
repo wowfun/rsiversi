@@ -10,6 +10,7 @@ fn information_and_usage_errors_do_not_start_the_async_runtime() {
         (vec!["agent-preset", "unknown"], 2),
         (vec!["plugin", "list", "extra"], 2),
         (vec!["core", "recover", "extra"], 2),
+        (vec!["profile", "application", "path", ""], 2),
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_rsi"))
             .env("TOKIO_WORKER_THREADS", "invalid")
@@ -25,8 +26,48 @@ fn information_and_usage_errors_do_not_start_the_async_runtime() {
     }
 }
 
+fn isolated_cli(root: &std::path::Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rsi"));
+    for name in ["config", "data", "state", "cache", "tmp"] {
+        command.arg(format!("--{name}-home")).arg(root.join(name));
+    }
+    command
+}
+
 #[test]
-fn rejected_importer_cannot_reset_configuration_or_initialize_the_store() {
+fn profile_list_preserves_user_and_builtin_sources_in_both_formats() {
+    let root = tempfile::tempdir().unwrap();
+    let run = |args: &[&str]| {
+        let result = isolated_cli(root.path())
+            .args(["profile", "host"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        result.stdout
+    };
+    run(&["copy", "standard", "local"]);
+    let json: serde_json::Value =
+        serde_json::from_slice(&run(&["list", "--output", "json"])).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "version": 1, "type": "host_profile_list",
+            "profiles": [{"id":"local", "source":"user"}, {"id":"standard", "source":"builtin"}]
+        })
+    );
+    assert_eq!(
+        run(&["list"]),
+        b"ID\tSOURCE\nlocal\tuser\nstandard\tbuiltin\n"
+    );
+}
+
+#[test]
+fn rejected_maintenance_cannot_reset_configuration_or_initialize_the_store() {
     let root = tempfile::tempdir().unwrap();
     let config = root.path().join("config");
     std::fs::create_dir(&config).unwrap();
@@ -34,18 +75,35 @@ fn rejected_importer_cannot_reset_configuration_or_initialize_the_store() {
     let original = b"default_application = 'personal'\n";
     std::fs::write(&launch, original).unwrap();
     for options in [
-        &[][..],
-        &["pkg/export", "--program", "relative", "spec"],
-        &["pkg/export", "--program", "relative", "--help"],
+        &["plugin", "install", "--importer"][..],
+        &[
+            "plugin",
+            "install",
+            "--importer",
+            "pkg/export",
+            "--program",
+            "relative",
+            "spec",
+        ],
+        &[
+            "plugin",
+            "install",
+            "--importer",
+            "pkg/export",
+            "--program",
+            "relative",
+            "--help",
+        ],
+        &["profile", "application", "show", "../invalid"],
+        &["profile", "host", "copy", "standard", "a/b"],
+        &["profile", "host", "preview", ".."],
+        #[cfg(unix)]
+        &["profile", "host", "preview-edit", "standard", ""],
+        #[cfg(unix)]
+        &["profile", "host", "commit-edit", "standard", "path", "bad"],
     ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_rsi"));
-        for name in ["config", "data", "state", "cache", "tmp"] {
-            command
-                .arg(format!("--{name}-home"))
-                .arg(root.path().join(name));
-        }
-        let output = command
-            .args(["--reset-config", "plugin", "install", "--importer"])
+        let output = isolated_cli(root.path())
+            .arg("--reset-config")
             .args(options)
             .output()
             .unwrap();

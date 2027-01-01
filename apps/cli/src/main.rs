@@ -77,8 +77,7 @@ use launch::paths as standard_paths;
 use application::{report_error, run_application};
 use cli::{
     AgentPresetCommand, AgentPresetOperation, AgentStoreCommand, ApplicationInvocation,
-    BOOT_FAILURE_EXIT_CODE, ManagementOutput, Parse, ProfileCommand, ProfileKind,
-    ProfileOperationKind,
+    BOOT_FAILURE_EXIT_CODE, ManagementOutput, Parse, ProfileCommand, ProfileId, ProfileOperation,
 };
 #[cfg(any(target_os = "linux", windows))]
 use cli::{HostCommand, HostOperation};

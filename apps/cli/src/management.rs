@@ -1,9 +1,9 @@
 use super::{
     AgentPresetCommand, AgentPresetHealth, AgentPresetId, AgentPresetManager, AgentPresetOperation,
-    AgentPresetRow, AgentPresetSource, AgentPresetTrust, AgentStoreCommand, ApplicationProfileId,
-    BTreeMap, HostProfileId, ManagementOutput, ProfileCatalog, ProfileCommand, ProfileKind,
-    ProfileOperationKind, ProfileSource, RsiError, Serialize, SqliteStore, StandardComposition,
-    Write, boot, report_error, standard_paths,
+    AgentPresetRow, AgentPresetSource, AgentPresetTrust, AgentStoreCommand, BTreeMap,
+    HostProfileId, ManagementOutput, ProfileCatalog, ProfileCommand, ProfileId, ProfileOperation,
+    ProfileSource, RsiError, Serialize, SqliteStore, StandardComposition, Write, boot,
+    report_error, standard_paths,
 };
 use rsi_terminal::write_text_line;
 
@@ -67,179 +67,141 @@ pub(super) async fn run_agent_store(command: AgentStoreCommand) -> u8 {
 
 #[allow(clippy::too_many_lines)] // One closed Profile command matrix owns all output variants.
 pub(super) async fn run_profile(command: &ProfileCommand) -> u8 {
-    #[cfg(unix)]
-    if matches!(
-        command.operation,
-        ProfileOperationKind::PreviewEdit | ProfileOperationKind::CommitEdit
-    ) {
-        return profile_edit::run(command).await;
-    }
-    if matches!(
-        (command.kind, command.operation),
-        (ProfileKind::Host, ProfileOperationKind::Preview)
-    ) {
-        return run_host_profile_preview(command).await;
-    }
-    let result = (|| -> rsi::Result<()> {
-        let paths = standard_paths()?;
-        let catalog = ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata());
-        match (command.kind, command.operation) {
-            (ProfileKind::Application, ProfileOperationKind::List) => {
-                let rows = catalog.list_applications().map_err(boot)?;
-                write_profile_rows(
-                    command.output,
-                    "application_profile_list",
-                    rows.into_iter()
-                        .map(|row| (row.id.to_string(), row.source))
-                        .collect(),
-                )
-            }
-            (ProfileKind::Host, ProfileOperationKind::List) => {
-                let rows = catalog.list_hosts().map_err(boot)?;
-                write_profile_rows(
-                    command.output,
-                    "host_profile_list",
-                    rows.into_iter()
-                        .map(|row| (row.id.to_string(), row.source))
-                        .collect(),
-                )
-            }
-            (ProfileKind::Application, ProfileOperationKind::Show) => {
-                let id = application_profile_id(&command.ids[0])?;
-                let document = catalog.application(&id).map_err(boot)?;
-                rsi_counters::observe!(Encoding);
-                let contents = String::from_utf8(document.contents).map_err(boot)?;
-                write_profile_document(
-                    command.output,
-                    "application_profile",
-                    id.as_str(),
-                    document.source,
-                    document.path.as_deref(),
-                    &contents,
-                )
-            }
-            (ProfileKind::Host, ProfileOperationKind::Show) => {
-                let id = host_profile_id(&command.ids[0])?;
-                let (document, bytes) = catalog.read_host(&id).map_err(boot)?;
-                rsi_counters::observe!(Encoding);
-                let contents = std::str::from_utf8(&bytes)
-                    .map_err(|_| RsiError::Boot("Host Profile source is not valid UTF-8".into()))?;
-                write_profile_document(
-                    command.output,
-                    "host_profile",
-                    id.as_str(),
-                    document.source,
-                    document.path.as_deref(),
-                    contents,
-                )
-            }
-            (ProfileKind::Application, ProfileOperationKind::Path) => {
-                let id = application_profile_id(&command.ids[0])?;
-                let document = catalog.application(&id).map_err(boot)?;
-                write_profile_path(
-                    command.output,
-                    "application_profile_path",
-                    id.as_str(),
-                    document.source,
-                    document.path.as_deref(),
-                )
-            }
-            (ProfileKind::Host, ProfileOperationKind::Path) => {
-                let id = host_profile_id(&command.ids[0])?;
-                let document = catalog.host(&id).map_err(boot)?;
-                write_profile_path(
-                    command.output,
-                    "host_profile_path",
-                    id.as_str(),
-                    document.source,
-                    document.path.as_deref(),
-                )
-            }
-            (ProfileKind::Application, ProfileOperationKind::Copy) => {
-                let source = application_profile_id(&command.ids[0])?;
-                let target = application_profile_id(&command.ids[1])?;
-                let path = catalog.copy_application(&source, &target).map_err(boot)?;
-                write_profile_mutation(
-                    command.output,
-                    "application_profile",
-                    "copied",
-                    &target,
-                    &path,
-                )
-            }
-            (ProfileKind::Host, ProfileOperationKind::Copy) => {
-                let source = host_profile_id(&command.ids[0])?;
-                let target = host_profile_id(&command.ids[1])?;
-                let path = catalog.copy_host(&source, &target).map_err(boot)?;
-                write_profile_mutation(command.output, "host_profile", "copied", &target, &path)
-            }
-            (ProfileKind::Application, ProfileOperationKind::Delete) => {
-                let id = application_profile_id(&command.ids[0])?;
-                let path = catalog.application_path(&id);
-                catalog.delete_application(&id).map_err(boot)?;
-                write_profile_mutation(command.output, "application_profile", "deleted", &id, &path)
-            }
-            (ProfileKind::Host, ProfileOperationKind::Delete) => {
-                let id = host_profile_id(&command.ids[0])?;
-                let path = catalog.host_path(&id);
-                catalog.delete_host(&id).map_err(boot)?;
-                write_profile_mutation(command.output, "host_profile", "deleted", &id, &path)
-            }
-            (ProfileKind::Host | ProfileKind::Application, ProfileOperationKind::Preview) => {
-                unreachable!()
-            }
-            #[cfg(unix)]
-            (_, ProfileOperationKind::PreviewEdit | ProfileOperationKind::CommitEdit) => {
-                unreachable!("source editing is dispatched before catalog operations")
-            }
-        }
-    })();
-    result.map_or_else(|error| report_error(&error), |()| 0)
+    execute_profile(command)
+        .await
+        .map_or_else(|error| report_error(&error), |()| 0)
 }
 
-pub(super) async fn run_host_profile_preview(command: &ProfileCommand) -> u8 {
-    let paths = match standard_paths() {
-        Ok(paths) => paths,
-        Err(error) => return report_error(&error),
-    };
-    let id = match host_profile_id(&command.ids[0]) {
-        Ok(id) => id,
-        Err(error) => return report_error(&error),
-    };
-    let document = match ProfileCatalog::new(paths.clone(), rsi_app_catalog::metadata()).host(&id) {
-        Ok(document) => document,
-        Err(error) => return report_error(&boot(error)),
-    };
+async fn execute_profile(command: &ProfileCommand) -> rsi::Result<()> {
+    let catalog = ProfileCatalog::new(standard_paths()?, rsi_app_catalog::metadata());
+    match &command.operation {
+        ProfileOperation::ListApplications => {
+            let rows = catalog.list_applications().map_err(boot)?;
+            write_profile_rows(
+                command.output,
+                "application_profile_list",
+                rows.iter().map(|row| (row.id.as_str(), row.source)),
+            )
+        }
+        ProfileOperation::ListHosts => {
+            let rows = catalog.list_hosts().map_err(boot)?;
+            write_profile_rows(
+                command.output,
+                "host_profile_list",
+                rows.iter().map(|row| (row.id.as_str(), row.source)),
+            )
+        }
+        ProfileOperation::Show(ProfileId::Application(id)) => {
+            let document = catalog.application(id).map_err(boot)?;
+            rsi_counters::observe!(Encoding);
+            let contents = String::from_utf8(document.contents).map_err(boot)?;
+            write_profile_document(
+                command.output,
+                "application_profile",
+                id.as_str(),
+                document.source,
+                document.path.as_deref(),
+                &contents,
+            )
+        }
+        ProfileOperation::Show(ProfileId::Host(id)) => {
+            let (document, bytes) = catalog.read_host(id).map_err(boot)?;
+            rsi_counters::observe!(Encoding);
+            let contents = std::str::from_utf8(&bytes)
+                .map_err(|_| RsiError::Boot("Host Profile source is not valid UTF-8".into()))?;
+            write_profile_document(
+                command.output,
+                "host_profile",
+                id.as_str(),
+                document.source,
+                document.path.as_deref(),
+                contents,
+            )
+        }
+        ProfileOperation::Path(ProfileId::Application(id)) => {
+            let document = catalog.application(id).map_err(boot)?;
+            write_profile_path(
+                command.output,
+                "application_profile_path",
+                id.as_str(),
+                document.source,
+                document.path.as_deref(),
+            )
+        }
+        ProfileOperation::Path(ProfileId::Host(id)) => {
+            let document = catalog.host(id).map_err(boot)?;
+            write_profile_path(
+                command.output,
+                "host_profile_path",
+                id.as_str(),
+                document.source,
+                document.path.as_deref(),
+            )
+        }
+        ProfileOperation::CopyApplication(source, target) => {
+            let path = catalog.copy_application(source, target).map_err(boot)?;
+            write_profile_mutation(
+                command.output,
+                "application_profile",
+                "copied",
+                target,
+                &path,
+            )
+        }
+        ProfileOperation::CopyHost(source, target) => {
+            let path = catalog.copy_host(source, target).map_err(boot)?;
+            write_profile_mutation(command.output, "host_profile", "copied", target, &path)
+        }
+        ProfileOperation::Delete(ProfileId::Application(id)) => {
+            let path = catalog.application_path(id);
+            catalog.delete_application(id).map_err(boot)?;
+            write_profile_mutation(command.output, "application_profile", "deleted", id, &path)
+        }
+        ProfileOperation::Delete(ProfileId::Host(id)) => {
+            let path = catalog.host_path(id);
+            catalog.delete_host(id).map_err(boot)?;
+            write_profile_mutation(command.output, "host_profile", "deleted", id, &path)
+        }
+        ProfileOperation::Preview(id) => preview_host(&catalog, id, command.output).await,
+        #[cfg(unix)]
+        ProfileOperation::Edit { id, source, digest } => {
+            profile_edit::run(&catalog, id, source, digest.as_deref(), command.output).await
+        }
+    }
+}
+
+async fn preview_host(
+    catalog: &ProfileCatalog,
+    id: &HostProfileId,
+    output: ManagementOutput,
+) -> rsi::Result<()> {
+    let document = catalog.host(id).map_err(boot)?;
     #[cfg(any(target_os = "linux", windows))]
-    let coding = match super::standard_coding_tools() {
-        Ok(coding) => coding,
-        Err(error) => return report_error(&error),
-    };
+    let coding = super::standard_coding_tools()?;
     #[cfg(not(any(target_os = "linux", windows)))]
     let coding = None;
-    let composition = match rsi_serve::service_addons(paths.clone()).and_then(|listeners| {
-        StandardComposition::new(paths, BTreeMap::new(), coding, rsi_app_catalog::metadata())
-            .with_addons(listeners)
-            .with_standard_personal_directories()
-    }) {
-        Ok(composition) => composition,
-        Err(error) => return report_error(&error),
-    };
-    let presets = match AgentPresetManager::open_standard(&composition).await {
-        Ok(presets) => presets,
-        Err(error) => return report_error(&error),
-    };
+    let paths = catalog.paths();
+    let listeners = rsi_serve::service_addons(paths.clone())?;
+    let composition = StandardComposition::new(
+        paths.clone(),
+        BTreeMap::new(),
+        coding,
+        rsi_app_catalog::metadata(),
+    )
+    .with_addons(listeners)
+    .with_standard_personal_directories()?;
+    let presets = AgentPresetManager::open_standard(&composition).await?;
     let preview = composition
         .with_agent_presets(&presets)
         .and_then(|composition| composition.preview_host(&document));
     let shutdown = presets.shutdown().await;
-    let result = preview.and_then(|preview| {
+    preview.and_then(|preview| {
         if !shutdown.is_clean() {
             return Err(RsiError::Boot(
                 "Agent-preset preview shutdown was not clean".into(),
             ));
         }
-        match command.output {
+        match output {
             ManagementOutput::Json => write_json(&serde_json::json!({
                 "version": 1,
                 "type": "host_profile_preview",
@@ -263,44 +225,50 @@ pub(super) async fn run_host_profile_preview(command: &ProfileCommand) -> u8 {
                 preview.profile.leaves.len()
             )),
         }
-    });
-    result.map_or_else(|error| report_error(&error), |()| 0)
+    })
 }
 
-pub(super) fn application_profile_id(value: &str) -> rsi::Result<ApplicationProfileId> {
-    ApplicationProfileId::new(value).map_err(boot)
-}
-
-pub(super) fn host_profile_id(value: &str) -> rsi::Result<HostProfileId> {
-    HostProfileId::new(value).map_err(boot)
-}
-
-pub(super) fn profile_source_name(source: ProfileSource) -> &'static str {
+fn profile_source_name(source: ProfileSource) -> &'static str {
     match source {
         ProfileSource::Builtin => "builtin",
         ProfileSource::User => "user",
     }
 }
 
-pub(super) fn write_profile_rows(
+fn write_profile_rows<'a>(
     output: ManagementOutput,
     kind: &'static str,
-    rows: Vec<(String, ProfileSource)>,
+    rows: impl Iterator<Item = (&'a str, ProfileSource)>,
 ) -> rsi::Result<()> {
     match output {
-        ManagementOutput::Json => write_json(&serde_json::json!({
-            "version": 1,
-            "type": kind,
-            "profiles": rows.iter().map(|(id, source)| serde_json::json!({
-                "id": id,
-                "source": profile_source_name(*source),
-            })).collect::<Vec<_>>(),
-        })),
+        ManagementOutput::Json => {
+            #[derive(Serialize)]
+            struct Row<'a> {
+                id: &'a str,
+                source: &'static str,
+            }
+            #[derive(Serialize)]
+            struct Listing<'a> {
+                version: u8,
+                r#type: &'static str,
+                profiles: Vec<Row<'a>>,
+            }
+            write_json(&Listing {
+                version: 1,
+                r#type: kind,
+                profiles: rows
+                    .map(|(id, source)| Row {
+                        id,
+                        source: profile_source_name(source),
+                    })
+                    .collect(),
+            })
+        }
         ManagementOutput::Text => {
             let mut text = String::from("ID\tSOURCE");
             for (id, source) in rows {
                 text.push('\n');
-                text.push_str(&id);
+                text.push_str(id);
                 text.push('\t');
                 text.push_str(profile_source_name(source));
             }
@@ -309,7 +277,7 @@ pub(super) fn write_profile_rows(
     }
 }
 
-pub(super) fn write_profile_document(
+fn write_profile_document(
     output: ManagementOutput,
     kind: &'static str,
     id: &str,
@@ -334,7 +302,7 @@ pub(super) fn write_profile_document(
     }
 }
 
-pub(super) fn write_profile_path(
+fn write_profile_path(
     output: ManagementOutput,
     kind: &'static str,
     id: &str,
@@ -355,7 +323,7 @@ pub(super) fn write_profile_path(
     }
 }
 
-pub(super) fn write_profile_mutation<I: std::fmt::Display>(
+fn write_profile_mutation<I: std::fmt::Display>(
     output: ManagementOutput,
     kind: &'static str,
     action: &'static str,

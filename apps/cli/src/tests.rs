@@ -246,9 +246,22 @@ fn parses_named_applications_and_strict_profile_management() {
     .unwrap() else {
         panic!("profile")
     };
-    assert_eq!(profile.kind, ProfileKind::Host);
-    assert_eq!(profile.operation, ProfileOperationKind::Copy);
-    assert_eq!(profile.ids, ["standard", "custom"]);
+    let ProfileOperation::CopyHost(from, to) = profile.operation else {
+        panic!("host copy")
+    };
+    assert_eq!(from.as_str(), "standard");
+    assert_eq!(to.as_str(), "custom");
+    for input in [
+        &["profile", "application", "copy", "a/b", "target"][..],
+        &["profile", "host", "copy", "source", "a/b"],
+        &["profile", "host", "show", ".."],
+        &["profile", "application", "list", "extra"],
+        &[
+            "profile", "host", "show", "standard", "--output", "text", "--output", "json",
+        ],
+    ] {
+        assert!(parse(input).is_err(), "{input:?}");
+    }
     assert_eq!(profile.output, ManagementOutput::Json);
     assert!(parse(&["profile", "application", "preview", "session"]).is_err());
     assert!(parse(&["profile", "host", "delete"]).is_err());

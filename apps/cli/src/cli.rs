@@ -121,31 +121,30 @@ pub(super) struct ApplicationInvocation {
     pub(super) arguments: Vec<OsString>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ProfileKind {
-    Application,
-    Host,
+pub(super) enum ProfileId {
+    Application(ApplicationProfileId),
+    Host(HostProfileId),
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum ProfileOperationKind {
-    List,
-    Show,
-    Path,
-    Copy,
-    Delete,
-    Preview,
+pub(super) enum ProfileOperation {
+    ListApplications,
+    ListHosts,
+    Show(ProfileId),
+    Path(ProfileId),
+    CopyApplication(ApplicationProfileId, ApplicationProfileId),
+    CopyHost(HostProfileId, HostProfileId),
+    Delete(ProfileId),
+    Preview(HostProfileId),
     #[cfg(unix)]
-    PreviewEdit,
-    #[cfg(unix)]
-    CommitEdit,
+    Edit {
+        id: ProfileId,
+        source: String,
+        digest: Option<String>,
+    },
 }
 
-#[derive(Clone, Debug)]
 pub(super) struct ProfileCommand {
-    pub(super) kind: ProfileKind,
-    pub(super) operation: ProfileOperationKind,
-    pub(super) ids: Vec<String>,
+    pub(super) operation: ProfileOperation,
     pub(super) output: ManagementOutput,
 }
 
@@ -210,18 +209,11 @@ pub(super) enum AgentPresetOperation {
     Delete(AgentPresetId),
 }
 
-pub(super) fn parse_agent_store(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Parse> {
+fn parse_agent_store(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Parse> {
     let arguments = arguments.map(utf8).collect::<rsi::Result<Vec<_>>>()?;
     let Some(command) = arguments.first().map(String::as_str) else {
         return Err(agent_store_usage("missing agent-store command"));
     };
-    if arguments
-        .iter()
-        .take_while(|argument| argument.as_str() != "--")
-        .any(|argument| matches!(argument.as_str(), "-h" | "--help"))
-    {
-        return Ok(Parse::Help(AGENT_STORE_HELP));
-    }
     if !matches!(command, "verify" | "compact") {
         return Err(agent_store_usage(format!(
             "unknown agent-store command `{command}`"
@@ -278,26 +270,12 @@ pub(super) fn parse_agent_store(arguments: impl Iterator<Item = OsString>) -> rs
     }))
 }
 
-pub(super) fn parse_agent_preset(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Parse> {
+fn parse_agent_preset(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Parse> {
     let arguments = arguments.map(utf8).collect::<rsi::Result<Vec<_>>>()?;
     let Some(command) = arguments.first().map(String::as_str) else {
         return Err(agent_preset_usage("missing agent-preset command"));
     };
-    if matches!(command, "-h" | "--help") {
-        return Ok(Parse::Help(AGENT_PRESET_HELP));
-    }
     let remaining = &arguments[1..];
-    if remaining
-        .iter()
-        .take_while(|argument| argument.as_str() != "--")
-        .any(|argument| matches!(argument.as_str(), "-h" | "--help"))
-    {
-        return Ok(Parse::Help(if command == "default" {
-            AGENT_PRESET_DEFAULT_HELP
-        } else {
-            AGENT_PRESET_HELP
-        }));
-    }
     let parsed = match command {
         "list" => {
             let parsed = management_arguments(remaining, false)?;
@@ -500,97 +478,99 @@ pub(super) fn preset_id(value: &str) -> rsi::Result<AgentPresetId> {
     AgentPresetId::new(value).map_err(|error| agent_preset_usage(error.to_string()))
 }
 
-pub(super) fn parse_profile_command(
-    arguments: impl Iterator<Item = OsString>,
-) -> rsi::Result<Parse> {
-    let arguments = arguments.map(utf8).collect::<rsi::Result<Vec<_>>>()?;
-    if arguments
-        .iter()
-        .take_while(|argument| argument.as_str() != "--")
-        .any(|argument| matches!(argument.as_str(), "-h" | "--help"))
-    {
-        return Ok(Parse::Help(PROFILE_HELP));
-    }
-    let kind = match arguments.first().map(String::as_str) {
-        Some("application") => ProfileKind::Application,
-        Some("host") => ProfileKind::Host,
+fn parse_profile_command(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Parse> {
+    let mut arguments = arguments.map(utf8);
+    let host = match arguments.next().transpose()?.as_deref() {
+        Some("application") => false,
+        Some("host") => true,
         Some(value) => return Err(profile_usage(format!("unknown Profile kind `{value}`"))),
         None => return Err(profile_usage("missing Profile kind")),
     };
-    let operation = match arguments.get(1).map(String::as_str) {
-        Some("list") => ProfileOperationKind::List,
-        Some("show") => ProfileOperationKind::Show,
-        Some("path") => ProfileOperationKind::Path,
-        Some("copy") => ProfileOperationKind::Copy,
-        Some("delete") => ProfileOperationKind::Delete,
-        Some("preview") if kind == ProfileKind::Host => ProfileOperationKind::Preview,
-        #[cfg(unix)]
-        Some("preview-edit") => ProfileOperationKind::PreviewEdit,
-        #[cfg(unix)]
-        Some("commit-edit") => ProfileOperationKind::CommitEdit,
-        Some(value) => return Err(profile_usage(format!("unknown Profile command `{value}`"))),
-        None => return Err(profile_usage("missing Profile command")),
-    };
-    let mut ids = Vec::new();
-    let mut output = ManagementOutput::Text;
-    let mut output_set = false;
-    let mut index = 2;
-    while index < arguments.len() {
-        match arguments[index].as_str() {
-            "--output" => {
-                if output_set {
-                    return Err(profile_usage("duplicate --output"));
-                }
-                output_set = true;
-                index += 1;
-                output = match arguments.get(index).map(String::as_str) {
+    let operation = arguments
+        .next()
+        .transpose()?
+        .ok_or_else(|| profile_usage("missing Profile command"))?;
+    let mut operands = Vec::new();
+    let mut output = None;
+    while let Some(argument) = arguments.next() {
+        let argument = argument?;
+        match argument.as_str() {
+            "--output" if output.is_none() => {
+                output = Some(match arguments.next().transpose()?.as_deref() {
                     Some("text") => ManagementOutput::Text,
                     Some("json") => ManagementOutput::Json,
                     Some(_) => return Err(profile_usage("invalid --output mode")),
                     None => return Err(profile_usage("--output requires a value")),
-                };
+                });
             }
+            "--output" => return Err(profile_usage("duplicate --output")),
             option if option.starts_with('-') => {
                 return Err(profile_usage(format!("unknown option `{option}`")));
             }
-            id => ids.push(id.into()),
+            "" => return Err(profile_usage("empty Profile argument")),
+            _ => operands.push(argument),
         }
-        index += 1;
     }
-    let expected = match operation {
-        ProfileOperationKind::List => 0,
-        ProfileOperationKind::Show
-        | ProfileOperationKind::Path
-        | ProfileOperationKind::Delete
-        | ProfileOperationKind::Preview => 1,
-        ProfileOperationKind::Copy => 2,
-        #[cfg(unix)]
-        ProfileOperationKind::PreviewEdit => 2,
-        #[cfg(unix)]
-        ProfileOperationKind::CommitEdit => 3,
+
+    let mut operands = operands.into_iter();
+    let mut required = || {
+        operands
+            .next()
+            .ok_or_else(|| profile_usage("missing Profile argument"))
     };
-    if ids.len() != expected {
-        return Err(profile_usage(format!(
-            "Profile command expects {expected} identifier(s)"
-        )));
+    let application_id =
+        |value| ApplicationProfileId::new(value).map_err(|err| profile_usage(err.to_string()));
+    let host_id = |value| HostProfileId::new(value).map_err(|err| profile_usage(err.to_string()));
+    let id = |value| {
+        if host {
+            host_id(value).map(ProfileId::Host)
+        } else {
+            application_id(value).map(ProfileId::Application)
+        }
+    };
+    let operation = match operation.as_str() {
+        "list" if host => ProfileOperation::ListHosts,
+        "list" => ProfileOperation::ListApplications,
+        "show" => ProfileOperation::Show(id(required()?)?),
+        "path" => ProfileOperation::Path(id(required()?)?),
+        "copy" if host => ProfileOperation::CopyHost(host_id(required()?)?, host_id(required()?)?),
+        "copy" => ProfileOperation::CopyApplication(
+            application_id(required()?)?,
+            application_id(required()?)?,
+        ),
+        "delete" => ProfileOperation::Delete(id(required()?)?),
+        "preview" if host => ProfileOperation::Preview(host_id(required()?)?),
+        #[cfg(unix)]
+        "preview-edit" | "commit-edit" => ProfileOperation::Edit {
+            id: id(required()?)?,
+            source: required()?,
+            digest: if operation == "commit-edit" {
+                let digest = required()?;
+                if digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                {
+                    return Err(profile_usage("invalid Profile review digest"));
+                }
+                Some(digest)
+            } else {
+                None
+            },
+        },
+        value => return Err(profile_usage(format!("unknown Profile command `{value}`"))),
+    };
+    if operands.next().is_some() {
+        return Err(profile_usage("unexpected Profile argument"));
     }
     Ok(Parse::Profile(ProfileCommand {
-        kind,
         operation,
-        ids,
-        output,
+        output: output.unwrap_or(ManagementOutput::Text),
     }))
 }
 
-pub(super) fn parse_host_command(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Parse> {
+fn parse_host_command(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Parse> {
     let arguments = arguments.map(utf8).collect::<rsi::Result<Vec<_>>>()?;
-    if arguments
-        .iter()
-        .take_while(|argument| argument.as_str() != "--")
-        .any(|argument| matches!(argument.as_str(), "-h" | "--help"))
-    {
-        return Ok(Parse::Help(HOST_HELP));
-    }
     let mut index = 1;
     let operation = match arguments.first().map(String::as_str) {
         Some("start") => HostOperation::Start,

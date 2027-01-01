@@ -117,8 +117,7 @@ Reset is an exclusive maintenance operation, not recursive home deletion.
 Reset options are global and precede the application or command. Host stop/status/
 reload, Web stop/status, import and read-only `config paths` reject reset flags
 before maintenance. Invalid maintenance syntax leaves the homes untouched.
-Help does not
-resolve homes or perform maintenance. Tokens after the application, including
+Help does not resolve homes or perform maintenance. Tokens after the application, including
 `--reset-state`, remain that application's literal arguments.
 `--reset-config` archives launch/Profile selection and Settings while preserving
 credentials, instruction and skill files. `--reset-state` archives session/runtime
