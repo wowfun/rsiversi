@@ -489,11 +489,24 @@ export function createTrajectoryView(
     parentTurns.clear();
     if (!searching) refresh("fold");
   });
-  toggle("calls","openCalls","closeCalls",value => {
+  const reflectCalls = toggle("calls","openCalls","closeCalls",value => {
     callsOpen = value;
     callOverrides = undefined;
     for (const row of mounted.values()) if (row.tool) row.tool.open = value;
   });
+  function openResult(entry:Entry) {
+    return entry.role === "tool" && callsOpen !== !!callOverrides?.has(entry);
+  }
+  function reflectResults() {
+    if (callOverrides) reflectCalls(!!(localOrdered.findLast(openResult) || parentInput?.findLast(openResult)));
+  }
+  function rememberResult(row:LedgerRow) {
+    if (!row.tool || row.tool.open === openResult(row.entry)) return;
+    if (row.tool.open === callsOpen) callOverrides!.delete(row.entry);
+    else (callOverrides ??= new WeakSet()).add(row.entry);
+    if (row.tool.open) reflectCalls(true);
+    else reflectResults();
+  }
   toggle("subcalls","hideSubcalls","showSubcalls",value => {
     subcallsHidden = value;
     revealedTools = undefined;
@@ -608,6 +621,7 @@ export function createTrajectoryView(
         changed = true;
       }
       if (changed) {
+        reflectResults();
         if (!searching) reflectTurns(!!(collapsed || localTurns.size || parentTurns.size)
           && !localOpen && !(hasParent && parentOpen));
         draw();
@@ -624,7 +638,12 @@ export function createTrajectoryView(
       }
       const view = createRow(doc, entry, inherited, controller, present, summarize, expanded, inspect, toggleTurn);
       view.update(position,data,fold);
-      if (view.tool && (callOverrides?.delete(entry) ? !callsOpen : callsOpen)) view.tool.open = true;
+      if (view.tool) {
+        view.tool.open = openResult(entry);
+        view.tool.addEventListener("toggle", () => {
+          if (mounted.has(view.article)) rememberResult(view);
+        });
+      }
       mounted.set(view.article,view);
       return view.article;
     },
@@ -632,8 +651,8 @@ export function createTrajectoryView(
       const row = mounted.get(el);
       if (!row) return;
       if (active === row) inspect(row);
-      // A mounted disclosure owns its state. Only carry exceptions while offscreen.
-      if (row.tool && row.tool.open !== callsOpen) (callOverrides ??= new WeakSet()).add(row.entry);
+      // A filter or scroll can detach the row before the native toggle event.
+      rememberResult(row);
       row.dispose();
       mounted.delete(el);
     },

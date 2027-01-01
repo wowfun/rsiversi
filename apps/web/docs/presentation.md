@@ -1474,9 +1474,11 @@ in position when results disappear or return. When a keyboard shortens
 the viewport, keep the focused field and its status visible.
 The Calls action
 expands or collapses Tool results, including results outside the visible
-window. Its plus or minus glyph and tooltip describe the next action.
-Individual overrides survive filtering, scrolling and a switch to Chat
-until the next Calls action. Leaving Trajectory clears the query.
+window. If any loaded result is open, Calls collapses all results. If all
+are closed, it expands them. Its plus or minus glyph, pressed state and
+tooltip reflect individual changes even while some rows are offscreen or
+filtered out. Individual overrides survive filtering, scrolling and a switch
+to Chat until the next Calls action. Leaving Trajectory clears the query.
 Trajectory includes each recorded language request, even a Tool-only
 reply, retry or compaction. A request split across pages occupies one row.
 Opening its details reads the recorded configuration, system prompt or Tool

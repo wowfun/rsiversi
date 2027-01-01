@@ -28277,7 +28277,9 @@ async function checkTrajectoryInspection(context, origin, locale) {
       await search.fill("run_code");
       assert.equal(await result.evaluate(el => el.open), !opened,
         "a restored disclosure keeps the individual choice after the bulk action");
-      assert.equal(await glyph.textContent(), opened ? "⊟" : "⊞");
+      assert.equal(await glyph.textContent(), "⊟", "the open program or nested result can be collapsed");
+      assert.equal(await calls.getAttribute("aria-pressed"), "true");
+      assert.equal(await calls.getAttribute("title"), locale === "en" ? "Collapse tool results" : "收起工具结果");
       await search.fill("");
       await timeline.press("End");
       assert.equal(await result.evaluate(el => el.open), !opened);
@@ -28347,10 +28349,24 @@ async function checkTrajectoryInspection(context, origin, locale) {
     await timeline.press("Home");
     await table.locator('[data-entry-id=u0]').waitFor();
     assert.equal(await call.count(), 0);
-    await calls.press("Enter");
+    assert.equal(await glyph.textContent(), "⊟", "a single offscreen override counts");
     await calls.press("Enter");
     await timeline.press("End");
-    assert.equal(await result.evaluate(el => el.open), false, "Calls resets offscreen choices");
+    assert.equal(await result.evaluate(el => el.open), false, "one action closes the offscreen result");
+    await calls.click();
+    await action("subcalls").click();
+    const nestedResult = table.locator('[data-entry-id=nested] .rsi-tool-result');
+    for (const disclosure of [nestedResult, result]) await disclosure.locator(":scope > summary").press("Enter");
+    await afterLayout(page);
+    assert.equal(await glyph.textContent(), "⊞", "closing the last result offers to expand all");
+    assert.equal(await calls.getAttribute("aria-pressed"), "false");
+    assert.equal(await calls.getAttribute("title"), locale === "en" ? "Expand tool results" : "展开工具结果");
+    await calls.press("Enter");
+    assert(await result.evaluate(el => el.open));
+    assert(await nestedResult.evaluate(el => el.open));
+    if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"trajectory-open-calls-"+locale+".png")});
+    await calls.press("Enter");
+    await action("subcalls").click();
     await action("turns").click();
     assert.equal(await call.count(),0);
     await page.locator("#rsi-tab-chat").click();
