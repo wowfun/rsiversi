@@ -1,4 +1,4 @@
-use super::{CatalogInner, LoadGate, NativeCatalog, StagedArtifact};
+use super::{CatalogInner, LoadGate, NativeCatalog, NativeExecutor, StagedArtifact};
 use crate::{LoaderError, NativeFactory, NativeModule};
 use rsi_meta::ResolvedFactory;
 use std::path::Path;
@@ -121,32 +121,38 @@ impl NativeCatalog {
         digest: String,
         load_gate: &Arc<LoadGate>,
     ) -> Result<Arc<NativeModule>, LoaderError> {
-        let factory_destruction_permit = self.inner.executor.reserve_factory_destruction()?;
+        let lane = self.inner.executor.get_or_try_init(|| {
+            let limits = &self.inner.options.limits;
+            NativeExecutor::new(
+                limits.maximum_concurrent_callbacks,
+                limits.maximum_concurrent_destructions,
+                limits.maximum_cache_artifacts,
+                limits.maximum_live_instances,
+            )
+        })?;
+        let factory_destruction_permit = lane.reserve_factory_destruction()?;
         let timeout = self.inner.options.callback_timeout;
         let worker_gate = Arc::clone(load_gate);
-        let executor = self.inner.executor.clone();
+        let executor = lane.clone();
         let catalog = Arc::clone(&self.inner);
-        let receiver = self
-            .inner
-            .executor
-            .spawn_blocking_callback("load", move || {
-                // SAFETY: The private staged file contains the exact bytes
-                // hashed by this catalog and the caller trusts its code.
-                let result = unsafe {
-                    NativeModule::load(
-                        StagedModuleLoad {
-                            artifact: staged,
-                            catalog,
-                        },
-                        executor,
-                        factory_destruction_permit,
-                        timeout,
-                    )
-                }
-                .map(Arc::new);
-                drop(worker_gate);
-                result
-            })?;
+        let receiver = lane.spawn_blocking_callback("load", move || {
+            // SAFETY: The private staged file contains the exact bytes
+            // hashed by this catalog and the caller trusts its code.
+            let result = unsafe {
+                NativeModule::load(
+                    StagedModuleLoad {
+                        artifact: staged,
+                        catalog,
+                    },
+                    executor,
+                    factory_destruction_permit,
+                    timeout,
+                )
+            }
+            .map(Arc::new);
+            drop(worker_gate);
+            result
+        })?;
         let loaded = match receiver.recv_timeout(timeout) {
             Ok(result) => result?,
             Err(RecvTimeoutError::Timeout) => {

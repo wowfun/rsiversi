@@ -4510,6 +4510,7 @@ dependencies = [
  "hex",
  "libc",
  "libloading",
+ "once_cell",
  "rsi-meta",
  "rsi-meta-native",
  "rustix",

@@ -15,6 +15,7 @@ async-trait.workspace = true
 hex.workspace = true
 libloading.workspace = true
 libc.workspace = true
+once_cell = "1.21"
 rsi-meta = { path = "../core" }
 rsi-meta-native = { path = "../native" }
 serde_json.workspace = true

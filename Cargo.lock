@@ -7357,6 +7357,7 @@ dependencies = [
  "hex",
  "libc",
  "libloading 0.8.9",
+ "once_cell",
  "rsi-meta",
  "rsi-meta-native",
  "rustix 1.1.4",

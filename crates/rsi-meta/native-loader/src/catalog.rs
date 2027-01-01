@@ -12,6 +12,7 @@ use super::worker::{
     NativeExecutor,
 };
 use super::{LoaderError, MAX_ARTIFACT_BYTES, NativeModule};
+use once_cell::sync::OnceCell;
 use rsi_meta::ResolvedFactory;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -143,7 +144,7 @@ pub(super) struct CatalogInner {
     load_gates: Mutex<BTreeMap<String, Weak<LoadGate>>>,
     ledger: Arc<CatalogLedger>,
     pub(super) host_resources: Arc<HostResourceLedger>,
-    executor: NativeExecutor,
+    executor: OnceCell<NativeExecutor>,
     load_admission: Semaphore,
     load_stats: LoadStats,
     cache_commit: Mutex<()>,
@@ -255,12 +256,6 @@ impl NativeCatalog {
         let ledger = Arc::new(CatalogLedger::new(options.limits.clone(), cache_entries));
         let host_resources = HostResourceLedger::new(&options.limits);
         let load_admission = Semaphore::new(options.limits.maximum_concurrent_callbacks);
-        let executor = NativeExecutor::new(
-            options.limits.maximum_concurrent_callbacks,
-            options.limits.maximum_concurrent_destructions,
-            options.limits.maximum_cache_artifacts,
-            options.limits.maximum_live_instances,
-        )?;
         Ok(Self {
             inner: Arc::new(CatalogInner {
                 options,
@@ -268,7 +263,7 @@ impl NativeCatalog {
                 load_gates: Mutex::new(BTreeMap::new()),
                 ledger,
                 host_resources,
-                executor,
+                executor: OnceCell::new(),
                 load_admission,
                 load_stats: LoadStats::default(),
                 cache_commit: Mutex::new(()),
@@ -289,7 +284,12 @@ impl NativeCatalog {
     /// Captures logical cache, staging, callback, and destruction usage.
     pub fn snapshot(&self) -> NativeCatalogSnapshot {
         let ledger = self.inner.ledger.snapshot();
-        let executor = self.inner.executor.snapshot();
+        let executor = self
+            .inner
+            .executor
+            .get()
+            .map(NativeExecutor::snapshot)
+            .unwrap_or_default();
         let host = self.inner.host_resources.snapshot();
         NativeCatalogSnapshot {
             cache_bytes: ledger.cache_bytes,
@@ -692,6 +692,10 @@ mod admission_tests {
         assert_eq!(stats.active_loads, 0);
         assert_eq!(stats.peak_loads, 1);
         assert_eq!(stats.rejected_loads, 2);
+        assert!(
+            catalog.inner.executor.get().is_none(),
+            "no module reached staging"
+        );
     }
 }
 

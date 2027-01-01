@@ -183,6 +183,12 @@ Each factory or
 instance gate linearizes idle, busy, and poisoned in one admission state;
 callers cannot observe an old poison fact and later claim a reopened gate.
 These gates are fail-fast and do not retain hidden waiter queues.
+Catalog creation takes the exclusive cache lease and checks limits. Opening
+a catalog, inspecting it or rejecting a source before staging starts no workers.
+The first staged module initializes one executor shared by all catalog handles.
+If worker creation fails, that load fails before library entry and releases the
+staged artifact. A later load can retry initialization.
+
 Destruction and factory finalization have separately reserved bounded lanes, so
 ordinary callback saturation cannot strand teardown. Destruction workers use a
 short indexed thread name, and production callback workers use
