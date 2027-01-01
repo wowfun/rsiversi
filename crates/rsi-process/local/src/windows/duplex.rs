@@ -1,87 +1,18 @@
 //! Bounded ongoing pipes over the same Windows process/Job admission owner.
-use super::*;
+use super::{Child, Service, drain, io_error, settle_job, settle_pipes};
 use crate::duplex::input::{Input, write_input};
+use crate::duplex::output::Output;
 use rsi_process::{
-    DuplexControl, DuplexInput, DuplexOutput, DuplexProcessSpec, DuplexRead,
-    MAXIMUM_DUPLEX_CHUNK_BYTES, ManagedDuplexProcess,
+    DuplexControl, DuplexInput, DuplexOutput, DuplexProcessSpec, ManagedDuplexProcess,
+    ProcessControl, ProcessOutcome, ProcessOutput, Result,
 };
-use tokio::sync::mpsc;
-#[derive(Debug)]
-struct Chunk {
-    bytes: Vec<u8>,
-    offset: usize,
-    _reservation: OwnedSemaphorePermit,
-}
-
-struct OutputReceipt {
-    sender: Option<mpsc::Sender<Chunk>>,
-    error: Arc<Mutex<Option<ProcessError>>>,
-    acknowledged: bool,
-}
-impl Drop for OutputReceipt {
-    fn drop(&mut self) {
-        if !self.acknowledged {
-            *self.error.lock().expect("Windows duplex output") = Some(ProcessError::Io(
-                "Windows duplex stdout worker interrupted".into(),
-            ));
-        }
-        // The sender drops only after publishing any interruption error.
-    }
-}
-#[derive(Debug)]
-struct Reader {
-    receiver: mpsc::Receiver<Chunk>,
-    chunk: Option<Chunk>,
-    ended: bool,
-}
-#[derive(Debug)]
-struct Output {
-    reader: tokio::sync::Mutex<Reader>,
-    slot: Arc<Semaphore>,
-    error: Arc<Mutex<Option<ProcessError>>>,
-    _capture: Arc<OwnedSemaphorePermit>,
-}
-#[async_trait::async_trait]
-impl DuplexOutput for Output {
-    async fn read(&self, maximum: usize) -> Result<DuplexRead> {
-        if !(1..=MAXIMUM_DUPLEX_CHUNK_BYTES).contains(&maximum) {
-            return Err(ProcessError::InvalidInput(
-                "duplex output chunk exceeds bound".into(),
-            ));
-        }
-        let _slot = self
-            .slot
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| ProcessError::Capacity)?;
-        let mut reader = self.reader.lock().await;
-        if reader.chunk.is_none() && !reader.ended {
-            reader.chunk = reader.receiver.recv().await;
-            reader.ended = reader.chunk.is_none();
-        }
-        if let Some(chunk) = reader.chunk.as_mut() {
-            let end = (chunk.offset + maximum).min(chunk.bytes.len());
-            let bytes = chunk.bytes[chunk.offset..end].to_vec();
-            chunk.offset = end;
-            if end == chunk.bytes.len() {
-                reader.chunk = None;
-            }
-            return Ok(DuplexRead { bytes, eof: false });
-        }
-        if let Some(error) = self.error.lock().expect("Windows duplex output").clone() {
-            return Err(error);
-        }
-        Ok(DuplexRead {
-            bytes: vec![],
-            eof: true,
-        })
-    }
-}
+use std::sync::Arc;
+use tokio::sync::OwnedSemaphorePermit;
 #[derive(Debug)]
 struct Control {
     child: Arc<Child>,
     input: Arc<Input<OwnedSemaphorePermit>>,
-    output: Arc<Output>,
+    output: Arc<Output<OwnedSemaphorePermit>>,
 }
 #[async_trait::async_trait]
 impl DuplexControl for Control {
@@ -130,7 +61,7 @@ impl Service {
             .stdin
             .take()
             .expect("successful piped spawn retains stdin");
-        let mut stdout = process
+        let stdout = process
             .stdout
             .take()
             .expect("successful piped spawn retains stdout");
@@ -139,49 +70,10 @@ impl Service {
             .take()
             .expect("successful piped spawn retains stderr");
         let (input, messages) = Input::new(child.stderr.reservation().clone());
-        let (chunks, receiver) = mpsc::channel::<Chunk>(32);
-        let error = Arc::new(Mutex::new(None));
-        let output = Arc::new(Output {
-            reader: tokio::sync::Mutex::new(Reader {
-                receiver,
-                chunk: None,
-                ended: false,
-            }),
-            slot: Arc::new(Semaphore::new(1)),
-            error: error.clone(),
-            _capture: child.stderr.reservation().clone(),
-        });
+        let (output, writer) = Output::new(budget, child.stderr.reservation().clone());
         let input_task = tokio::spawn(write_input(stdin, messages, child.stop.clone()));
-        let stop = child.stop.clone();
         let state = child.clone();
-        let receipt = OutputReceipt {
-            sender: Some(chunks),
-            error,
-            acknowledged: false,
-        };
-        let out_task = tokio::spawn(async move {
-            let mut receipt = receipt;
-            let permits = Arc::new(Semaphore::new(budget));
-            let size = budget.min(MAXIMUM_DUPLEX_CHUNK_BYTES);
-            let permits_per_read = u32::try_from(size).expect("validated bounded duplex window");
-            let result = async { loop {
-                let reservation = tokio::select! { () = stop.cancelled() => return Err(ProcessError::Io("Windows duplex stdout cancelled".into())),
-                    permit = permits.clone().acquire_many_owned(permits_per_read) => permit.map_err(|_| ProcessError::ShuttingDown)? };
-                let mut bytes = vec![0; size];
-                let read = tokio::select! { () = stop.cancelled() => return Err(ProcessError::Io("Windows duplex stdout cancelled".into())),
-                    read = stdout.read(&mut bytes) => read.map_err(io_error)? };
-                if read == 0 { return Ok(()); }
-                bytes.truncate(read);
-                tokio::select! { () = stop.cancelled() => return Err(ProcessError::Io("Windows duplex stdout cancelled".into())),
-                    delivery_result = receipt.sender.as_ref().expect("stdout sender is retained").send(Chunk { bytes, offset: 0, _reservation: reservation }) => delivery_result.map_err(|_| ProcessError::Io("Windows duplex reader closed".into()))? };
-            }}.await;
-            if let Err(output_error) = &result {
-                *receipt.error.lock().expect("Windows duplex output") = Some(output_error.clone());
-            }
-            receipt.acknowledged = true;
-            receipt.sender.take();
-            result
-        });
+        let out_task = tokio::spawn(writer.drain(stdout, child.stop.clone()));
         let err_task = tokio::spawn(drain(stderr, child.stderr.clone()));
         tokio::spawn(async move {
             let status = process.wait().await.map_err(io_error);

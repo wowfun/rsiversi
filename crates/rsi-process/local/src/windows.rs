@@ -10,10 +10,7 @@ use std::{
     sync::{Arc, Mutex, Weak},
     time::Duration,
 };
-use tokio::{
-    io::AsyncReadExt as _,
-    sync::{Notify, OwnedSemaphorePermit, Semaphore},
-};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 mod duplex;
 mod pty;
 use rsi_process_native as native;

@@ -8,6 +8,8 @@ use super::{Result, Service};
 use rsi_process::{DuplexProcess, DuplexProcessSpec, ManagedDuplexProcess};
 #[cfg(any(unix, windows))]
 pub(crate) mod input;
+#[cfg(any(unix, windows))]
+pub(crate) mod output;
 #[async_trait::async_trait]
 impl DuplexProcess for Service {
     async fn spawn(&self, spec: DuplexProcessSpec) -> Result<ManagedDuplexProcess> {
@@ -32,137 +34,15 @@ impl DuplexProcess for Service {
 #[cfg(unix)]
 mod native {
     use super::input::{Input, write_input};
+    use super::output::Output;
     use super::*;
-    use rsi_process::{
-        DuplexControl, DuplexInput, DuplexOutput, DuplexRead, MAXIMUM_DUPLEX_CHUNK_BYTES,
-    };
+    use rsi_process::{DuplexControl, DuplexInput, DuplexOutput};
     use tokio_util::sync::CancellationToken;
-    #[derive(Debug)]
-    struct QueueState {
-        bytes: VecDeque<u8>,
-        closed: bool,
-        error: Option<ProcessError>,
-    }
-    #[derive(Debug)]
-    struct Output {
-        capacity: usize,
-        state: Mutex<QueueState>,
-        data: Notify,
-        space: Notify,
-        reading: AtomicBool,
-        _reservation: Arc<CaptureReservation>,
-    }
-    impl Output {
-        fn finish(&self, result: Result<()>) {
-            let mut state = self
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !state.closed {
-                state.closed = true;
-                state.error = result.err();
-            }
-            drop(state);
-            self.data.notify_waiters();
-            self.space.notify_waiters();
-        }
-    }
-    /// Constructed before spawn so abort-before-first-poll also closes the stream.
-    struct OutputCompletion(Arc<Output>);
-    impl Drop for OutputCompletion {
-        fn drop(&mut self) {
-            self.0.finish(Err(ProcessError::Io(
-                "duplex stdout task ended before publishing its result".into(),
-            )));
-        }
-    }
-    struct ReadGuard<'a>(&'a AtomicBool);
-    impl Drop for ReadGuard<'_> {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::Release);
-        }
-    }
-    #[async_trait]
-    impl DuplexOutput for Output {
-        async fn read(&self, maximum: usize) -> Result<DuplexRead> {
-            if !(1..=MAXIMUM_DUPLEX_CHUNK_BYTES).contains(&maximum) {
-                return Err(ProcessError::InvalidInput(
-                    "duplex reads require 1..=64 KiB".into(),
-                ));
-            }
-            self.reading
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .map_err(|_| ProcessError::Capacity)?;
-            let _guard = ReadGuard(&self.reading);
-            loop {
-                let notified = self.data.notified();
-                {
-                    let mut state = self
-                        .state
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if !state.bytes.is_empty() {
-                        let size = maximum.min(state.bytes.len());
-                        let bytes = state.bytes.drain(..size).collect();
-                        let eof = state.closed && state.bytes.is_empty() && state.error.is_none();
-                        drop(state);
-                        self.space.notify_one();
-                        return Ok(DuplexRead { bytes, eof });
-                    }
-                    if state.closed {
-                        return state.error.clone().map_or_else(
-                            || {
-                                Ok(DuplexRead {
-                                    bytes: vec![],
-                                    eof: true,
-                                })
-                            },
-                            Err,
-                        );
-                    }
-                }
-                notified.await;
-            }
-        }
-    }
-    async fn drain_stdout(
-        mut reader: tokio::process::ChildStdout,
-        output: Arc<Output>,
-        stop: CancellationToken,
-    ) -> Result<()> {
-        let mut buffer = [0u8; 8192];
-        loop {
-            let notified = output.space.notified();
-            let free = {
-                let state = output
-                    .state
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                output.capacity - state.bytes.len()
-            };
-            if free == 0 {
-                tokio::select! {biased;()=stop.cancelled()=>return Err(ProcessError::Io("duplex stdout cancelled before EOF".into())),()=notified=>{}};
-                continue;
-            }
-            let size = free.min(buffer.len());
-            let count = tokio::select! {biased;()=stop.cancelled()=>return Err(ProcessError::Io("duplex stdout cancelled before EOF".into())),result=reader.read(&mut buffer[..size])=>result.map_err(|error|ProcessError::Io(error.to_string()))?};
-            if count == 0 {
-                return Ok(());
-            }
-            output
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .bytes
-                .extend(&buffer[..count]);
-            output.data.notify_waiters();
-        }
-    }
     #[derive(Debug)]
     struct Control {
         child: Arc<ChildState>,
         input: Arc<Input<CaptureReservation>>,
-        output: Arc<Output>,
+        output: Arc<Output<CaptureReservation>>,
         stderr: Arc<Tail>,
     }
     #[async_trait]
@@ -195,7 +75,7 @@ mod native {
         input: Option<tokio::task::JoinHandle<()>>,
         input_stop: CancellationToken,
         drains: DrainTasks,
-        output: Option<Arc<Output>>,
+        output: Option<Arc<Output<CaptureReservation>>>,
     }
     impl SupervisorResources {
         async fn settle(&mut self) -> (Result<ProcessOutcome>, Result<()>) {
@@ -279,18 +159,7 @@ mod native {
                 bytes: capture_bytes,
             });
             let (input, receiver) = Input::new(reservation.clone());
-            let output = Arc::new(Output {
-                capacity: spec.stdout_max_bytes,
-                state: Mutex::new(QueueState {
-                    bytes: VecDeque::with_capacity(spec.stdout_max_bytes),
-                    closed: false,
-                    error: None,
-                }),
-                data: Notify::new(),
-                space: Notify::new(),
-                reading: AtomicBool::new(false),
-                _reservation: reservation.clone(),
-            });
+            let (output, writer) = Output::new(spec.stdout_max_bytes, reservation.clone());
             let stderr = Arc::new(Tail::new(spec.stderr_max_bytes, reservation));
             let stop = CancellationToken::new();
             let input_stop = CancellationToken::new();
@@ -307,13 +176,7 @@ mod native {
             let input_cancel = input_stop.clone();
             let terminate = stop.clone();
             let input_task=runtime.spawn(async move {tokio::select! {biased;()=terminate.cancelled()=>{},()=write_input(stdin,receiver,input_cancel)=>{}}});
-            let completion = OutputCompletion(output.clone());
-            let stdout_task = runtime.spawn(async move {
-                let result = drain_stdout(stdout, completion.0.clone(), stop).await;
-                completion.0.finish(result.clone());
-                drop(completion);
-                result
-            });
+            let stdout_task = runtime.spawn(writer.drain(stdout, stop));
             let stderr_task = runtime.spawn(drain(stderr_pipe, stderr.clone()));
             let guard = SupervisorGuard(Some(SupervisorResources {
                 child,
@@ -477,60 +340,6 @@ mod native {
             );
             assert_eq!(lock_registry(&service.state).active, 0);
             service.shutdown().await.unwrap();
-        }
-        fn output() -> Arc<Output> {
-            Arc::new(Output {
-                capacity: 8,
-                state: Mutex::new(QueueState {
-                    bytes: VecDeque::from(b"saved".to_vec()),
-                    closed: false,
-                    error: None,
-                }),
-                data: Notify::new(),
-                space: Notify::new(),
-                reading: AtomicBool::new(false),
-                _reservation: Arc::new(CaptureReservation {
-                    service: Weak::new(),
-                    bytes: 8,
-                }),
-            })
-        }
-        #[tokio::test]
-        async fn aborted_unpolled_stdout_guard_preserves_buffer_then_publishes_error() {
-            let output = output();
-            let guard = OutputCompletion(output.clone());
-            let task = tokio::spawn(async move {
-                let _guard = guard;
-                std::future::pending::<()>().await;
-            });
-            task.abort();
-            assert!(task.await.unwrap_err().is_cancelled());
-            let read = output.read(8).await.unwrap();
-            assert_eq!(read.bytes, b"saved");
-            assert!(!read.eof);
-            assert!(matches!(output.read(8).await, Err(ProcessError::Io(_))));
-        }
-        #[tokio::test]
-        async fn panicking_stdout_guard_wakes_reader_and_first_result_wins() {
-            let output = output();
-            let guard = OutputCompletion(output.clone());
-            assert!(
-                tokio::spawn(async move {
-                    let _guard = guard;
-                    panic!("injected stdout panic");
-                })
-                .await
-                .unwrap_err()
-                .is_panic()
-            );
-            output.finish(Ok(()));
-            assert!(!output.read(8).await.unwrap().eof);
-            assert!(matches!(output.read(8).await, Err(ProcessError::Io(_))));
-            let clean = self::output();
-            let guard = OutputCompletion(clean.clone());
-            clean.finish(Ok(()));
-            drop(guard);
-            assert!(clean.read(8).await.unwrap().eof);
         }
     }
 }

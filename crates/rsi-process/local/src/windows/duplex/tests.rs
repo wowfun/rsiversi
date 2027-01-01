@@ -1,8 +1,11 @@
 use super::*;
+use crate::ProcessLocalConfig;
+use rsi_process::{MAXIMUM_DUPLEX_CHUNK_BYTES, ProcessError};
 use rsi_sandbox::{
     ConfinedProcess, EnforcementStamp, ProcessStdio, SandboxBackend, SandboxFileSystem,
     SandboxMode, SandboxNetwork, SandboxScratch,
 };
+use std::{sync::atomic::Ordering, time::Duration};
 fn fixture_spec(workspace: &std::path::Path, program: &str, args: &[&str]) -> DuplexProcessSpec {
     DuplexProcessSpec {
         process: rsi_process::NativeLaunch {
@@ -224,6 +227,31 @@ async fn duplex_termination_reaps_a_child_with_a_blocked_native_write() {
     );
     assert!(matches!(write.await, Err(ProcessError::Io(_))));
 }
+#[tokio::test]
+async fn short_output_can_settle_before_a_consumer_reads_it() {
+    let temporary = tempfile::tempdir().unwrap();
+    let service = Service::new(ProcessLocalConfig::default());
+    let spec = fixture_spec(
+        temporary.path(),
+        r"C:\Windows\System32\cmd.exe",
+        &["/d", "/c", "echo short"],
+    );
+    let process = service.spawn_duplex(spec).await.unwrap();
+    let status = process.wait().await.unwrap();
+    assert_eq!(status.exit_code, Some(0));
+    let output = process.stdout();
+    let mut bytes = Vec::new();
+    loop {
+        let read = output.read(3).await.unwrap();
+        bytes.extend(read.bytes);
+        if read.eof {
+            break;
+        }
+    }
+    assert_eq!(bytes, b"short\r\n");
+    service.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn native_duplex_round_trip_preserves_bytes_under_small_backpressure_window() {
     let temporary = tempfile::tempdir().unwrap();

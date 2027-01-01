@@ -16,7 +16,7 @@ use rsi_process::{
 use rsi_process::{ProcessControl, ProcessOutcome, ProcessOutput};
 use serde::{Deserialize, Serialize};
 #[cfg(unix)]
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 #[cfg(unix)]
 use std::os::unix::process::ExitStatusExt as _;
 use std::sync::Arc;

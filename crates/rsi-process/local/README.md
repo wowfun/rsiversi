@@ -102,8 +102,11 @@ enter best-effort Spill capture.
 
 The same provider also publishes the sibling duplex capability. Both spawn paths
 use the same validated confined-plan admission, process registry, capture budget,
-identity-fenced TERM/KILL and reaping mechanics. Duplex stdout waits for free queue
-space before reading another bounded pipe chunk. Its explicit stdin port serializes
+identity-fenced TERM/KILL and reaping mechanics. On Unix and Windows, duplex
+stdout charges the queue for unread bytes. The reader may observe child exit
+and EOF before consuming output that fits below the byte limit. Filling the
+queue backpressures the pipe until the consumer makes room. A silent child
+does not allocate the queue's full storage. The explicit stdin port serializes
 one write and closes on termination or direct-child exit. Unix and Windows use
 the same input owner: one bounded command retains admission through its write,
 releases it before acknowledgement, and waits through pipe backpressure
