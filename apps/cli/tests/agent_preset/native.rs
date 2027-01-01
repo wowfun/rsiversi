@@ -53,7 +53,7 @@ async fn authoring_uses_declared_native_selection_without_loading_or_changing_ho
     let manifest = source.join("native.toml");
     fs::write(&manifest, format!("format = 2\nscope = 'agent'\nid = 'fixture.native'\nplugin = 'fixture.native-addon'\ntarget = '{}'\nartifact = 'artifact.bin'\n", rsi::native_addon_target())).unwrap();
     let store = rsi::NativeAddonStore::open(root.join("config/native-addons")).unwrap();
-    store.install(&manifest).unwrap();
+    let native = store.install(&manifest).unwrap().record.unwrap();
     assert!(
         manager
             .authoring_catalog(&composition)
@@ -61,7 +61,7 @@ async fn authoring_uses_declared_native_selection_without_loading_or_changing_ho
             .compile(&id)
             .is_err()
     );
-    store.enable("fixture.native").unwrap();
+    store.enable(native.id()).unwrap();
     let a = manager.authoring_catalog(&composition).unwrap();
     let digest = a.compile(&id).unwrap().source_digest().to_owned();
     assert!(manager.catalog().compile(&id).is_err());
@@ -79,7 +79,7 @@ async fn authoring_uses_declared_native_selection_without_loading_or_changing_ho
             .source_digest(),
         digest
     );
-    store.enable("fixture.native").unwrap();
+    store.enable(native.id()).unwrap();
     assert_ne!(
         manager
             .authoring_catalog(&composition)
@@ -94,7 +94,7 @@ async fn authoring_uses_declared_native_selection_without_loading_or_changing_ho
         composition.preview_host(&host_profile).unwrap().launch_key,
         launch_key
     );
-    store.disable("fixture.native").unwrap();
+    store.disable(native.id()).unwrap();
     assert!(
         manager
             .authoring_catalog(&composition)

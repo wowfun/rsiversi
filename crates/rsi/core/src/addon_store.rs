@@ -77,11 +77,31 @@ impl Default for NativeAddonStoreLimits {
     }
 }
 
+/// Local addon identity admitted from a source, installed record or management command.
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Serialize, Deserialize)]
+#[serde(try_from = "String")]
+pub struct NativeAddonId(String);
+
+impl TryFrom<String> for NativeAddonId {
+    type Error = NativeAddonError;
+    fn try_from(id: String) -> Result<Self> {
+        source::identifier(&id, 64)?;
+        Ok(Self(id))
+    }
+}
+
+impl NativeAddonId {
+    /// Exact manifest spelling.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// Validated installed bytes and their explicit composition role.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "source::RecordWire")]
 pub struct NativeAddonRecord {
-    id: String,
+    id: NativeAddonId,
     plugin: String,
     scope: crate::AddonScope,
     target: String,
@@ -94,7 +114,7 @@ impl NativeAddonRecord {
         self.scope
     }
     /// Exact product addon identity.
-    pub fn id(&self) -> &str {
+    pub const fn id(&self) -> &NativeAddonId {
         &self.id
     }
     /// Expected native ABI plugin identity.
@@ -145,9 +165,9 @@ struct State {
     format: u32,
     revision: u64,
     #[serde(deserialize_with = "source::records")]
-    installed: BTreeMap<String, NativeAddonRecord>,
+    installed: BTreeMap<NativeAddonId, NativeAddonRecord>,
     #[serde(deserialize_with = "source::records")]
-    enabled: BTreeMap<String, NativeAddonRecord>,
+    enabled: BTreeMap<NativeAddonId, NativeAddonRecord>,
 }
 impl Default for State {
     fn default() -> Self {
@@ -161,7 +181,7 @@ impl Default for State {
 }
 
 impl State {
-    fn select(&mut self, id: &str) -> Result<(bool, Option<NativeAddonRecord>)> {
+    fn select(&mut self, id: &NativeAddonId) -> Result<(bool, Option<NativeAddonRecord>)> {
         let record = self.installed.get(id).ok_or(NativeAddonError::Missing)?;
         if record.target != native_addon_target() {
             return Err(NativeAddonError::UnsupportedTarget);
@@ -260,8 +280,8 @@ impl NativeAddonStore {
         self.publish(state, changed, Some(record))
     }
     /// Selects the exact latest installed record for this process target.
-    pub fn enable(&self, id: &str) -> Result<NativeAddonReceipt> {
-        self.mutate(id, |state| state.select(id))
+    pub fn enable(&self, id: &NativeAddonId) -> Result<NativeAddonReceipt> {
+        self.mutate(|state| state.select(id))
     }
     /// Selects this installed record only if both installation and prior selection match.
     /// A conflict preserves concurrent installs, selections and explicit disables.
@@ -270,7 +290,7 @@ impl NativeAddonStore {
         installed: &NativeAddonRecord,
         expected_enabled: Option<&NativeAddonRecord>,
     ) -> Result<NativeAddonReceipt> {
-        self.mutate(installed.id(), |state| {
+        self.mutate(|state| {
             if state.installed.get(installed.id()) != Some(installed)
                 || state.enabled.get(installed.id()) != expected_enabled
             {
@@ -280,15 +300,15 @@ impl NativeAddonStore {
         })
     }
     /// Removes future selection while existing Runtime pins remain independent.
-    pub fn disable(&self, id: &str) -> Result<NativeAddonReceipt> {
-        self.mutate(id, |state| {
+    pub fn disable(&self, id: &NativeAddonId) -> Result<NativeAddonReceipt> {
+        self.mutate(|state| {
             let record = state.enabled.remove(id);
             Ok((record.is_some(), record))
         })
     }
     /// Removes a disabled installation record, retaining immutable source objects.
-    pub fn uninstall(&self, id: &str) -> Result<NativeAddonReceipt> {
-        self.mutate(id, |state| {
+    pub fn uninstall(&self, id: &NativeAddonId) -> Result<NativeAddonReceipt> {
+        self.mutate(|state| {
             if state.enabled.contains_key(id) {
                 return Err(NativeAddonError::Enabled);
             }
@@ -298,10 +318,8 @@ impl NativeAddonStore {
     }
     fn mutate(
         &self,
-        id: &str,
         change: impl FnOnce(&mut State) -> Result<(bool, Option<NativeAddonRecord>)>,
     ) -> Result<NativeAddonReceipt> {
-        source::identifier(id, 64)?;
         let _lock = self.directory.lock()?;
         let mut state = self.read_state()?;
         let (changed, record) = change(&mut state)?;

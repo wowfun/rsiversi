@@ -151,7 +151,7 @@ async fn observe(
 }
 async fn selected(
     store: Arc<NativeAddonStore>,
-    id: String,
+    id: rsi::NativeAddonId,
 ) -> rsi::Result<Option<NativeAddonRecord>> {
     blocking(move || {
         Ok(store
@@ -159,7 +159,7 @@ async fn selected(
             .map_err(boot)?
             .enabled
             .into_iter()
-            .find(|record| record.id() == id))
+            .find(|record| record.id() == &id))
     })
     .await
 }

@@ -121,7 +121,7 @@ impl InspectorSource for Source {
                 .ok_or(ApiError::Unavailable)?;
             let value = control.inspect();
             let artifact = |value: crate::NativeAddonRecord| rsi_inspector::NativeArtifact {
-                id: value.id().into(),
+                id: value.id().as_str().into(),
                 plugin: value.plugin().into(),
                 target: value.target().into(),
                 sha256: value.artifact_sha256().into(),

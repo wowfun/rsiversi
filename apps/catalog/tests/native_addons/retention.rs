@@ -81,7 +81,7 @@ fn child(root: &Path) {
     fs::copy(root.join("retained.bin"), root.join("source/artifact.bin")).unwrap();
     let store = Arc::new(NativeAddonStore::open(root.join("store")).unwrap());
     let record = store.install(&manifest).unwrap().record.unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let cache = root.join("loader");
     let loader = NativeCatalog::new(CatalogOptions::new(&cache)).unwrap();
     let manager = composition(root)
@@ -89,7 +89,7 @@ fn child(root: &Path) {
         .unwrap();
     manager.refresh().unwrap();
     assert_eq!(manager.inspect().health, NativeAddonHealth::Ready);
-    store.disable("fixture.addon").unwrap();
+    store.disable(&addon_id("fixture.addon")).unwrap();
     manager.refresh().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
     while loader.snapshot().retained_failed_finalizations == 0 {
@@ -108,14 +108,14 @@ fn child(root: &Path) {
         manager.refresh(),
         Err(NativeAddonUpdateError::Retained)
     ));
-    store.uninstall("fixture.addon").unwrap();
+    store.uninstall(&addon_id("fixture.addon")).unwrap();
     assert!(
         root.join("store/objects")
             .join(record.artifact_sha256())
             .exists()
     );
     store.install(&manifest).unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     assert!(matches!(
         manager.refresh(),
         Err(NativeAddonUpdateError::Retained)

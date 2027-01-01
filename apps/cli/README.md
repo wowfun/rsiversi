@@ -34,7 +34,7 @@ invocation without loading the Profile. Internal protocol probes stay hidden.
 Collect process arguments once. The installation probe and fixed helpers
 inspect them by reference before launch options take ownership.
 The launcher admits maintenance arguments before dispatch. An invalid
-operation, option, Profile identifier, edit argument or importer invocation
+operation, option, Profile or addon identifier, empty addon manifest path, edit argument or importer invocation
 cannot start an async runtime, open the package store or trigger a reset.
 Profile edits require a source path and commits take the lowercase SHA-256
 digest from preview. Commands check the actual files, installed packages

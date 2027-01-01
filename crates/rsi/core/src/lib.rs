@@ -16,7 +16,7 @@ mod addon_store;
 pub use addon_store::{
     MAXIMUM_NATIVE_ADDON_MANIFEST_BYTES, MAXIMUM_NATIVE_ADDON_OBJECT_BYTES,
     MAXIMUM_NATIVE_ADDON_OBJECTS, MAXIMUM_NATIVE_ADDON_SERVICES, MAXIMUM_NATIVE_ADDON_STATE_BYTES,
-    MAXIMUM_NATIVE_ADDONS, NativeAddonBuild, NativeAddonError, NativeAddonReceipt,
+    MAXIMUM_NATIVE_ADDONS, NativeAddonBuild, NativeAddonError, NativeAddonId, NativeAddonReceipt,
     NativeAddonRecord, NativeAddonSnapshot, NativeAddonStore, NativeAddonStoreLimits,
     native_addon_target,
 };

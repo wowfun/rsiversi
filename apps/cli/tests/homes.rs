@@ -95,6 +95,16 @@ fn rejected_maintenance_cannot_reset_configuration_or_initialize_the_store() {
             "--help",
         ],
         &["profile", "application", "show", "../invalid"],
+        #[cfg(unix)]
+        &["addon", "enable", "../name"],
+        #[cfg(unix)]
+        &["addon", "uninstall", ""],
+        #[cfg(unix)]
+        &["addon", "install", ""],
+        #[cfg(unix)]
+        &["addon", "build", ""],
+        #[cfg(unix)]
+        &["addon", "watch", ""],
         &["profile", "host", "copy", "standard", "a/b"],
         &["profile", "host", "preview", ".."],
         #[cfg(unix)]

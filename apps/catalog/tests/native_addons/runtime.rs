@@ -34,7 +34,7 @@ async fn initial_failed_stage_keeps_control_and_typed_refresh_error() {
     let manifest = source(&root.join("source"), "fixture.native-addon");
     let store = NativeAddonStore::open(root.join("config/native-addons")).unwrap();
     store.install(&manifest).unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     settings(&root);
     let host = composition(&root)
         .build()
@@ -78,7 +78,7 @@ async fn native_pin_outlives_shutdown_waiter_and_drains_after_release() {
     .unwrap();
     let store = NativeAddonStore::open(root.join("config/native-addons")).unwrap();
     store.install(&manifest).unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let runtime = Runtime::new(RuntimeLimits {
         deadlines: DeadlineLimits {
             shutdown_wait: Duration::from_millis(40),
@@ -174,7 +174,7 @@ async fn standard_source_stages_before_pin_and_switches_real_native_code_only_af
     .unwrap();
     let store = NativeAddonStore::open(root.join("config/native-addons")).unwrap();
     store.install(&manifest).unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let host = composition(&root)
         .with_source_watch(true)
         .build()
@@ -202,7 +202,7 @@ async fn standard_source_stages_before_pin_and_switches_real_native_code_only_af
         old.source_digest(),
         service.pin(&id, None).await.unwrap().source_digest()
     );
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     wait_health(control.as_ref(), NativeAddonHealth::Ready).await;
     let new = service.pin(&id, None).await.unwrap();
     assert_ne!(old.source_digest(), new.source_digest());
@@ -288,7 +288,7 @@ async fn polling_does_not_reexecute_an_unchanged_failed_candidate_and_preview_ke
     let control = host.lookup_local::<NativeAddonControlContract>().unwrap();
     let store = NativeAddonStore::open(root.join("config/native-addons")).unwrap();
     store.install(&manifest).unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     wait_health(control.as_ref(), NativeAddonHealth::Failed).await;
     assert_eq!(fs::read(root.join("entered")).unwrap(), b"entered");
     assert_eq!(composition.preview_host(&profile).unwrap().launch_key, key);
@@ -311,7 +311,7 @@ async fn polling_does_not_reexecute_an_unchanged_failed_candidate_and_preview_ke
     tokio::time::sleep(Duration::from_millis(1100)).await;
     assert_eq!(fs::read(root.join("entered")).unwrap(), b"enteredentered");
     assert_eq!(control.inspect().health, NativeAddonHealth::Failed);
-    store.disable("fixture.addon").unwrap();
+    store.disable(&addon_id("fixture.addon")).unwrap();
     wait_health(control.as_ref(), NativeAddonHealth::Ready).await;
     assert!(host.shutdown().await.is_clean());
 }
@@ -340,7 +340,7 @@ async fn bounded_refresh_waiters_can_cancel_while_retirement_still_joins_the_nat
     let control = host.lookup_local::<NativeAddonControlContract>().unwrap();
     let store = NativeAddonStore::open(root.join("config/native-addons")).unwrap();
     store.install(&manifest).unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let release = Release(root.join("release"));
     let dispatch = host
         .lookup_local::<rsi_api_protocol::ApiDispatchContract>()

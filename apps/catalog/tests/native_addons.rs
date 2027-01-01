@@ -24,6 +24,10 @@ mod runtime;
 #[path = "../../../fixtures/rsi/native-addon/library.rs"]
 mod native_fixture;
 
+fn addon_id(value: &str) -> rsi::NativeAddonId {
+    value.to_owned().try_into().unwrap()
+}
+
 fn report(name: &str, artifact: &Path) {
     if let Some(directory) = std::env::var_os("RSI_NATIVE_ADDON_REPORT") {
         fs::create_dir_all(&directory).unwrap();
@@ -120,7 +124,7 @@ fn tampered_source_object_fails_exact_admission_before_any_native_callback() {
     let manifest = source(&root.join("source"), "fixture.native-addon");
     let store = Arc::new(NativeAddonStore::open(root.join("store")).unwrap());
     let record = store.install(&manifest).unwrap().record.unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let object = root.join("store/objects").join(record.artifact_sha256());
     fs::set_permissions(&object, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(object, b"tampered source bytes").unwrap();
@@ -178,7 +182,7 @@ fn pending_and_failed_selection_close_new_snapshots_without_executing_installed_
     assert!(!manager.refresh().unwrap().changed);
     assert!(Arc::ptr_eq(&initial, &manager.snapshot().unwrap()));
     assert_eq!(catalog.snapshot().cache_artifacts, 0);
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     assert_eq!(manager.inspect().health, NativeAddonHealth::Pending);
     assert!(manager.snapshot().is_err());
     assert!(matches!(
@@ -187,7 +191,7 @@ fn pending_and_failed_selection_close_new_snapshots_without_executing_installed_
     ));
     assert_eq!(manager.inspect().health, NativeAddonHealth::Failed);
     assert!(manager.snapshot().is_err());
-    store.disable("fixture.addon").unwrap();
+    store.disable(&addon_id("fixture.addon")).unwrap();
     manager.refresh().unwrap();
     assert!(manager.snapshot().is_ok());
     manager.close();
@@ -222,7 +226,7 @@ fn full_selection_preflight_rejects_linked_plugin_collisions_before_loader_admis
         fs::write(&manifest, text).unwrap();
         let store = Arc::new(NativeAddonStore::open(root.join("store")).unwrap());
         store.install(&manifest).unwrap();
-        store.enable("fixture.addon").unwrap();
+        store.enable(&addon_id("fixture.addon")).unwrap();
         let catalog = NativeCatalog::new(CatalogOptions::new(root.join("loader"))).unwrap();
         let manager = composition(&root)
             .native_addon_manager(store, catalog.clone())

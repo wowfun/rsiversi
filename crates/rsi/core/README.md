@@ -742,7 +742,12 @@ at most 64 entries and 256 KiB of compact JSON. Continuation cursors belong to
 one snapshot object; another capture rejects them even when its declarations
 look equal. Reading metadata grants no execution or mutation capability.
 
-Local native addon storage uses `NativeAddonStore` on Unix. Installation reads an
+Local native addon storage uses `NativeAddonStore` on Unix. The CLI admits
+store mutations with a `NativeAddonId` before home maintenance. Source manifests,
+installed records and durable map keys use the same identifier rule. An ID starts
+with an ASCII letter or digit and contains up to 64 ASCII letters, digits,
+dots, underscores or hyphens. A record must match its map key.
+Installation reads an
 explicit bounded TOML manifest and a regular artifact beneath its retained source
 directory, hashes the copied bytes, and publishes a content-addressed object plus
 an installed record. It executes no build command, library constructor, ABI entry

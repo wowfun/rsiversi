@@ -54,7 +54,7 @@ impl NativeAddonBuild {
         Ok(next)
     }
     /// Captured local addon identity.
-    pub fn id(&self) -> &str {
+    pub fn id(&self) -> &super::NativeAddonId {
         &self.source.manifest.id
     }
     /// Whether this declaration supplies explicit inputs for a watch loop.

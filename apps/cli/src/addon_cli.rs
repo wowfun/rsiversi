@@ -21,9 +21,9 @@ enum Operation {
     Install(PathBuf),
     Build(PathBuf),
     Watch(PathBuf),
-    Enable(String),
-    Disable(String),
-    Uninstall(String),
+    Enable(rsi::NativeAddonId),
+    Disable(rsi::NativeAddonId),
+    Uninstall(rsi::NativeAddonId),
 }
 #[cfg(unix)]
 impl Operation {
@@ -48,15 +48,14 @@ pub(super) fn parse(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Pa
             arguments: arguments.collect(),
         }));
     }
-    let mut positional = Vec::new();
+    let mut kind = None;
+    let mut operand = None;
     let mut root = None;
     let mut output = None;
     let mut enable = false;
-    let mut arguments = arguments.peekable();
     let invalid = || RsiError::Boot(HELP.into());
     while let Some(argument) = arguments.next() {
         match argument.to_str() {
-            Some("--help" | "-h") => return Ok(Parse::Help(HELP)),
             Some("--enable") if !enable => enable = true,
             Some("--root") if root.is_none() => {
                 let path = PathBuf::from(arguments.next().ok_or_else(invalid)?);
@@ -79,24 +78,22 @@ pub(super) fn parse(arguments: impl Iterator<Item = OsString>) -> rsi::Result<Pa
                 );
             }
             Some(value) if value.starts_with('-') => return Err(invalid()),
-            _ if positional.len() < 2 => positional.push(argument),
+            _ if kind.is_none() => kind = Some(argument),
+            _ if operand.is_none() && !argument.is_empty() => operand = Some(argument),
             _ => return Err(invalid()),
         }
     }
-    let operation = match positional.as_slice() {
-        [kind] if kind == "list" => Operation::List,
-        [kind, path] if kind == "install" => Operation::Install(PathBuf::from(path)),
-        [kind, path] if kind == "build" => Operation::Build(PathBuf::from(path)),
-        [kind, path] if kind == "watch" => Operation::Watch(PathBuf::from(path)),
-        [kind, id] => {
-            let id = id.to_str().ok_or_else(invalid)?.to_owned();
-            match kind.to_str() {
-                Some("enable") => Operation::Enable(id),
-                Some("disable") => Operation::Disable(id),
-                Some("uninstall") => Operation::Uninstall(id),
-                _ => return Err(invalid()),
-            }
-        }
+    let id = |value: OsString| {
+        rsi::NativeAddonId::try_from(value.into_string().map_err(|_| invalid())?).map_err(boot)
+    };
+    let operation = match (kind.as_ref().and_then(|arg| arg.to_str()), operand) {
+        (Some("list"), None) => Operation::List,
+        (Some("install"), Some(path)) => Operation::Install(path.into()),
+        (Some("build"), Some(path)) => Operation::Build(path.into()),
+        (Some("watch"), Some(path)) => Operation::Watch(path.into()),
+        (Some("enable"), Some(value)) => Operation::Enable(id(value)?),
+        (Some("disable"), Some(value)) => Operation::Disable(id(value)?),
+        (Some("uninstall"), Some(value)) => Operation::Uninstall(id(value)?),
         _ => return Err(invalid()),
     };
     if enable && !matches!(operation, Operation::Build(_) | Operation::Watch(_)) {
@@ -144,7 +141,7 @@ fn execute(command: Command) -> rsi::Result<()> {
                     for row in rows {
                         rsi_terminal::write_text_line(&format!(
                             "{kind}\t{}\t{}\t{}\t{}",
-                            row.id(),
+                            row.id().as_str(),
                             row.plugin(),
                             row.target(),
                             row.artifact_sha256()

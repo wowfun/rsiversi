@@ -34,8 +34,8 @@ fn failed_current_selection_cannot_be_bypassed_by_a_saved_catalog() {
     std::fs::write(root.join("bad.bin"), b"invalid executable").unwrap();
     let manifest = root.join("addon.toml");
     std::fs::write(&manifest, format!("format = 2\nscope = 'agent'\nid = 'fixture.failed'\nplugin = 'fixture.failed'\ntarget = '{}'\nartifact = 'bad.bin'\n", crate::native_addon_target())).unwrap();
-    store.install(&manifest).unwrap();
-    store.enable("fixture.failed").unwrap();
+    let installed = store.install(&manifest).unwrap().record.unwrap();
+    store.enable(installed.id()).unwrap();
     assert!(manager.refresh().is_err());
     assert!(manager.snapshot().is_err());
     assert_eq!(manager.inspect().health, NativeAddonHealth::Failed);
@@ -47,7 +47,7 @@ fn failed_current_selection_cannot_be_bypassed_by_a_saved_catalog() {
         !early.has_changed().unwrap(),
         "a failed candidate was not published"
     );
-    store.disable("fixture.failed").unwrap();
+    store.disable(installed.id()).unwrap();
     manager.refresh().unwrap();
     let current = manager.catalog().unwrap();
     assert!(early.has_changed().unwrap());

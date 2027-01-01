@@ -1,6 +1,6 @@
 use super::{
     MAXIMUM_NATIVE_ADDON_MANIFEST_BYTES, MAXIMUM_NATIVE_ADDON_SERVICES, MAXIMUM_NATIVE_ADDONS,
-    NativeAddonError, NativeAddonRecord, Result,
+    NativeAddonError, NativeAddonId, NativeAddonRecord, Result,
 };
 use serde::{
     Deserialize, Deserializer,
@@ -17,7 +17,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RecordWire {
-    id: String,
+    id: NativeAddonId,
     plugin: String,
     scope: crate::AddonScope,
     target: String,
@@ -27,7 +27,6 @@ pub(super) struct RecordWire {
 impl TryFrom<RecordWire> for NativeAddonRecord {
     type Error = NativeAddonError;
     fn try_from(wire: RecordWire) -> Result<Self> {
-        identifier(&wire.id, 64)?;
         identifier(&wire.plugin, 256)?;
         identifier(&wire.target, 64)?;
         if !digest(&wire.artifact_sha256) {
@@ -49,7 +48,7 @@ impl TryFrom<RecordWire> for NativeAddonRecord {
 #[serde(deny_unknown_fields)]
 pub(super) struct Manifest {
     format: u32,
-    pub(super) id: String,
+    pub(super) id: NativeAddonId,
     plugin: String,
     scope: crate::AddonScope,
     target: String,
@@ -76,7 +75,6 @@ impl Manifest {
         if self.format != 2 {
             return Err(NativeAddonError::Invalid("manifest format"));
         }
-        identifier(&self.id, 64)?;
         identifier(&self.plugin, 256)?;
         identifier(&self.target, 64)?;
         relative(&self.artifact)?;
@@ -266,10 +264,10 @@ fn services(mut keys: Vec<String>) -> Result<Vec<String>> {
 
 pub(super) fn records<'de, D: Deserializer<'de>>(
     deserializer: D,
-) -> std::result::Result<BTreeMap<String, NativeAddonRecord>, D::Error> {
+) -> std::result::Result<BTreeMap<NativeAddonId, NativeAddonRecord>, D::Error> {
     struct Records;
     impl<'de> Visitor<'de> for Records {
-        type Value = BTreeMap<String, NativeAddonRecord>;
+        type Value = BTreeMap<NativeAddonId, NativeAddonRecord>;
         fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
             formatter.write_str("bounded unique native addon records")
         }
@@ -279,15 +277,17 @@ pub(super) fn records<'de, D: Deserializer<'de>>(
         ) -> std::result::Result<Self::Value, M::Error> {
             let mut records = BTreeMap::new();
             while let Some(key) = map.next_key::<String>()? {
-                identifier(&key, 64).map_err(M::Error::custom)?;
-                if records.len() >= MAXIMUM_NATIVE_ADDONS || records.contains_key(&key) {
-                    return Err(M::Error::custom("duplicate or excessive addon records"));
+                if records.len() >= MAXIMUM_NATIVE_ADDONS {
+                    return Err(M::Error::custom("excessive addon records"));
                 }
                 let value: NativeAddonRecord = map.next_value()?;
-                if value.id != key {
+                if value.id.as_str() != key {
                     return Err(M::Error::custom("addon record identity mismatch"));
                 }
-                records.insert(key, value);
+                // The matching record already admitted the same identifier.
+                if records.insert(NativeAddonId(key), value).is_some() {
+                    return Err(M::Error::custom("duplicate addon record"));
+                }
             }
             Ok(records)
         }

@@ -57,7 +57,7 @@ fn changing_selection_or_closing_during_native_load_never_publishes_the_stale_ca
         fs::copy(artifact, root.join("source/artifact.bin")).unwrap();
         let store = Arc::new(NativeAddonStore::open(root.join("store")).unwrap());
         store.install(&manifest).unwrap();
-        store.enable("fixture.addon").unwrap();
+        store.enable(&addon_id("fixture.addon")).unwrap();
         let loader = NativeCatalog::new(CatalogOptions::new(root.join("loader"))).unwrap();
         let manager = composition(&root)
             .native_addon_manager(store.clone(), loader.clone())
@@ -78,7 +78,7 @@ fn changing_selection_or_closing_during_native_load_never_publishes_the_stale_ca
             if close {
                 manager.close();
             } else {
-                store.disable("fixture.addon").unwrap();
+                store.disable(&addon_id("fixture.addon")).unwrap();
             }
             drop(release);
             let result = refresh.join().unwrap();

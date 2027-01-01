@@ -40,7 +40,7 @@ async fn two_real_artifacts_update_new_generations_while_old_pins_keep_their_cod
     fs::copy(a, root.join("source/artifact.bin")).unwrap();
     let store = Arc::new(NativeAddonStore::open(root.join("store")).unwrap());
     let a_record = store.install(&manifest).unwrap().record.unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let preset = root.join("config/agent-presets/native");
     fs::create_dir_all(&preset).unwrap();
     let profile = PROFILE;
@@ -78,7 +78,7 @@ async fn two_real_artifacts_update_new_generations_while_old_pins_keep_their_cod
         old.source_digest(),
         service.pin(&id, None).await.unwrap().source_digest()
     );
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     assert!(service.pin(&id, None).await.is_err());
     manager.refresh().unwrap();
     let new = service.pin(&id, None).await.unwrap();
@@ -108,7 +108,7 @@ async fn two_real_artifacts_update_new_generations_while_old_pins_keep_their_cod
             == FactoryIdentity::native(record.plugin(), record.artifact_sha256())));
     }
     session.restore(&new).await;
-    store.disable("fixture.addon").unwrap();
+    store.disable(&addon_id("fixture.addon")).unwrap();
     assert!(service.pin(&id, None).await.is_err());
     manager.refresh().unwrap();
     assert!(

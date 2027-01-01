@@ -1,4 +1,4 @@
-use super::{NativeAddonStore, fs, source};
+use super::{NativeAddonStore, addon_id, fs, source};
 use rsi::{
     MAXIMUM_NATIVE_ADDON_STATE_BYTES, MAXIMUM_NATIVE_ADDONS, NativeAddonError,
     NativeAddonStoreLimits,
@@ -19,7 +19,7 @@ fn incompatible_target_installs_without_becoming_enabled() {
     store.install(&manifest).unwrap();
     let before = store.snapshot().unwrap();
     assert!(matches!(
-        store.enable("fixture.addon"),
+        store.enable(&addon_id("fixture.addon")),
         Err(rsi::NativeAddonError::UnsupportedTarget)
     ));
     assert_eq!(store.snapshot().unwrap(), before);
@@ -61,7 +61,7 @@ fn durable_records_reject_bad_identity_duplicate_membership_and_unknown_format()
     for bytes in cases {
         fs::write(&index, &bytes).unwrap();
         assert!(store.snapshot().is_err());
-        assert!(store.disable("fixture.addon").is_err());
+        assert!(store.disable(&addon_id("fixture.addon")).is_err());
         assert_eq!(fs::read(&index).unwrap(), bytes);
     }
 }
@@ -105,7 +105,7 @@ fn installed_cardinality_and_revision_admission_precede_object_publication() {
         Err(NativeAddonError::Capacity(_))
     ));
     assert!(matches!(
-        store.enable("fixture.addon"),
+        store.enable(&addon_id("fixture.addon")),
         Err(NativeAddonError::Capacity(_))
     ));
     assert_eq!(fs::read(&index).unwrap(), saturated);
@@ -138,7 +138,7 @@ fn encoded_state_admission_preserves_old_index_even_when_metadata_counts_fit() {
     fs::write(&index, &bytes).unwrap();
     assert_eq!(store.snapshot().unwrap().installed.len(), 62);
     assert!(matches!(
-        store.enable("fixture.0"),
+        store.enable(&addon_id("fixture.0")),
         Err(NativeAddonError::Capacity(_))
     ));
     assert_eq!(fs::read(index).unwrap(), bytes);
@@ -173,9 +173,9 @@ fn copied_objects_are_addressed_by_actual_bytes_and_retained_after_uninstall() {
             & 0o777,
         0o600
     );
-    store.uninstall("fixture.addon").unwrap();
+    store.uninstall(&addon_id("fixture.addon")).unwrap();
     assert!(object.exists());
-    assert!(!store.disable("fixture.addon").unwrap().changed);
+    assert!(!store.disable(&addon_id("fixture.addon")).unwrap().changed);
     fs::set_permissions(&object, fs::Permissions::from_mode(0o600)).unwrap();
     fs::write(&object, b"altered-content").unwrap();
     assert!(matches!(

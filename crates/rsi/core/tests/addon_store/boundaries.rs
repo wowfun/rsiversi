@@ -1,4 +1,4 @@
-use super::{NativeAddonStore, fs, source};
+use super::{NativeAddonStore, addon_id, fs, source};
 use rsi::{
     MAXIMUM_NATIVE_ADDON_MANIFEST_BYTES, MAXIMUM_NATIVE_ADDON_STATE_BYTES, NativeAddonError,
 };
@@ -18,13 +18,13 @@ fn writer_lock_is_shared_by_independent_store_handles_and_releases_on_drop() {
         Err(NativeAddonError::Busy)
     ));
     assert!(matches!(
-        second.disable("fixture.addon"),
+        second.disable(&addon_id("fixture.addon")),
         Err(NativeAddonError::Busy)
     ));
     assert!(first.snapshot().unwrap().installed.is_empty());
     drop(lock);
     first.install(&manifest).unwrap();
-    second.enable("fixture.addon").unwrap();
+    second.enable(&addon_id("fixture.addon")).unwrap();
     assert_eq!(first.snapshot().unwrap(), second.snapshot().unwrap());
 }
 
@@ -44,7 +44,7 @@ fn abandoned_index_and_object_stages_are_reclaimed_but_unmanaged_files_are_prese
     assert!(!object_stage.exists());
     let unmanaged = root.join("store/keep.txt");
     fs::write(&unmanaged, b"keep").unwrap();
-    assert!(store.enable("fixture.addon").is_err());
+    assert!(store.enable(&addon_id("fixture.addon")).is_err());
     assert_eq!(fs::read(&unmanaged).unwrap(), b"keep");
     assert!(store.snapshot().unwrap().enabled.is_empty());
 }
@@ -111,7 +111,7 @@ fn retained_root_and_object_handles_never_redirect_writes_after_replacement() {
         fs::create_dir(&replaced).unwrap();
         assert!(matches!(store.snapshot(), Err(NativeAddonError::Conflict)));
         assert!(store.install(&manifest).is_err());
-        assert!(store.enable("fixture.addon").is_err());
+        assert!(store.enable(&addon_id("fixture.addon")).is_err());
         assert_eq!(fs::read_dir(replaced).unwrap().count(), 0);
     }
 }
@@ -147,7 +147,7 @@ fn source_and_index_reject_links_fifos_directories_and_group_writes() {
         let original = fs::metadata(&path).unwrap().permissions();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o770)).unwrap();
         assert!(store.snapshot().is_err());
-        assert!(store.enable("fixture.addon").is_err());
+        assert!(store.enable(&addon_id("fixture.addon")).is_err());
         fs::set_permissions(path, original).unwrap();
     }
     symlink(root.join("source"), root.join("linked-source")).unwrap();
@@ -307,7 +307,7 @@ fn readonly_snapshot_does_not_initialize_missing_or_incomplete_stores() {
     let store = NativeAddonStore::open(&path).unwrap();
     let manifest = source(&root.join("source"), b"not a library");
     store.install(&manifest).unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     assert_eq!(
         NativeAddonStore::read_snapshot(&path).unwrap(),
         Some(store.snapshot().unwrap())

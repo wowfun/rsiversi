@@ -160,7 +160,9 @@ fn watch_builds_changed_inputs_suspends_invalid_edits_and_never_undoes_external_
     fs::write(root.join("addon.toml"), manifest).unwrap();
     assert_eq!(watch.event()["status"], "succeeded");
     let store = rsi::NativeAddonStore::open(root.join("store")).unwrap();
-    store.disable("fixture.watch").unwrap();
+    store
+        .disable(&"fixture.watch".to_owned().try_into().unwrap())
+        .unwrap();
     fs::write(root.join("input"), b"C").unwrap();
     assert!(!watch.exit().success());
     assert!(store.snapshot().unwrap().enabled.is_empty());
@@ -236,7 +238,13 @@ fn disable_during_build_keeps_install_receipt_without_reenabling() {
         std::thread::sleep(Duration::from_millis(10));
     }
     let store = rsi::NativeAddonStore::open(root.join("store")).unwrap();
-    assert_eq!(store.disable("fixture.watch").unwrap().revision, 3);
+    assert_eq!(
+        store
+            .disable(&"fixture.watch".to_owned().try_into().unwrap())
+            .unwrap()
+            .revision,
+        3
+    );
     fs::write(root.join("release"), []).unwrap();
     let report = watch.event();
     assert_eq!(report["status"], "succeeded", "{report}");

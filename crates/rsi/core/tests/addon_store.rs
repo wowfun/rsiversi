@@ -7,6 +7,20 @@ mod boundaries;
 #[path = "addon_store/durable.rs"]
 mod durable;
 
+fn addon_id(value: &str) -> rsi::NativeAddonId {
+    value.to_owned().try_into().unwrap()
+}
+
+#[test]
+fn addon_ids_have_the_same_manifest_and_management_spelling() {
+    let id = format!("7._-{}", "a".repeat(60));
+    assert_eq!(addon_id(&id).as_str(), id);
+    for value in ["", ".first", "a/b", "插件", &format!("{id}x")] {
+        assert!(rsi::NativeAddonId::try_from(value.to_owned()).is_err());
+        assert!(serde_json::from_value::<rsi::NativeAddonId>(value.into()).is_err());
+    }
+}
+
 fn source(root: &std::path::Path, bytes: &[u8]) -> std::path::PathBuf {
     fs::create_dir_all(root).unwrap();
     fs::write(root.join("artifact.bin"), bytes).unwrap();
@@ -27,7 +41,7 @@ fn install_is_non_executing_and_enabled_identity_changes_only_on_explicit_enable
     let installed = first.record.unwrap();
     assert_eq!(store.snapshot().unwrap().installed.len(), 1);
     assert!(store.snapshot().unwrap().enabled.is_empty());
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let enabled = store.snapshot().unwrap().enabled[0].clone();
     assert_eq!(installed, enabled);
     fs::write(root.join("source/artifact.bin"), b"second artifact").unwrap();
@@ -35,12 +49,12 @@ fn install_is_non_executing_and_enabled_identity_changes_only_on_explicit_enable
     let snapshot = store.snapshot().unwrap();
     assert_eq!(snapshot.enabled, [enabled]);
     assert_ne!(snapshot.installed[0], snapshot.enabled[0]);
-    assert!(store.uninstall("fixture.addon").is_err());
-    store.enable("fixture.addon").unwrap();
+    assert!(store.uninstall(&addon_id("fixture.addon")).is_err());
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let snapshot = store.snapshot().unwrap();
     assert_eq!(snapshot.installed, snapshot.enabled);
-    store.disable("fixture.addon").unwrap();
-    store.uninstall("fixture.addon").unwrap();
+    store.disable(&addon_id("fixture.addon")).unwrap();
+    store.uninstall(&addon_id("fixture.addon")).unwrap();
     assert!(store.snapshot().unwrap().installed.is_empty());
     assert!(store.snapshot().unwrap().enabled.is_empty());
 }
@@ -63,8 +77,8 @@ fn repeated_operations_preserve_the_index_and_return_the_right_record() {
             store.enable_exact(&record, Some(&record)).unwrap(),
             Some(&record),
         ),
-        (store.disable("unknown").unwrap(), None),
-        (store.uninstall("unknown").unwrap(), None),
+        (store.disable(&addon_id("unknown")).unwrap(), None),
+        (store.uninstall(&addon_id("unknown")).unwrap(), None),
     ] {
         assert!(!receipt.changed);
         assert_eq!(receipt.record.as_ref(), expected);
@@ -125,7 +139,7 @@ fn conditional_enable_rejects_other_installations_and_preserves_external_disable
         Err(rsi::NativeAddonError::Conflict)
     ));
     assert_eq!(store.snapshot().unwrap(), before);
-    store.disable("fixture.addon").unwrap();
+    store.disable(&addon_id("fixture.addon")).unwrap();
     let disabled = store.snapshot().unwrap();
     assert!(matches!(
         store.enable_exact(&b, Some(&a)),

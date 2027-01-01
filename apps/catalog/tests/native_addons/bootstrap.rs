@@ -94,7 +94,7 @@ async fn product_bootstrap_stages_native_application_and_embedded_service_with_o
         fs::copy(artifact, root.join("source/artifact.bin")).unwrap();
         let store = NativeAddonStore::open(root.join("config/native-addons")).unwrap();
         let initial = store.install(&manifest).unwrap().record.unwrap();
-        store.enable("fixture.addon").unwrap();
+        store.enable(&addon_id("fixture.addon")).unwrap();
         let (composition, program) = application_fixture(&root, scope);
         let owner_paths =
             rsi_service_host::ServiceHostPaths::from_host_paths(composition.paths()).unwrap();
@@ -192,7 +192,7 @@ async fn daemon_bootstrap_defers_enabled_native_service_factories_until_staging(
     fs::copy(artifact, root.join("source/artifact.bin")).unwrap();
     let store = NativeAddonStore::open(root.join("config/native-addons")).unwrap();
     store.install(&manifest).unwrap();
-    store.enable("fixture.addon").unwrap();
+    store.enable(&addon_id("fixture.addon")).unwrap();
     let (composition, _) = application_fixture(&root, "service");
     let profile =
         rsi::ProfileCatalog::new(composition.paths().clone(), rsi_app_catalog::metadata())
