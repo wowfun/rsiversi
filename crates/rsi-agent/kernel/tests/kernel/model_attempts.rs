@@ -86,6 +86,14 @@ async fn model_identity_is_per_turn_and_rejected_before_live_publication() {
                 Err(TurnError::Invalid(_))
             ));
             let next = attempt_bodies(claim.turn_id(), EffectId::new("next").unwrap());
+            // Check the whole batch against the pending suffix, including
+            // an otherwise valid new attempt followed by a reused identity.
+            let mut mixed = next.clone();
+            mixed.push(duplicate.clone());
+            assert!(matches!(
+                kernel.publish(&claim, mixed).await,
+                Err(TurnError::Invalid(reason)) if reason.contains("identity was reused")
+            ));
             let pending = kernel.publish(&claim, next).await.unwrap().published();
             assert_eq!(store.model_intent_reads.load(Ordering::Relaxed), turn_index);
             store.release_blocked_append();

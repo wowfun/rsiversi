@@ -1144,8 +1144,10 @@ impl TurnExecution for AgentKernel {
                 .submission_admission
                 .acquire_resident(Arc::clone(&key))
                 .await?;
-            validate_model_identities(self, claim, &bodies).await?;
-            let attempted = try_publish_once(self, claim, bodies, terminal_publication)?;
+            let (turn, base_seq) =
+                publication_base(self, claim, &bodies, terminal_publication).await?;
+            let attempted =
+                try_publish_once(self, claim, turn, base_seq, bodies, terminal_publication)?;
             drop(admission);
             match attempted {
                 PublishAdmission::Complete(result) => return Ok(result),
@@ -1323,77 +1325,79 @@ pub(super) fn validate_executor_fact_ownership(bodies: &[SessionFactBody]) -> Tu
     Ok(())
 }
 
-// The caller holds Session submission admission through validation and publication.
-// Pending intents stay resident until their Store commit, so checking them before
-// the durable index covers a concurrent flush without retaining the Turn history.
-async fn validate_model_identities(
+// Session admission keeps the accepted prefix stable. A concurrent flush can
+// move pending identities to the Store, so check that suffix first. Only a
+// durable lookup needs a new claim read before staging.
+async fn publication_base(
     kernel: &AgentKernel,
     claim: &TurnClaim,
     bodies: &[SessionFactBody],
-) -> TurnResult<()> {
-    let reused = || TurnError::Invalid("model effect identity was reused within a Turn".into());
-    let mut intents = bodies.iter().filter_map(|body| match body {
-        SessionFactBody::ModelIntent { effect_id, .. } => Some(effect_id),
-        _ => None,
-    });
-    let Some(first) = intents.next() else {
-        return Ok(());
-    };
-    let mut rest = BTreeSet::new();
-    if intents.any(|id| id == first || !rest.insert(id)) {
-        return Err(reused());
-    }
-    {
-        let state = lock_state(&kernel.inner);
-        let (session, turn) = state.validate_claim_with_session(claim)?;
-        let Some(first_seq) = turn.first_model_intent_seq else {
-            return Ok(());
-        };
-        if session.pending.iter().any(|fact| {
-            matches!(fact.body(), SessionFactBody::ModelIntent { turn_id, effect_id, .. }
-            if turn_id == claim.turn_id() && (effect_id == first || rest.contains(effect_id)))
-        }) {
-            return Err(reused());
-        }
-        if first_seq > session.durable_seq {
-            return Ok(());
-        }
-    }
-    for effect in std::iter::once(first).chain(rest) {
-        if kernel
-            .inner
-            .store
-            .contains_model_intent(claim.session_id(), claim.turn_id(), effect)
-            .await
-            .map_err(turn_store_error)?
-        {
-            return Err(reused());
-        }
-    }
-    Ok(())
-}
-
-fn try_publish_once(
-    kernel: &AgentKernel,
-    claim: &TurnClaim,
-    bodies: Vec<SessionFactBody>,
     terminal_publication: bool,
-) -> TurnResult<PublishAdmission> {
-    let (original, base_seq) = {
-        let state = lock_state(&kernel.inner);
-        let (session, original) = state.validate_claim_with_session(claim)?;
-        validate_publication_gate(original, terminal_publication)?;
+) -> TurnResult<(TurnControl, u64)> {
+    let capture = |state: &KernelState, session: &SessionRuntime, turn: &TurnControl| {
+        validate_publication_gate(turn, terminal_publication)?;
         if !state.accepting {
             return Err(TurnError::ShuttingDown);
         }
         if let Some(error) = &session.permanent_flush_error {
             return Err(TurnError::Flush(error.clone()));
         }
-        (
-            clone_turn_control(original),
+        Ok((
+            clone_turn_control(turn),
             session.live_seq().map_err(turn_kernel_error)?,
-        )
+        ))
     };
+    let reused = || TurnError::Invalid("model effect identity was reused within a Turn".into());
+    let mut intents = bodies.iter().filter_map(|body| match body {
+        SessionFactBody::ModelIntent { effect_id, .. } => Some(effect_id),
+        _ => None,
+    });
+    if let Some(first) = intents.next() {
+        let mut rest = BTreeSet::new();
+        if intents.any(|id| id == first || !rest.insert(id)) {
+            return Err(reused());
+        }
+        {
+            let state = lock_state(&kernel.inner);
+            let (session, turn) = state.validate_claim_with_session(claim)?;
+            let Some(first_seq) = turn.first_model_intent_seq else {
+                return capture(&state, session, turn);
+            };
+            if session.pending.iter().any(|fact| {
+                matches!(fact.body(), SessionFactBody::ModelIntent { turn_id, effect_id, .. }
+                if turn_id == claim.turn_id() && (effect_id == first || rest.contains(effect_id)))
+            }) {
+                return Err(reused());
+            }
+            if first_seq > session.durable_seq {
+                return capture(&state, session, turn);
+            }
+        }
+        for effect in std::iter::once(first).chain(rest) {
+            if kernel
+                .inner
+                .store
+                .contains_model_intent(claim.session_id(), claim.turn_id(), effect)
+                .await
+                .map_err(turn_store_error)?
+            {
+                return Err(reused());
+            }
+        }
+    }
+    let state = lock_state(&kernel.inner);
+    let (session, turn) = state.validate_claim_with_session(claim)?;
+    capture(&state, session, turn)
+}
+
+fn try_publish_once(
+    kernel: &AgentKernel,
+    claim: &TurnClaim,
+    original: TurnControl,
+    base_seq: u64,
+    bodies: Vec<SessionFactBody>,
+    terminal_publication: bool,
+) -> TurnResult<PublishAdmission> {
     let StagedExecutionFacts {
         turn: staged,
         facts,

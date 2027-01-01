@@ -296,7 +296,10 @@ identities are scoped to a Turn. Under Session admission the Kernel rejects
 duplicates within each batch. Publication and replay record the first model
 intent's Fact sequence. Once an intent exists the Kernel checks the pending
 suffix, then consults the Store only if the durable prefix reaches that first
-intent. Reuse fails before live publication. Completed identities do not
+intent. Without a Store lookup the same claim read supplies the staging
+snapshot. After a lookup the Kernel reads the current claim again before
+staging. Installation always verifies live ownership and the publication
+gate under the state lock. Reuse fails before live publication. Completed identities do not
 accumulate in resident Turn state. The Store's uniqueness constraint
 independently protects direct append paths.
 An active effect's map key is its sole in-memory identity. Transitions still
