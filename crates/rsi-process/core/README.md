@@ -97,6 +97,10 @@ explicit. Dropping the final managed duplex handle starts termination; clones
 share one handle lifetime, while retained byte ports remain readable through
 settlement without keeping the child alive. JSON framing and RPC identity belong to the consumer.
 
+Providers exposing a complete received frame via `DuplexRead` consume the
+remaining owned bytes or copy just the requested prefix. A frame carrying
+EOF publishes it only as the final suffix is delivered.
+
 For line protocols, `DuplexLines` consumes one LF-delimited byte slice at a
 time. A complete line borrows the current input. Split lines alone require
 storage, bounded before each copy by the caller's limit excluding LF.

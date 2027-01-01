@@ -13,11 +13,21 @@ export class PacketOutput {
   }
   get proxyReady() { return !this.closed && !this.blocked && this.proxyBytes + 44000 < 8 * 1024 * 1024 && this.bytes + 44000 < 16 * 1024 * 1024; }
   emit(packet) {
-    if (this.closed) throw new Error('helper output retired');
     const line = JSON.stringify(packet,(_key,value)=>typeof value==='string'?value.toWellFormed():value);
     if (Buffer.byteLength(line) > 8 * 1024 * 1024) throw new Error('helper frame exceeds bound');
-    const bytes = Buffer.from(line + '\n');
-    const proxy = packet.kind.startsWith('proxy_');
+    this.enqueue(Buffer.from(line + '\n'), packet.kind.startsWith('proxy_'));
+  }
+  // The frame reader has already bounded and split the child stdout line.
+  emitMcp(line) {
+    if (!line.length) throw new Error('missing private MCP value');
+    const bytes = Buffer.allocUnsafe(line.length + 2);
+    bytes[0] = 0x1e;
+    line.copy(bytes, 1);
+    bytes[bytes.length - 1] = 0x0a;
+    this.enqueue(bytes, false);
+  }
+  enqueue(bytes, proxy) {
+    if (this.closed) throw new Error('helper output retired');
     if (this.bytes + bytes.length > 16 * 1024 * 1024 || (proxy && this.proxyBytes + bytes.length > 8 * 1024 * 1024)) throw new Error('helper output budget exceeded');
     this.bytes += bytes.length;
     if (proxy) this.proxyBytes += bytes.length;

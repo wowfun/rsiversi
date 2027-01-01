@@ -113,10 +113,15 @@ All bounded response queues interrupt delivery when their owner stops, including
 error delivery, so an unread saturated queue cannot prevent retirement.
 The reader parses complete [raw lines](../../rsi-process/core/README.md)
 directly and reassembles only split packets.
-Each helper packet lane holds at most 16 parsed frames. A wire frame is at most
-8 MiB, giving a 128 MiB queued wire-content ceiling per lane, in addition to
-in-flight frames and JSON allocation overhead. Private MCP packets require an
-explicit `value` field before routing to the MCP reader.
+Control lanes each hold at most 16 parsed frames of up to 8 MiB on the
+wire, excluding in-flight frames and JSON allocation overhead. Only the
+exploration client has a private MCP lane. Each record uses the JSON text
+sequence delimiters RS (0x1e) and LF around one nonempty line of up to 1 MiB.
+The helper and bridge relay those bytes without interpreting the JSON.
+The [MCP transport](../../rsi-mcp/README.md) validates the JSON-RPC value
+before dispatch. A missing value, a record on another port or an oversized
+record retires the helper. The private lane holds at most 16 lines. Its
+records pass through the same output backpressure as control packets.
 Any command timeout or abandoned dispatched command retires its scope before another command
 can enter. Late responses cannot satisfy a later request. Explicit `close()` awaits
 settlement; dropping the last public owner starts retirement, whose independent
@@ -148,8 +153,9 @@ the observed status rather than being skipped.
 
 Initialization waits for the browser helper's ready acknowledgement before
 starting the CDP client. Client CDP traffic cannot precede Chromium's pipe
-installation. The helper assembles NUL-delimited CDP frames in a reusable 8 MiB
-buffer, copying incoming fragments once and bounding each complete frame.
+installation. The helper bounds NUL-delimited CDP frames to 8 MiB and
+private MCP lines to 1 MiB. Whole records use slices of their input.
+Only an incomplete record needs a growing buffer.
 The Rust bridge relays CDP JSON as an opaque string inside its bounded envelope;
 only the JavaScript endpoints decode its UTF-16 string values. This preserves
 private DOM identities, including lone surrogates, without admitting them as Rust

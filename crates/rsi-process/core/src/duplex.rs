@@ -72,6 +72,22 @@ pub struct DuplexRead {
     /// independently of child/stderr settlement reported by `wait`.
     pub eof: bool,
 }
+impl DuplexRead {
+    /// Consumes at most a validated positive read size from one ordered frame.
+    /// The frame must contain bytes unless it is the end of the stream.
+    pub fn from_frame(pending: &mut std::vec::IntoIter<u8>, maximum: usize, eof: bool) -> Self {
+        if pending.len() <= maximum {
+            return Self {
+                bytes: std::mem::take(pending).collect(),
+                eof,
+            };
+        }
+        let bytes = pending.as_slice()[..maximum].to_vec();
+        pending.nth(maximum - 1);
+        Self { bytes, eof: false }
+    }
+}
+
 /// One bounded lossless stdout stream; it admits only one pending reader.
 #[async_trait]
 pub trait DuplexOutput: fmt::Debug + Send + Sync + 'static {

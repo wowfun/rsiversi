@@ -157,3 +157,22 @@ test('failed output emission cannot create phantom byte credits', () => {
   assert.throws(()=>socket.open(), /injected output failure/);
   assert.deepEqual(socket.pending,[]); socket.destroy();
 });
+
+test('private MCP output retains exact JSON bytes and shares the control write queue', () => {
+  const port = new Port();
+  const output = new PacketOutput(port, error => { throw error; });
+  const payload = Buffer.from('{"jsonrpc":"2.0","id":9007199254740993,"result":"明\\n天"}');
+  output.emitMcp(payload);
+  output.emit({kind:'ready'});
+  assert.equal(port.writes.length, 1);
+  assert.equal(port.writes[0].toString(), '\x1e' + payload + '\n');
+  assert.equal(output.bytes, payload.length + 2 + Buffer.byteLength('{"kind":"ready"}\n'));
+  port.callbacks.shift()();
+  assert.equal(port.writes.length, 1);
+  port.emit('drain');
+  assert.equal(port.writes[1].toString(), '{"kind":"ready"}\n');
+  assert.throws(() => output.emitMcp(Buffer.alloc(0)), /missing/);
+  port.emit('drain');
+  port.callbacks.shift()();
+  assert.equal(output.bytes, 0);
+});

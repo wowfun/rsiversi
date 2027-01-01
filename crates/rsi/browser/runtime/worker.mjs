@@ -4,7 +4,7 @@ import readline from 'node:readline';
 import { WebSocketServer } from 'ws';
 import { chromium } from 'playwright';
 
-import {NullFrameReader} from './frame-reader.mjs';
+import {FrameReader} from './frame-reader.mjs';
 import {deadline} from './deadline.mjs';
 import {PacketOutput, ProxySocket} from './proxy-flow.mjs';
 import {createProxy} from './http-proxy.mjs';
@@ -13,6 +13,7 @@ import {cdpPacket,decodeCdp} from './cdp.mjs';
 
 const mode = process.argv[2];
 const maximumFrame = 8 * 1024 * 1024;
+const maximumMcp = 1024 * 1024;
 const output = new PacketOutput(process.stdout, () => terminate(), () => {
   for (const socket of sockets.values()) socket.pump();
 });
@@ -34,6 +35,12 @@ process.on('uncaughtException', () => { terminate(); process.exitCode=1; input.c
 const input = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 input.on('line', async line => {
   try {
+    if (line.charCodeAt(0) === 0x1e) {
+      if (mode !== 'mcp' || !child || line.length === 1 || Buffer.byteLength(line) > maximumMcp + 1)
+        throw new Error('invalid private MCP input');
+      child.stdin.write(line.slice(1) + '\n');
+      return;
+    }
     if (Buffer.byteLength(line)>maximumFrame) throw new Error('input frame exceeds bound');
     const packet=JSON.parse(line);
     if (packet.kind==='init' && !initialized) {
@@ -55,8 +62,7 @@ input.on('line', async line => {
       sockets.get(packet.id)?.acknowledge(packet.bytes);
     } else if (packet.kind==='proxy_close') {
       sockets.get(packet.id)?.close();
-    } else if (packet.kind==='mcp' && mode==='mcp') child.stdin.write(`${JSON.stringify(packet.value)}\n`);
-    else if (packet.kind==='check' && mode==='checker') await check(packet);
+    } else if (packet.kind==='check' && mode==='checker') await check(packet);
     else if (packet.kind==='session' && mode==='session') emit({kind:'session_result',result:await session(packet)});
     else if (packet.kind==='page_state' && mode==='browser') {
       const id=privateSequence--;privateResponses.set(id,'page_state');
@@ -97,7 +103,7 @@ async function startBrowser(packet) {
   ],{env:{HOME:'/tmp',LANG:'C.UTF-8',PATH:'/usr/bin'},stdio:['ignore','ignore','ignore','pipe','pipe']});
   child.on('error',()=>emit({kind:'error',error:'Chromium startup failed'}));
   child.on('exit',code=>{emit({kind:'exit',code});proxy.close();process.exitCode=code||0;input.close();process.stdin.destroy();});
-  const frames=new NullFrameReader(maximumFrame);
+  const frames=new FrameReader(maximumFrame,0);
   child.stdio[4].on('data',chunk=>{
     frames.push(chunk,frame=>{
       const value=JSON.parse(frame.toString());
@@ -132,15 +138,12 @@ async function startClient(packet) {
     child=spawn('/runtime/node',['/runtime/package/node_modules/@playwright/mcp/cli.js',
       '--cdp-endpoint',`ws://127.0.0.1:${control.address().port}/${packet.token}`,
       '--image-responses','omit','--timeout-navigation','20000','--timeout-action','5000',
-      '--output-dir','/tmp/mcp-output','--output-max-size','1048576'],
+      '--output-dir','/tmp/mcp-output','--output-max-size',String(maximumMcp)],
       {env:{HOME:'/tmp',LANG:'C.UTF-8',PATH:'/usr/bin'},stdio:['pipe','pipe','ignore']});
     child.on('error',()=>emit({kind:'error',error:'Private MCP startup failed'}));
     child.on('exit',code=>{emit({kind:'exit',code});terminate();input.close();process.stdin.destroy();});
-    const rpc=readline.createInterface({input:child.stdout,crlfDelay:Infinity});
-    rpc.on('line',line=>{
-      if(Buffer.byteLength(line)>1024*1024){terminate();return;}
-      emit({kind:'mcp',value:JSON.parse(line)});
-    });
+    const rpc = new FrameReader(maximumMcp, 0x0a);
+    child.stdout.on('data', chunk => rpc.push(chunk, line => output.emitMcp(line)));
     emit({kind:'ready',mode});return;
   }
   browser=await chromium.connectOverCDP(`ws://127.0.0.1:${control.address().port}/${packet.token}`,{timeout:20_000});

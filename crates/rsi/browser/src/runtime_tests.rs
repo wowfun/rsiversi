@@ -142,7 +142,6 @@ async fn retirement_keeps_native_capacity_until_the_bridge_receipt() {
 pub(crate) fn session_with_retirement(result: Result<(), String>) -> Arc<BrowserSession> {
     let process = ManagedDuplexProcess::new(Arc::new(ProcessReceipt::default()));
     let (_, commands) = mpsc::channel(1);
-    let (_, mcp_responses) = mpsc::channel(1);
     let (_, settlement) = tokio::sync::watch::channel(Some(result));
     Arc::new(BrowserSession {
         browser: process.clone(),
@@ -150,7 +149,6 @@ pub(crate) fn session_with_retirement(result: Result<(), String>) -> Arc<Browser
         policy: RuntimePolicy::Session(SessionPolicy::PublicWeb {}),
         resolver: Arc::new(rsi_retrieval::PublicDestinationResolver::new()),
         commands: Mutex::new(commands),
-        mcp_responses: Mutex::new(mcp_responses),
         writes: Arc::new(Mutex::new(())),
         tasks: TaskTracker::new(),
         stop: CancellationToken::new(),

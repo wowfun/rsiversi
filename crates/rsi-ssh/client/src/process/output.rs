@@ -146,14 +146,7 @@ impl Lossless {
                 }
             }
         }
-        if inner.pending.len() <= maximum {
-            return Ok(DuplexRead {
-                bytes: std::mem::take(&mut inner.pending).collect(),
-                eof: inner.eof,
-            });
-        }
-        let bytes = inner.pending.as_slice()[..maximum].to_vec();
-        inner.pending.nth(maximum - 1);
-        Ok(DuplexRead { bytes, eof: false })
+        let eof = inner.eof;
+        Ok(DuplexRead::from_frame(&mut inner.pending, maximum, eof))
     }
 }

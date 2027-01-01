@@ -1,3 +1,5 @@
+mod mcp;
+
 use crate::session_policy::RuntimePolicy;
 use crate::{BrowserPolicy, CheckOutcome, CheckResult, CheckSpec, SessionPolicy};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -486,6 +488,12 @@ impl Drop for LaunchReservation {
         });
     }
 }
+enum ClientMode {
+    Checker,
+    Session,
+    Mcp(mpsc::Sender<Vec<u8>>),
+}
+
 impl NativeRuntime {
     /// # Errors
     /// Rejects invalid resources or unavailable exact operation versions.
@@ -576,7 +584,7 @@ impl NativeRuntime {
                         dependency_hosts: std::collections::BTreeSet::default(),
                     }
                     .into(),
-                    "checker",
+                    ClientMode::Checker,
                     CancellationToken::new(),
                 )
                 .await
@@ -726,7 +734,8 @@ impl NativeRuntime {
         cancellation: CancellationToken,
     ) -> Result<Arc<BrowserSession>, OpenError> {
         self.require_ready()?;
-        self.open_kind(policy.into(), "checker", cancellation).await
+        self.open_kind(policy.into(), ClientMode::Checker, cancellation)
+            .await
     }
     /// # Errors
     /// Rejects invalid policy, unavailable isolation, exhausted capacity or a failed Browser launch.
@@ -738,20 +747,11 @@ impl NativeRuntime {
         self.require_ready()?;
         let cancellation = cancellation.child_token();
         let abandon = cancellation.clone().drop_guard();
-        let session = self.open_kind(policy.into(), "mcp", cancellation).await?;
-        let input = Arc::new(McpInput {
-            session: session.clone(),
-            buffer: Mutex::new(vec![]),
-        });
-        let output = Arc::new(McpOutput {
-            session: session.clone(),
-            buffer: Mutex::new(std::collections::VecDeque::new()),
-        });
-        let process = ManagedDuplexProcess::new(Arc::new(McpControl {
-            session: session.clone(),
-            input,
-            output,
-        }));
+        let (sender, receiver) = mpsc::channel(16);
+        let session = self
+            .open_kind(policy.into(), ClientMode::Mcp(sender), cancellation)
+            .await?;
+        let process = mcp::process(session.clone(), receiver);
         let mcp = match rsi_mcp::PrivateMcp::attach(
             process,
             "preview",
@@ -781,13 +781,17 @@ impl NativeRuntime {
         cancellation: CancellationToken,
     ) -> Result<Arc<BrowserSession>, OpenError> {
         self.require_ready()?;
-        self.open_kind(RuntimePolicy::Session(policy), "session", cancellation)
-            .await
+        self.open_kind(
+            RuntimePolicy::Session(policy),
+            ClientMode::Session,
+            cancellation,
+        )
+        .await
     }
     async fn open_kind(
         &self,
         policy: RuntimePolicy,
-        mode: &'static str,
+        mode: ClientMode,
         cancellation: CancellationToken,
     ) -> Result<Arc<BrowserSession>, OpenError> {
         policy.validate()?;
@@ -830,16 +834,20 @@ impl NativeRuntime {
     async fn launch(
         &self,
         policy: RuntimePolicy,
-        mode: &str,
+        mode: ClientMode,
         stop: CancellationToken,
         launch: &mut LaunchReservation,
     ) -> Result<Arc<BrowserSession>, String> {
+        let (mode, mcp_output) = match mode {
+            ClientMode::Checker => ("checker", None),
+            ClientMode::Session => ("session", None),
+            ClientMode::Mcp(sender) => ("mcp", Some(sender)),
+        };
         let [browser_unit, client_unit] = launch_units();
         let browser = self.spawn("browser", browser_unit, launch, &stop).await?;
         let client = self.spawn(mode, client_unit, launch, &stop).await?;
         let permit = launch.permit.as_ref().expect("launch capacity").clone();
         let (send, receive) = mpsc::channel(16);
-        let (mcp_output, mcp_receive) = mpsc::channel(16);
         let tasks = TaskTracker::new();
         let registration = tasks.token();
         let cleanup = launch.handoff();
@@ -856,7 +864,6 @@ impl NativeRuntime {
             policy,
             resolver: self.resolver.clone(),
             commands: Mutex::new(receive),
-            mcp_responses: Mutex::new(mcp_receive),
             writes: Arc::new(Mutex::new(())),
             tasks,
             stop: stop.clone(),
@@ -964,114 +971,12 @@ impl ExplorationBrowser {
         result
     }
 }
-#[derive(Debug)]
-struct McpInput {
-    session: Arc<BrowserSession>,
-    buffer: Mutex<Vec<u8>>,
-}
-#[async_trait::async_trait]
-impl rsi_process::DuplexInput for McpInput {
-    async fn write(&self, bytes: &[u8]) -> rsi_process::Result<usize> {
-        if bytes.len() > 65536 || self.session.stop.is_cancelled() {
-            return Err(rsi_process::ProcessError::OutcomeUnknown);
-        }
-        let mut buffer = self.buffer.lock().await;
-        buffer.extend_from_slice(bytes);
-        if buffer.len() > 1024 * 1024 {
-            return Err(rsi_process::ProcessError::Capacity);
-        }
-        while let Some(end) = buffer.iter().position(|b| *b == b'\n') {
-            let value: Value = serde_json::from_slice(&buffer[..end])
-                .map_err(|_| rsi_process::ProcessError::OutcomeUnknown)?;
-            self.session
-                .write(&self.session.client, json!({"kind":"mcp","value":value}))
-                .await
-                .map_err(|_| rsi_process::ProcessError::OutcomeUnknown)?;
-            buffer.drain(..=end);
-        }
-        Ok(bytes.len())
-    }
-    async fn close(&self) -> rsi_process::Result<()> {
-        self.session.stop.cancel();
-        Ok(())
-    }
-}
-#[derive(Debug)]
-struct McpOutput {
-    session: Arc<BrowserSession>,
-    buffer: Mutex<std::collections::VecDeque<u8>>,
-}
-#[async_trait::async_trait]
-impl rsi_process::DuplexOutput for McpOutput {
-    async fn read(&self, maximum: usize) -> rsi_process::Result<rsi_process::DuplexRead> {
-        if maximum == 0 || maximum > 65536 {
-            return Err(rsi_process::ProcessError::Capacity);
-        }
-        let mut buffer = self.buffer.lock().await;
-        while buffer.is_empty() {
-            let mut reader = self.session.mcp_responses.lock().await;
-            let packet = tokio::select! {()=self.session.stop.cancelled()=>return Ok(rsi_process::DuplexRead{bytes:vec![],eof:true}),packet=reader.recv()=>packet.ok_or(rsi_process::ProcessError::OutcomeUnknown)?.map_err(|_|rsi_process::ProcessError::OutcomeUnknown)?};
-            if packet["kind"] != "mcp" {
-                return Err(rsi_process::ProcessError::OutcomeUnknown);
-            }
-            let mut bytes = serde_json::to_vec(&packet["value"])
-                .map_err(|_| rsi_process::ProcessError::OutcomeUnknown)?;
-            if bytes.len() > 1024 * 1024 {
-                return Err(rsi_process::ProcessError::Capacity);
-            }
-            bytes.push(b'\n');
-            buffer.extend(bytes);
-        }
-        let length = maximum.min(buffer.len());
-        Ok(rsi_process::DuplexRead {
-            bytes: buffer.drain(..length).collect(),
-            eof: false,
-        })
-    }
-}
-#[derive(Debug)]
-struct McpControl {
-    session: Arc<BrowserSession>,
-    input: Arc<McpInput>,
-    output: Arc<McpOutput>,
-}
-#[async_trait::async_trait]
-impl rsi_process::DuplexControl for McpControl {
-    fn pid(&self) -> u32 {
-        self.session.client.pid()
-    }
-    fn stdin(&self) -> Arc<dyn rsi_process::DuplexInput> {
-        self.input.clone()
-    }
-    fn stdout(&self) -> Arc<dyn rsi_process::DuplexOutput> {
-        self.output.clone()
-    }
-    fn stderr(&self) -> Arc<dyn rsi_process::ProcessOutput> {
-        self.session.client.stderr()
-    }
-    fn terminate(&self) {
-        self.session.stop.cancel();
-        self.session.client.terminate();
-        self.session.browser.terminate();
-    }
-    async fn wait(&self) -> rsi_process::Result<rsi_process::ProcessOutcome> {
-        self.session.client.wait().await
-    }
-    async fn wait_settlement(&self) -> rsi_process::Result<()> {
-        self.session
-            .close()
-            .await
-            .map_err(|_| rsi_process::ProcessError::OutcomeUnknown)
-    }
-}
-
 pub struct BrowserSession {
     browser: ManagedDuplexProcess,
     client: ManagedDuplexProcess,
     policy: RuntimePolicy,
     resolver: Arc<rsi_retrieval::PublicDestinationResolver>,
     commands: Mutex<mpsc::Receiver<Result<Value, String>>>,
-    mcp_responses: Mutex<mpsc::Receiver<Result<Value, String>>>,
     writes: Arc<Mutex<()>>,
     tasks: TaskTracker,
     stop: CancellationToken,
@@ -1417,11 +1322,20 @@ async fn write_packet(
         return Err("runtime packet exceeds frame bound".into());
     }
     bytes.push(b'\n');
+    write_frame(writes, stop, process, &bytes).await
+}
+
+async fn write_frame(
+    writes: &Mutex<()>,
+    stop: &CancellationToken,
+    process: &ManagedDuplexProcess,
+    bytes: &[u8],
+) -> Result<(), String> {
     let _writer = tokio::select! { biased; () = stop.cancelled() => return Err("browser scope retired".into()), guard = writes.lock() => guard };
-    for chunk in bytes.chunks(65536) {
+    let input = process.stdin();
+    for chunk in bytes.chunks(rsi_process::MAXIMUM_DUPLEX_CHUNK_BYTES) {
         let mut offset = 0;
         while offset < chunk.len() {
-            let input = process.stdin();
             let written = tokio::select! { biased; () = stop.cancelled() => return Err("browser scope retired".into()), written = input.write(&chunk[offset..]) => written.map_err(|e| e.to_string())? };
             if written == 0 {
                 return Err("runtime input disconnected".into());
@@ -1436,6 +1350,7 @@ async fn read_packets(
     process: ManagedDuplexProcess,
     browser: bool,
     send: mpsc::Sender<(bool, Value)>,
+    mcp_output: Option<mpsc::Sender<Vec<u8>>>,
     stop: CancellationToken,
 ) -> Result<(), String> {
     let mut lines = rsi_process::DuplexLines::new(FRAME);
@@ -1447,6 +1362,10 @@ async fn read_packets(
             .next(&mut bytes)
             .map_err(|_| "helper frame exceeds bound")?
         {
+            if let [mcp::RS, payload @ ..] = line {
+                mcp::publish(mcp_output.as_ref(), payload, &stop).await?;
+                continue;
+            }
             let packet = serde_json::from_slice(line).map_err(|_| "invalid helper packet")?;
             relay(&send, (browser, packet), &stop).await?;
         }
@@ -1458,7 +1377,7 @@ async fn read_packets(
 async fn bridge(
     session: Arc<BridgeScope>,
     output: mpsc::Sender<Result<Value, String>>,
-    mcp_output: mpsc::Sender<Result<Value, String>>,
+    mcp_output: Option<mpsc::Sender<Vec<u8>>>,
     #[cfg(feature = "test-support")] fixture: Option<u16>,
 ) -> Result<(), String> {
     let connector = Arc::new(PublicProxyConnector {
@@ -1476,19 +1395,19 @@ async fn bridge(
 async fn bridge_with_connector(
     session: Arc<BridgeScope>,
     output: mpsc::Sender<Result<Value, String>>,
-    mcp_output: mpsc::Sender<Result<Value, String>>,
+    mcp_output: Option<mpsc::Sender<Vec<u8>>>,
     connector: Arc<dyn ProxyConnector>,
 ) -> Result<(), String> {
     let (send, mut packets) = mpsc::channel(16);
-    for (browser, process) in [
-        (true, session.browser.clone()),
-        (false, session.client.clone()),
+    for (browser, process, private) in [
+        (true, session.browser.clone(), None),
+        (false, session.client.clone(), mcp_output),
     ] {
         let send = send.clone();
         let errors = output.clone();
         let stop = session.stop.clone();
         session.tasks.spawn(async move {
-            if let Err(e) = read_packets(process, browser, send, stop.clone()).await {
+            if let Err(e) = read_packets(process, browser, send, private, stop.clone()).await {
                 let _ = errors.try_send(Err(e));
                 stop.cancel();
             }
@@ -1654,7 +1573,7 @@ async fn bridge_with_connector(
                     owner.stop.cancel();
                 }
             }
-            _ => route_response(&output, &mcp_output, packet, &session.stop).await?,
+            _ => relay(&output, Ok(packet), &session.stop).await?,
         }
     }
 }
@@ -1802,21 +1721,6 @@ fn reserve_proxy_bytes(total: &std::sync::atomic::AtomicU64, length: usize) -> b
         .is_ok()
 }
 
-async fn route_response(
-    commands: &mpsc::Sender<Result<Value, String>>,
-    mcp: &mpsc::Sender<Result<Value, String>>,
-    packet: Value,
-    stop: &CancellationToken,
-) -> Result<(), String> {
-    let lane = if packet["kind"] == "mcp" {
-        packet.get("value").ok_or("missing private MCP value")?;
-        mcp
-    } else {
-        commands
-    };
-    relay(lane, Ok(packet), stop).await
-}
-
 async fn relay<T>(
     sender: &mpsc::Sender<T>,
     packet: T,
@@ -1832,40 +1736,6 @@ async fn relay<T>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[tokio::test]
-    async fn missing_mcp_value_is_rejected_before_forwarding_or_substituting_null() {
-        let (commands, mut commands_rx) = mpsc::channel(1);
-        let (mcp, mut mcp_rx) = mpsc::channel(1);
-        let stop = CancellationToken::new();
-        assert_eq!(
-            route_response(&commands, &mcp, json!({"kind":"mcp"}), &stop).await,
-            Err("missing private MCP value".into())
-        );
-        assert!(commands_rx.try_recv().is_err());
-        assert!(mcp_rx.try_recv().is_err());
-        let packet = json!({"kind":"mcp","value":null});
-        route_response(&commands, &mcp, packet.clone(), &stop)
-            .await
-            .unwrap();
-        assert_eq!(mcp_rx.recv().await.unwrap().unwrap(), packet);
-    }
-    #[tokio::test]
-    async fn idle_private_mcp_reader_cannot_block_or_consume_structured_policy_replies() {
-        let (commands, mut commands_rx) = mpsc::channel(1);
-        let (mcp, mut mcp_rx) = mpsc::channel::<Result<Value, String>>(1);
-        let stop = CancellationToken::new();
-        let reader = tokio::spawn(async move { mcp_rx.recv().await.unwrap().unwrap() });
-        let state = json!({"kind":"page_state","url":"https://preview.example/"});
-        route_response(&commands, &mcp, state.clone(), &stop)
-            .await
-            .unwrap();
-        assert_eq!(commands_rx.recv().await.unwrap().unwrap(), state);
-        let rpc = json!({"kind":"mcp","value":{"jsonrpc":"2.0","id":1,"result":{}}});
-        route_response(&commands, &mcp, rpc.clone(), &stop)
-            .await
-            .unwrap();
-        assert_eq!(reader.await.unwrap(), rpc);
-    }
     #[test]
     fn blocked_destination_withholds_all_page_evidence() {
         let policy = BrowserPolicy {

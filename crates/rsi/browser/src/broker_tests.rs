@@ -21,13 +21,11 @@ impl DuplexInput for Input {
     }
 }
 #[derive(Debug)]
-struct Output(Mutex<mpsc::Receiver<Value>>);
+struct Output(Mutex<mpsc::Receiver<Vec<u8>>>);
 #[async_trait::async_trait]
 impl DuplexOutput for Output {
     async fn read(&self, _: usize) -> rsi_process::Result<DuplexRead> {
-        let packet = self.0.lock().await.recv().await.unwrap();
-        let mut bytes = serde_json::to_vec(&packet).unwrap();
-        bytes.push(b'\n');
+        let bytes = self.0.lock().await.recv().await.unwrap();
         Ok(DuplexRead { bytes, eof: false })
     }
 }
@@ -55,9 +53,14 @@ impl DuplexControl for Control {
         Ok(())
     }
 }
+fn line(packet: &Value) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(packet).unwrap();
+    bytes.push(b'\n');
+    bytes
+}
 fn ports() -> (
     ManagedDuplexProcess,
-    mpsc::Sender<Value>,
+    mpsc::Sender<Vec<u8>>,
     mpsc::Receiver<Value>,
 ) {
     let (packets, output) = mpsc::channel(32);
@@ -110,17 +113,16 @@ async fn eight_pending_destinations_leave_control_progress_and_retirement_availa
         stop: CancellationToken::new(),
     });
     let (commands, _commands) = mpsc::channel(16);
-    let (mcp, _mcp) = mpsc::channel(16);
     let connector = Arc::new(PendingConnector(0.into(), 0.into()));
     let bridge = tokio::spawn(bridge_with_connector(
         scope.clone(),
         commands,
-        mcp,
+        None,
         connector.clone(),
     ));
     for id in 1..=9 {
         packets
-            .send(json!({"kind":"proxy_open","id":id,"host":"preview.example","port":443,"transport":"connect"}))
+            .send(line(&json!({"kind":"proxy_open","id":id,"host":"preview.example","port":443,"transport":"connect"})))
             .await
             .unwrap();
     }
@@ -132,7 +134,9 @@ async fn eight_pending_destinations_leave_control_progress_and_retirement_availa
         json!({"kind":"proxy_close","id":9})
     );
     packets
-        .send(json!({"kind":"cdp","value":r#"{"id":123,"result":{"value":"\ud800"}}"#}))
+        .send(line(
+            &json!({"kind":"cdp","value":r#"{"id":123,"result":{"value":"\ud800"}}"#}),
+        ))
         .await
         .unwrap();
     assert_eq!(
@@ -144,7 +148,7 @@ async fn eight_pending_destinations_leave_control_progress_and_retirement_availa
     );
     assert_eq!(connector.0.load(SeqCst), 8);
     packets
-        .send(json!({"kind":"proxy_close","id":1}))
+        .send(line(&json!({"kind":"proxy_close","id":1})))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -157,11 +161,11 @@ async fn eight_pending_destinations_leave_control_progress_and_retirement_availa
     .await
     .expect("the proxy close receipt never arrived");
     packets
-        .send(json!({"kind":"proxy_open","id":10,"host":"preview.example","port":443,"transport":"connect"}))
+        .send(line(&json!({"kind":"proxy_open","id":10,"host":"preview.example","port":443,"transport":"connect"})))
         .await
         .unwrap();
     packets
-        .send(json!({"kind":"cdp","value":r#"{"id":124}"#}))
+        .send(line(&json!({"kind":"cdp","value":r#"{"id":124}"#})))
         .await
         .unwrap();
     assert_eq!(
@@ -183,4 +187,60 @@ async fn eight_pending_destinations_leave_control_progress_and_retirement_availa
     scope.tasks.close();
     scope.tasks.wait().await;
     assert_eq!(connector.1.load(SeqCst), 0);
+}
+
+#[tokio::test]
+async fn mixed_reads_keep_control_packets_separate_from_private_mcp_data() {
+    let (client, packets, _writes) = ports();
+    let (send, mut controls) = mpsc::channel(1);
+    let (sender, mut reader) = mpsc::channel(1);
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(read_packets(
+        client,
+        false,
+        send,
+        Some(sender),
+        stop.clone(),
+    ));
+    let pending = tokio::spawn(async move { reader.recv().await.unwrap() });
+    let state = json!({"kind":"page_state","url":"https://preview.example/"});
+    let mut prefix = line(&state);
+    prefix.extend_from_slice(b"\x1e{\"jsonrpc\":\"2.0\",\"id\":9007199");
+    packets.send(prefix).await.unwrap();
+    assert_eq!(controls.recv().await.unwrap(), (false, state));
+    assert!(!pending.is_finished());
+    let mut suffix = b"254740993,\"result\":{}}\n".to_vec();
+    let next = json!({"kind":"ready"});
+    suffix.extend(line(&next));
+    packets.send(suffix).await.unwrap();
+    assert_eq!(
+        pending.await.unwrap(),
+        b"{\"jsonrpc\":\"2.0\",\"id\":9007199254740993,\"result\":{}}\n"
+    );
+    assert_eq!(controls.recv().await.unwrap(), (false, next));
+    stop.cancel();
+    task.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn tagged_data_needs_a_value_and_a_private_client_lane() {
+    for (payload, private) in [(b"\x1e\n".as_slice(), true), (b"\x1e{}\n", false)] {
+        let (client, packets, _writes) = ports();
+        let (send, mut controls) = mpsc::channel(1);
+        let (sender, mut reader) = mpsc::channel(1);
+        packets.send(payload.to_vec()).await.unwrap();
+        assert!(
+            read_packets(
+                client,
+                !private,
+                send,
+                private.then_some(sender),
+                CancellationToken::new()
+            )
+            .await
+            .is_err()
+        );
+        assert!(controls.try_recv().is_err());
+        assert!(reader.try_recv().is_err());
+    }
 }
