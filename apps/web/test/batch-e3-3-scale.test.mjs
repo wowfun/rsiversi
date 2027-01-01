@@ -1642,12 +1642,15 @@ test("saved titles and promoted matches keep archive actions and their masked la
     const target = form.querySelector("[data-session-id='one']");
     const card = target.parentElement;
     assert.ok(card.querySelector(".rsi-history-archived"));
-    const secret = "Find new gh" + "p_" + "q".repeat(36);
+    const secret = "### Find new gh" + "p_" + "q".repeat(36);
     titles.resolve({entries:[{session:"one",path:"/ws",metadata:{title:secret,archived:true}}],next:null,can_archive:true});
     await titles.promise;
     const restore = card.querySelector("[data-action='restore-archived']");
     assert.ok(restore);
     assert.ok(!target.textContent.includes("q".repeat(9)));
+    assert.ok(target.textContent.startsWith("Find new"));
+    assert.equal(target.getAttribute("aria-label"), "### " + target.textContent);
+    assert.equal(target.querySelector("mark").textContent,"Find");
     assert.ok(restore.getAttribute("aria-label").endsWith(target.textContent));
     restore.focus();
     stream.onItem({type:"matches",labels:{one:{title:"Find live",archived:false}},matches:[{
@@ -1656,6 +1659,7 @@ test("saved titles and promoted matches keep archive actions and their masked la
     assert.ok(!card.querySelector(".rsi-history-archived"));
     assert.ok(doc.activeElement === target);
     assert.equal(target.textContent,"Find live");
+    assert.equal(target.getAttribute("aria-label"),null);
   } finally {
     search.dispose();
     globalThis.window = previous;
@@ -1716,6 +1720,37 @@ test("history promotes the same focused title button and never leaves a duplicat
     assert.equal(form.querySelectorAll("[data-session-id='one']").length, 1);
     target.click();
     assert.deepEqual(selected, {sessionId:"one",title:"Find current",archived:true});
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
+test("search removes one leading Markdown marker while preserving literal matches", () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const titles = ["### Find notes","> Find a quote","- Find tasks","+ Find more","* > Find","##Find","-","###  "];
+  const sessions = titles.map((title,i) => ({sessionId:"row"+i, title, cwd:"/ws"}));
+  const search = createHistorySearch(doc, {
+    store:createStore({sessions}),
+    searchConversations:async () => ({entries:[],next:null}),
+    mux:{subscribe() {return () => {};}},
+  }, () => {}, historyDirectory());
+  try {
+    const form = search.element.querySelector("form");
+    const row = i => form.querySelector(`[data-session-id="row${i}"]`);
+    const submit = value => {
+      form.querySelector("input").value = value;
+      form.dispatchEvent({type:"submit"});
+    };
+    submit("");
+    assert.deepEqual(titles.map((_,i) => row(i).textContent), [
+      "Find notes","Find a quote","Find tasks","Find more","> Find","##Find","-","###  ",
+    ]);
+    submit("#");
+    assert.equal(row(0).textContent, titles[0]);
+    assert.equal(row(0).querySelector("mark").textContent,"###");
   } finally {
     search.dispose();
     globalThis.window = previous;

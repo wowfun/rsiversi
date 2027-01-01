@@ -85,7 +85,15 @@ function titleHighlights(title: string, terms: readonly string[]) {
   return ranges;
 }
 
-function markTitle(button: HTMLButtonElement, title: string, terms: readonly string[] | null) {
+function maskedTitle(button: HTMLButtonElement) {
+  return button.getAttribute("aria-label") ?? button.textContent;
+}
+
+function markTitle(button: HTMLButtonElement, name: string, terms: readonly string[] | null) {
+  const marker = /^\s*(#{1,6}|[>+*-])\s+(?=\S)/u.exec(name);
+  const title = marker && !terms?.some(term => marker[1]!.includes(term)) ? name.slice(marker[0].length) : name;
+  if (title !== name) button.setAttribute("aria-label", name);
+  else button.removeAttribute("aria-label");
   const ranges = terms && titleHighlights(title, terms);
   if (!ranges) {
     button.textContent = title;
@@ -297,7 +305,7 @@ export function createHistorySearch(
 
   function updateArchive(open: HTMLButtonElement, id: string, archived?: boolean) {
     const previous = open.nextElementSibling;
-    const name = archived && canRestore ? `${t("nav.unarchive")} · ${open.textContent}` : "";
+    const name = archived && canRestore ? `${t("nav.unarchive")} · ${maskedTitle(open)}` : "";
     if (previous?.classList.contains("rsi-history-archived")) {
       if (archived && canRestore === (previous.tagName === "BUTTON")) {
         if (canRestore && previous.getAttribute("aria-label") !== name) previous.setAttribute("aria-label", name);
@@ -713,7 +721,7 @@ export function createHistorySearch(
         rows.set(id, {row});
         if (label) {
           title = conversationTitle(label.title, label.draftKind);
-          if (!candidate || open.textContent !== title) markTitle(open, title, terms);
+          if (!candidate || maskedTitle(open) !== title) markTitle(open, title, terms);
           updateArchive(open, id, label.archived);
         }
       }

@@ -2269,8 +2269,11 @@ When a message matches a visible title, show the excerpt in the same row.
 Give the title the full row width until a disclosure is present. Leave
 space for it once, keeping the title and disclosure targets separate.
 Keep the masked title on one line, ellipsized when clipped, with or
-without highlights. The full masked name remains available to assistive
-technology. A message excerpt replaces the workspace hint below the title.
+without highlights. In search results omit one leading Markdown heading,
+quote or list marker separated from the label by whitespace. Keep the
+marker when it is the entire label or a search term. Highlight the
+remaining text at its displayed offsets. The full masked name remains
+available to assistive technology and for identifying repeated excerpts. A message excerpt replaces the workspace hint below the title.
 When the viewport shortens with focus in the search field or on Close,
 keep room for the first match and its disclosure above the archive filter.
 Moving focus from the field or between a result, its disclosure and the
