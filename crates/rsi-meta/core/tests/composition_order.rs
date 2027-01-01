@@ -176,6 +176,44 @@ async fn sibling_isolations_reject_a_previous_generation_of_the_same_fiber() {
 }
 
 #[tokio::test]
+async fn child_disposal_reports_survive_reordering_and_position_reuse_once() {
+    async fn child(slot: &Context, label: &'static str) -> rsi_meta::FiberHandle {
+        let (handle, cx) = owner(slot).await;
+        cx.defer(
+            label,
+            Box::new(|| Box::pin(async { Err("failure".to_owned()) })),
+        )
+        .unwrap();
+        handle
+    }
+
+    let runtime = Runtime::default();
+    let (parent, context) = owner(&runtime.root()).await;
+    let mut slots = context.bind_child_positions(vec![None; 4]).unwrap();
+    let _first = child(&slots.next().unwrap().1, "first").await;
+    let (position, slot) = slots.next().unwrap();
+    let middle = child(&slot, "middle").await;
+    let (third, next) = slots.next().unwrap();
+    let _third = child(&next, "third").await;
+    let last = child(&slots.next().unwrap().1, "last").await;
+
+    context.reorder_children(&[third, position]).unwrap();
+    assert_eq!(middle.dispose().await.total_failures(), 1);
+    assert_eq!(last.dispose().await.total_failures(), 1);
+    let _replacement = child(&slot, "replacement").await;
+
+    let report = parent.dispose().await;
+    assert_eq!(report.total_failures(), 5);
+    let labels: Vec<_> = report
+        .failures()
+        .iter()
+        .map(|failure| failure.label.as_str())
+        .collect();
+    assert_eq!(labels, ["middle", "last", "replacement", "third", "first"]);
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
 async fn reserved_positions_survive_rebuild_and_reorder_both_lanes_without_reactivation() {
     let runtime = Runtime::new(RuntimeLimits::default()).unwrap();
     let root = runtime.root();

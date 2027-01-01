@@ -43,7 +43,12 @@ retired generation are both stale. This lookup grants no ongoing lease.
 Applying a prepared child checks its parent generation once under the registry
 and parent guards. The same admission claims its direct-child position and
 links the Fiber to that generation before publishing registry membership.
-Rejected application drops the preparation outside the guards.
+A generation owns its children in increasing Fiber ID order. Reordering
+composition positions leaves that order intact. An independently disposed
+child leaves its failures with the parent once. When the parent takes
+ownership of teardown it joins the remaining children in reverse admission
+order and collects their results directly. Rejected application drops the
+preparation outside the guards.
 
 `Context::retirement_observer` captures an observation-only signal for the exact
 live generation, or Runtime admission for a root Context. It fires when that

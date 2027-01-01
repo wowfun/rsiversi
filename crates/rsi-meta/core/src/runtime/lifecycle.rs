@@ -290,10 +290,10 @@ impl Runtime {
                 let mut data = parent_fiber.data.lock().expect("fiber state poisoned");
                 if data.generation == parent.generation
                     && let Some(active) = data.active.as_mut()
+                    && let Ok(index) = active.children.binary_search_by_key(&id, |child| child.id)
                 {
-                    let previous = active.children.len();
-                    active.children.retain(|child| child.id != id);
-                    if active.children.len() != previous {
+                    active.children.remove(index);
+                    if !report.is_clean() {
                         active.retired_owned_report.extend_bounded(
                             report.clone(),
                             self.inner.limits.payloads.maximum_diagnostic_entries,
