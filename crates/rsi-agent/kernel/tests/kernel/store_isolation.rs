@@ -118,10 +118,17 @@ async fn cancelled_materialization_keeps_admission_until_the_dispatched_read_fin
     append_terminal_history(&memory, "materializing", 1).await;
     append_terminal_history(&memory, "waiting", 1).await;
     let store = Arc::new(FactReadRaceStore::new(memory));
-    let kernel =
-        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
-            .await
-            .unwrap();
+    let kernel = AgentKernel::recover_with_clock_and_limits(
+        store.clone(),
+        composition(),
+        Arc::new(FixedClock),
+        KernelLimits {
+            maximum_store_read_bytes: MAXIMUM_SESSION_FACT_BYTES,
+            ..KernelLimits::default()
+        },
+    )
+    .await
+    .unwrap();
     store.pause_next_read();
     let first = tokio::spawn({
         let kernel = kernel.clone();
@@ -134,21 +141,24 @@ async fn cancelled_materialization_keeps_admission_until_the_dispatched_read_fin
     store.read_captured.notified().await;
     first.abort();
     assert!(matches!(first.await, Err(error) if error.is_cancelled()));
-    let count = store.read_attempts.load(Ordering::Acquire);
     let id = SessionId::new("waiting").unwrap();
-    let mut second = Box::pin(kernel.observe(&id, 0));
+    // Another small page fits, but a domain read needs the entire budget.
+    drop(kernel.observe(&id, 0).await.unwrap());
+    let count = store.projection_reads.load(Ordering::Acquire);
+    let mut second = Box::pin(kernel.domain_states(&id));
     assert!(futures_util::poll!(&mut second).is_pending());
+    tokio::task::yield_now().await;
     assert_eq!(
-        store.read_attempts.load(Ordering::Acquire),
+        store.projection_reads.load(Ordering::Acquire),
         count,
         "cancellation released an in-use payload reservation"
     );
     store.release_read.notify_one();
-    let _stream = tokio::time::timeout(Duration::from_secs(2), second)
+    tokio::time::timeout(Duration::from_secs(2), second)
         .await
         .unwrap()
         .unwrap();
-    assert!(store.read_attempts.load(Ordering::Acquire) > count);
+    assert!(store.projection_reads.load(Ordering::Acquire) > count);
 }
 
 async fn resume_submit(

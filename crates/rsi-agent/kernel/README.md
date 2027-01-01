@@ -922,9 +922,11 @@ appends retain the same bounded chunk. No snapshot observes an unpublished suffi
 
 Historical payload reads prepare validation before reserving materialization
 bytes. Each read takes the validation lease by value. A page retry shares
-the same proof. An admitted owned read task keeps its Store and byte/validation guards
-through actual Store completion and queued result ownership, even when its
-caller stops waiting. Observation transfers retained admission before releasing
+the same proof. The caller polls the admitted read directly. If the caller
+stops waiting, the original runtime finishes the in-flight read. The read
+owns the Store, validation lease and byte permit until completion and
+returns both guards with the result. A Store panic becomes an I/O error.
+Observation transfers retained admission before releasing
 transient admission. Metadata-only reads do not acquire history proofs.
 The write-behind worker retains independent in-flight Session futures, at most
 one per resident Session and 256 overall. Publishing a successful receipt also

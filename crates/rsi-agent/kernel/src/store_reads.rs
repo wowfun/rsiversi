@@ -3,6 +3,7 @@
 use super::{
     Arc, KernelInner, MAXIMUM_SESSION_FACT_BYTES, SessionId, SessionStore, StoreError, observation,
 };
+use futures_util::{FutureExt, future::BoxFuture};
 use rsi_agent_store_protocol::SessionValidationLease;
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -88,12 +89,31 @@ where
     let store = Arc::clone(&inner.store);
     let permit = observation::acquire_store_read_bytes(inner, bytes).await?;
     let id = id.clone();
-    // Dropping a JoinHandle detaches. The task and even its queued result retain
-    // admission until materialization is finished and the caller takes ownership.
-    tokio::spawn(async move {
-        let value = operation(store, id).await?;
-        Ok((value, permit, lease))
-    })
-    .await
-    .map_err(|error| StoreError::Io(format!("Store read task failed: {error}")))?
+    let mut pending = PendingRead {
+        runtime: tokio::runtime::Handle::current(),
+        work: Some(Box::pin(async move {
+            let value = operation(store, id).await?;
+            Ok((value, permit, lease))
+        })),
+    };
+    let result = std::panic::AssertUnwindSafe(pending.work.as_mut().expect("new read"))
+        .catch_unwind()
+        .await;
+    pending.work = None;
+    result.map_err(|_| StoreError::Io("Store read panicked".into()))?
+}
+
+// A Store can already have dispatched blocking work when its caller is cancelled.
+// Transfer the same pinned future and both guards only in that case.
+struct PendingRead<T: Send + 'static> {
+    runtime: tokio::runtime::Handle,
+    work: Option<BoxFuture<'static, rsi_agent_store_protocol::Result<Materialized<T>>>>,
+}
+
+impl<T: Send + 'static> Drop for PendingRead<T> {
+    fn drop(&mut self) {
+        if let Some(read) = self.work.take() {
+            self.runtime.spawn(read);
+        }
+    }
 }

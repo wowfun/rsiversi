@@ -222,6 +222,47 @@ async fn checkpoint_global_pressure_is_a_miss_but_local_pressure_is_an_error() {
 }
 
 #[tokio::test]
+async fn admitted_read_runs_in_the_calling_task_and_returns_its_guards() {
+    let (kernel, id) = fixture().await;
+    let capacity = kernel.inner.store_read_admission.available_permits();
+    let owner = tokio::task::try_id();
+    let (reader, permit, lease) =
+        read(&kernel.inner, &id, INITIAL_PAGE_BYTES, true, |_, _| async {
+            tokio::task::yield_now().await;
+            Ok(tokio::task::try_id())
+        })
+        .await
+        .unwrap();
+    assert_eq!(reader, owner);
+    assert!(lease.is_some());
+    assert_eq!(
+        kernel.inner.store_read_admission.available_permits(),
+        capacity - INITIAL_PAGE_BYTES
+    );
+    drop(permit);
+    assert_eq!(
+        kernel.inner.store_read_admission.available_permits(),
+        capacity
+    );
+}
+
+#[tokio::test]
+async fn panicking_store_read_releases_admission_and_reports_io_failure() {
+    let (kernel, id) = fixture().await;
+    let capacity = kernel.inner.store_read_admission.available_permits();
+    let result = read::<(), _, _>(&kernel.inner, &id, INITIAL_PAGE_BYTES, true, |_, _| async {
+        tokio::task::yield_now().await;
+        panic!("simulated Store read failure");
+    })
+    .await;
+    assert!(matches!(result, Err(StoreError::Io(_))));
+    assert_eq!(
+        kernel.inner.store_read_admission.available_permits(),
+        capacity
+    );
+}
+
+#[tokio::test]
 async fn cancelled_materialization_retains_bytes_until_its_worker_finishes() {
     let kernel = AgentKernel::recover(
         Arc::new(rsi_agent_testkit::MemoryStore::new()),
