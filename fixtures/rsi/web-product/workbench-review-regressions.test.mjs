@@ -29128,11 +29128,11 @@ async function checkPausedSideChat(browser, origin, locale, userAgent) {
     await page.evaluate(id => window.__E2E__.app.dock.closeChatTabs(id),target);
     await pane.waitFor({state:"detached"});
     assert(await page.evaluate(id => ![...window.__E2E__.streams.values()].some(s => s.req?.target===id),target));
-    await checkResumedSideShell(page);
+    await checkResumedSideShell(page, locale);
   } finally { await page.close(); }
 }
 
-async function checkResumedSideShell(page) {
+async function checkResumedSideShell(page, locale) {
   await page.evaluate(() => window.__E2E__.app.dock.openChatTab({id:"side-shell",title:"Run checks"}));
   const pane = page.locator('[data-sidebar-chat="side-shell"]');
   const running = pane.locator('[data-tool-name=bash][data-phase=running]');
@@ -29162,20 +29162,27 @@ async function checkResumedSideShell(page) {
     app.dock.setSplitRatio(.3);
   });
   await page.evaluate(() => window.__E2E__.controller.preferences.save("appearance","content_font_size",22));
-  const checkControls = async () => assert(await pane.locator(".rsi-child-composer-bar").evaluate(bar => {
+  const editor = pane.locator(".rsi-child-composer");
+  const stop = editor.getByRole("button", {name:locale==="en"?"Stop":"停止",exact:true});
+  const send = editor.getByRole("button", {name:locale==="en"?"Send":"发送",exact:true});
+  assert(await stop.isVisible() && await send.isHidden(), "an empty running split offers Stop");
+  await editor.locator("textarea").fill("Check the results");
+  assert(await send.isEnabled());
+  const checkControls = async () => assert(await editor.locator(".rsi-child-composer-bar").evaluate(bar => {
     const min = matchMedia("(pointer:coarse)").matches ? 44 : 24;
-    const stop = bar.querySelector(".rsi-child-composer-right > button");
-    const text = document.createRange();
-    text.selectNodeContents(stop);
-    const buttons = bar.querySelectorAll(":scope > button, .rsi-child-composer-right > button");
-    return text.getClientRects().length === 1 && bar.scrollWidth <= bar.clientWidth+1 &&
-      buttons.length === 4 && [...buttons].every(button => button.offsetWidth >= min && button.offsetHeight >= min);
-  }), "a running split keeps Stop on one line and all four controls usable");
+    const buttons = [...bar.querySelectorAll(":scope > button, .rsi-child-composer-right > button")];
+    return bar.scrollWidth <= bar.clientWidth+1 && buttons.length === 4 &&
+      buttons[2].offsetTop === buttons[3].offsetTop && buttons.every(button => {
+        const {x,y,width,height} = button.getBoundingClientRect();
+        return width >= min && height >= min && button.contains(document.elementFromPoint(x+width/2,y+height/2));
+      });
+  }), "a running split keeps Stop beside Send and all four controls usable");
   await checkControls();
   await page.locator(".rsi-dock-split-divider").press("Home");
   await page.locator(".rsi-inspector-divider").press("Home");
   await page.waitForFunction(() => document.querySelector("#rsi-inspector").clientWidth <= 300);
   await checkControls();
+  if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"side-running-"+locale+".png")});
   assert(await pane.evaluate(el => {
     const history = el.querySelector(".rsi-child-history");
     return history.scrollWidth <= history.clientWidth+1 &&
