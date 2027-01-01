@@ -109,13 +109,13 @@ impl Pass {
         Ok(())
     }
 
-    fn reusable_epoch(&self, current: Option<u64>) -> Option<u64> {
-        current.filter(|epoch| {
-            self.store_write_epoch == Some(*epoch)
-                && self.cursor.native_done
-                && !self.cursor.capacity_limited
-                && !self.cursor.metadata_unavailable
-        })
+    fn metadata_epoch(&self, current: Option<u64>) -> Option<u64> {
+        current.filter(|_| !self.cursor.metadata_unavailable && !self.cursor.capacity_limited)
+    }
+
+    fn listing_epoch(&self, current: Option<u64>) -> Option<u64> {
+        self.store_write_epoch
+            .filter(|&epoch| self.cursor.native_done && current == Some(epoch))
     }
 }
 
@@ -513,7 +513,7 @@ impl ProductHistorySearch {
                 guard
                     .iter()
                     .rfind(|p| p.matches(&caller, range))
-                    .map(|p| (p.cursor.unavailable.clone(), p.reusable_epoch(epoch)))
+                    .map(|p| (p.cursor.unavailable.clone(), p.metadata_epoch(epoch)))
                     .unwrap_or_default()
             };
             let mut view = self
@@ -617,41 +617,33 @@ impl ProductHistorySearch {
     ) -> Result<(Visibility, QueryProgress)> {
         let _writer = self.write_permit()?;
         let write_epoch_before = self.store.history_write_epoch();
-        let mut warm_native_epoch: Option<u64> = None;
-        let (mut cursor, pass_start_epoch) = if let Some(token) = after {
-            let (cur, prev_epoch) = self
-                .discovery
-                .lock()
-                .expect("history discovery")
-                .iter()
-                .find(|p| p.token.as_deref() == Some(token) && p.matches(caller, range))
-                .map(|p| (p.cursor.clone(), p.store_write_epoch))
-                .ok_or_else(|| invalid("Stale discovery continuation; refresh"))?;
-            let kept_epoch = prev_epoch.filter(|&ep| write_epoch_before == Some(ep));
-            (cur, kept_epoch)
-        } else {
-            let (index_after, reuse_native_epoch) = {
-                let guard = self.discovery.lock().expect("history discovery");
-                let prev = guard.iter().rev().find(|p| p.matches(caller, range));
-                let idx_after = prev.and_then(|p| p.cursor.index_after.clone());
-                let reuse = if full_slice && !matches!(range, QueryScope::Conversation { .. }) {
-                    prev.and_then(|p| p.reusable_epoch(write_epoch_before))
+        let (mut cursor, pass_start_epoch, warm_native_epoch) = {
+            let passes = self.discovery.lock().expect("history discovery");
+            let previous = passes.iter().rfind(|p| p.matches(caller, range));
+            if let Some(token) = after {
+                let pass = previous
+                    .filter(|p| p.token.as_deref() == Some(token))
+                    .ok_or_else(|| invalid("Stale discovery continuation; refresh"))?;
+                (
+                    pass.cursor.clone(),
+                    pass.store_write_epoch,
+                    pass.metadata_epoch(write_epoch_before),
+                )
+            } else {
+                let single = matches!(range, QueryScope::Conversation { .. });
+                let reuse = if full_slice && !single {
+                    previous.and_then(|p| p.listing_epoch(write_epoch_before))
                 } else {
                     None
                 };
-                (idx_after, reuse)
-            };
-            warm_native_epoch = reuse_native_epoch;
-            (
-                DiscoveryCursor {
-                    index_after,
-                    native_done: matches!(range, QueryScope::Conversation { .. })
-                        || warm_native_epoch.is_some(),
-                    external_done: matches!(range, QueryScope::Conversation { .. }),
+                let cursor = DiscoveryCursor {
+                    index_after: previous.and_then(|p| p.cursor.index_after.clone()),
+                    native_done: single || reuse.is_some(),
+                    external_done: single,
                     ..Default::default()
-                },
-                write_epoch_before,
-            )
+                };
+                (cursor, write_epoch_before, reuse)
+            }
         };
         let end = if full_slice {
             PASS_SOURCES

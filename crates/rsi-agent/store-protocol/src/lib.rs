@@ -2728,7 +2728,7 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
         after: Option<&SessionId>,
         limit: usize,
     ) -> Result<StoreSessionPage>;
-    /// An unchanged epoch permits reuse of native history horizons from a completed scan.
+    /// An unchanged epoch permits reuse of native history horizons already read at that epoch.
     fn history_write_epoch(&self) -> Option<u64> {
         None
     }

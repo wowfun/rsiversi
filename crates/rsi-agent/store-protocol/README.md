@@ -103,7 +103,8 @@ The caller transfers the ordered selection to `history_sources_by_id` and
 A successful metadata batch retains one result per requested ID, in
 request order, including missing-session and corrupt-row errors.
 `history_write_epoch` optionally returns a monotonic counter for changes that may affect native history sources.
-An unchanged value allows a completed scan to reuse its native horizons.
+An unchanged value lets a continuing scan reuse the native horizons already
+read at that epoch. Only a completed native listing can replace a new listing.
 `read_history_fact_windows` returns up to 256 `StoreHistoryWindow` projections in
 request order, stopping at a prefix that fits the shared encoded-byte limit. A record
 that fits a fresh window but exceeds the remaining space stays available for the next

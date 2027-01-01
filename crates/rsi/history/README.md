@@ -240,10 +240,15 @@ Each [discovery step](../history-api/README.md) batches native Fact windows
 under a shared encoded-byte limit and commits pending batches in one SQLite
 transaction. The indexing worker builds documents in source order as it consumes
 each window. Cancellation and the request deadline apply throughout the step.
-When `SessionStore::history_write_epoch` is unchanged since a completed pass for the same
-caller and scope, `Request::DiscoverQuery` reuses cached native horizons without rescanning
-the native Store while still re-checking workspace registration, execution location
-admission, session protection leases, and live external ACP listings on every request.
+For the same caller and scope, an unchanged [Store epoch](../../rsi-agent/store-protocol/README.md)
+lets a continuation or query reuse individual native horizons already read
+during the pass. A write invalidates older rows. A row subsequently read
+at the new epoch can serve the following page. An unfinished native listing
+continues at its exclusive cursor. A new `Request::DiscoverQuery` skips
+enumeration only when the entire native listing completed at the current
+epoch. Each request still checks workspace registration, execution
+location admission and Session protection. Discovery still reads live external
+ACP listings.
 Take references to matching metadata in catalog order and release the metadata
 lock before any workspace, source or grant call. Refresh stale or evicted
 entries through the same ordered Store batch used by cold reads. Tag

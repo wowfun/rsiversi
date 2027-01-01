@@ -1266,7 +1266,17 @@ async fn assert_partial_metadata_reuse(
     store: &MemoryStore,
     stop: &CancellationToken,
 ) {
-    // Model a completed pass followed by one stale and one evicted cache entry.
+    // A continued listing can reuse individual horizons before its last page.
+    let authority = HistoryAuthority::Caller(CallOrigin::Local);
+    let mut pass = Pass {
+        caller: authority.principal(),
+        scope: QueryScope::AccessibleHost,
+        token: None,
+        cursor: DiscoveryCursor::default(),
+        store_write_epoch: Some(7),
+    };
+    assert!(pass.metadata_epoch(None).is_none());
+    assert!(pass.listing_epoch(Some(7)).is_none());
     {
         let mut metadata = owner.native_meta.lock().unwrap();
         for (session, row) in &mut *metadata {
@@ -1279,11 +1289,16 @@ async fn assert_partial_metadata_reuse(
                 .is_some()
         );
     }
-    let authority = HistoryAuthority::Caller(CallOrigin::Local);
     let mut access = source::Admissions::new(&authority);
     let before = store.history_read_counts();
     let visible = owner
-        .visible(&mut access, &QueryScope::AccessibleHost, &[], Some(7), stop)
+        .visible(
+            &mut access,
+            &pass.scope,
+            &[],
+            pass.metadata_epoch(Some(7)),
+            stop,
+        )
         .await
         .unwrap();
     assert_eq!(
@@ -1293,15 +1308,18 @@ async fn assert_partial_metadata_reuse(
     assert_eq!(visible.progress().visible_sources, 1000);
     assert_eq!(visible.progress().pending_sources, 0);
     drop(access);
+    pass.cursor.native_done = true;
+    assert_eq!(pass.listing_epoch(Some(7)), Some(7));
+    assert!(pass.listing_epoch(Some(8)).is_none());
     for (epoch, expected_reads) in [(7, 0), (8, 1_000), (8, 0)] {
         let before = store.history_read_counts();
         let mut access = source::Admissions::new(&authority);
         let refreshed = owner
             .visible(
                 &mut access,
-                &QueryScope::AccessibleHost,
+                &pass.scope,
                 &[],
-                Some(epoch),
+                pass.metadata_epoch(Some(epoch)),
                 stop,
             )
             .await
