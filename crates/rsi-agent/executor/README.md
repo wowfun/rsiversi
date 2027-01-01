@@ -176,7 +176,9 @@ budget. It samples unfinished controlled work as Running, never Settled, and
 offers the end hook a cancellation-aware final poll. Observation slots cover
 preparation, drive and end; they are reserved before execution-lane admission.
 Shutdown joins all observation tasks after claim lanes, alongside retained-Tool cleanup.
-Recovery classification follows Fact page cursors to the claim's captured horizon;
+A bare acceptance or the Kernel's [initial single-message activation](../turn-protocol/README.md)
+starts with a fresh baseline. For all other claims recovery classification
+follows Fact page cursors to the claim's captured horizon;
 a byte-limited short page does not imply a fresh claim. Cancellation, read failure
 or a nonadvancing cursor conservatively classify the claim as recovered.
 

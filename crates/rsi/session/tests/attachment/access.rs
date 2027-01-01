@@ -1314,7 +1314,7 @@ async fn turn_roots_follow_the_initial_registration_only_on_next_turn_and_exact_
             id,
         );
         issuer
-            .bind_execution(claim, Some(execution.clone()), Some(workspace_id()))
+            .bind_execution(claim, Some(&execution), Some(workspace_id()), false)
             .unwrap()
     };
     let mut first = claim(1);

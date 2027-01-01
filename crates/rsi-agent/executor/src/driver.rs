@@ -198,6 +198,9 @@ impl Driver {
         stop: &CancellationToken,
         deadline: tokio::time::Instant,
     ) -> bool {
+        if claim.initial_activation() {
+            return false;
+        }
         let mut after = claim.accepted_seq();
         let mut count = 0;
         while after < claim.live_seq() {

@@ -82,6 +82,10 @@ requires no outstanding input claim and no rejected decision. Claiming still
 retains exact original content and acceptance provenance for Store validation.
 Mailbox claims move their already owned message bodies into the atomic Fact batch;
 selecting and ordering that batch does not copy the pending message payloads.
+An activation atomically opens with message acceptance, Step start and one or
+more claimed inputs. A claim at exactly two Facts past that acceptance can
+therefore attest a single initial input to the [observer](../turn-protocol/README.md)
+without reading the message again.
 Rejection ends input preparation for that Turn; a later empty decision cannot
 reopen model admission.
 

@@ -1720,7 +1720,10 @@ async fn only_clones_of_the_live_issuance_can_act_for_its_owner() {
         Err(TurnError::StaleClaim)
     ));
     assert!(matches!(
-        other.inner.claim_issuer.bind_execution(step, None, None),
+        other
+            .inner
+            .claim_issuer
+            .bind_execution(step, None, None, false),
         Err(TurnError::StaleClaim)
     ));
 }

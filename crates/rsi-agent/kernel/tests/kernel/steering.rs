@@ -312,7 +312,15 @@ async fn contributions_read_only_prepared_human_history_missing_from_their_curso
         .await
         .unwrap()
         .unwrap();
+    assert!(claim.initial_activation());
     tool_origin::prepare_claimed_inputs(&kernel, &claim).await;
+    kernel.release(&claim).unwrap();
+    let claim = kernel
+        .claim("steering-executor", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!claim.initial_activation());
     submit(&kernel, &session, "steer", MessageDelivery::Steer).await;
     assert_eq!(kernel.claim_pending_step_messages(&claim).await.unwrap(), 1);
 

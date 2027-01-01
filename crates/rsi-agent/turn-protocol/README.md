@@ -251,6 +251,9 @@ reported as missing execution authority.
 
 `ExecutionObserver` is an optional, explicitly composed effect-interval observer.
 It receives the exact claim execution lease separately from durable coordinates.
+At binding the Kernel can identify the initial single-message activation from
+the same live cut. This proof concerns only baseline coverage. It does not
+authorize execution or substitute for the original input when building context.
 The observer may use that revocable lease for bounded source capture; it cannot
 substitute a new provider or gain claim mutation authority. It synchronously admits an interval bound to the exact claim before Executor
 enters any effect owner, then spawns `begin` under the initial 30-second

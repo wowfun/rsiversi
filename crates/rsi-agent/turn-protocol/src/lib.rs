@@ -1359,6 +1359,7 @@ pub fn session_job_scope(header_sha256: &str) -> rsi_jobs::Result<rsi_jobs::JobS
 /// Exact executor claim over one oldest nonterminal turn.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TurnClaim {
+    initial_activation: bool,
     workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
     working_directory: Option<Arc<rsi_agent_session_protocol::ExecutionCoordinates>>,
     execution: Option<rsi_execution::ExecutionLease>,
@@ -1449,6 +1450,11 @@ impl TurnClaim {
     /// Returns the exact Fact sequence of the acceptance boundary.
     pub fn accepted_seq(&self) -> u64 {
         self.identity.0.accepted_seq
+    }
+
+    /// Whether this cut contains just the opening of a single-message activation.
+    pub fn initial_activation(&self) -> bool {
+        self.initial_activation
     }
 
     /// Returns the highest live Fact sequence captured by this claim.
@@ -1543,23 +1549,25 @@ impl TurnClaimIssuer {
             facts,
         })
     }
-    /// Binds execution only on a claim sealed by this issuer.
+    /// Binds the execution tuple and initial-history proof at the same Kernel cut.
     pub fn bind_execution(
         &self,
         mut claim: TurnClaim,
-        execution: Option<rsi_execution::ExecutionLease>,
+        execution: Option<&rsi_execution::ExecutionLease>,
         workspace_environment: Option<rsi_agent_session_protocol::WorkspaceId>,
+        initial_activation: bool,
     ) -> Result<TurnClaim> {
         if !self.validates(&claim) {
             return Err(TurnError::StaleClaim);
         }
-        match &execution {
+        match execution {
             Some(lease)
                 if lease.binding().location() == claim.header().coordinates().location() => {}
             None if *claim.header().coordinates().location()
                 == rsi_execution::ExecutionLocation::Local => {}
             _ => return Err(TurnError::ExecutionUnavailable),
         }
+        claim.initial_activation = initial_activation;
         claim.workspace_environment = workspace_environment;
         claim.execution = execution.map(|lease| lease.with_workspace_roots(Vec::new()));
         Ok(claim)
@@ -1584,6 +1592,7 @@ impl TurnClaimIssuer {
         live_seq: u64,
     ) -> TurnClaim {
         TurnClaim {
+            initial_activation: false,
             workspace_environment: None,
             working_directory: None,
             execution: None,

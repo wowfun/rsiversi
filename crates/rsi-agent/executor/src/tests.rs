@@ -1914,6 +1914,20 @@ async fn short_fact_pages_do_not_hide_recovered_execution() {
             recovered
         );
     }
+    let (claim, mut turns) = short_page_history(false);
+    turns.facts.clear();
+    let initial = test_claim_issuer()
+        .bind_execution(claim, None, None, true)
+        .unwrap();
+    assert!(
+        !Driver::observation_recovered(
+            &turns,
+            &initial,
+            &CancellationToken::new(),
+            tokio::time::Instant::now() + Duration::from_secs(1)
+        )
+        .await
+    );
     let (claim, mut turns) = short_page_history(true);
     turns.facts.truncate(2);
     assert!(

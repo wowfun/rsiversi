@@ -509,8 +509,11 @@ impl TurnExecution for AgentKernel {
                         Verification,
                         self.inner.claim_issuer.bind_execution(
                             claim,
-                            turn.execution.clone(),
+                            turn.execution.as_ref(),
                             session.workspace_environment.clone(),
+                            // A mailbox wake commits Step start and all claims atomically.
+                            turn.activation_id.is_some()
+                                && turn.accepted_seq.checked_add(2) == Some(live_seq),
                         )
                     );
                     let claim = match claim {

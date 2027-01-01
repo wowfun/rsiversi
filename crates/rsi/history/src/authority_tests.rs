@@ -162,8 +162,9 @@ fn agent_history_uses_its_original_lease_and_rejects_other_workspaces() {
     let claim = issuer
         .bind_execution(
             claim,
-            Some(metadata::lease(coords.location().clone(), gate.clone(), 1)),
+            Some(&metadata::lease(coords.location().clone(), gate.clone(), 1)),
             None,
+            false,
         )
         .unwrap();
     let authority = HistoryAuthority::Agent(Arc::new(issuer.agent_caller(&claim).unwrap()));
