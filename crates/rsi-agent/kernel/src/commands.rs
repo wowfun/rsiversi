@@ -887,10 +887,8 @@ impl AgentKernel {
                 .updates()
                 .first()
                 .map(DomainStateUpdate::snapshot);
-            Some(self.bind_review(auto_review::selection(
-                candidate.session.header(),
-                snapshot,
-            )?)?)
+            let permission = auto_review::selection(candidate.session.header(), snapshot)?;
+            Some(self.bind_review(permission.review)?)
         } else {
             None
         };

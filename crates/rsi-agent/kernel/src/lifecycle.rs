@@ -1012,7 +1012,11 @@ impl AgentKernel {
             let page = observation::read_domain_states_bounded(&self.inner, session_id, None)
                 .await
                 .map_err(turn_store_error)?;
-            if executable && auto_review::review_selection(&header, &page)?.is_some() {
+            if executable
+                && auto_review::page_permission(&header, &page)?
+                    .review
+                    .is_some()
+            {
                 self.ensure_auto_enabled()?;
             }
             let composition = async {
@@ -1161,7 +1165,7 @@ impl AgentKernel {
             .await
             .map_err(turn_store_error)?;
         // Cold installation can also wake other queued Turns.
-        let review = self.bind_review(auto_review::review_selection(&header, &page)?)?;
+        let review = self.bind_review(auto_review::page_permission(&header, &page)?.review)?;
         let composition = self.pin_cold_composition(&header, &page).await?;
         let commit = self.generation_commit(&header, &composition, &page).await?;
         drop(page);
@@ -1176,11 +1180,14 @@ impl AgentKernel {
     ) -> TurnResult<(ResumeAdmissionGuard, SubmissionAdmissionLease)> {
         let (header, composition) = self.inner.resume_issuer.inspect(prepared)?;
         let session_id = header.session_id().clone();
+        let mut cold_sandbox = None;
         while let Some(load) = self.reserve_load(&session_id, true).await? {
             let (commit, page) = self
                 .prepare_cold_generation(header, composition, prepared.composition_seq())
                 .await?;
-            let review = self.bind_review(auto_review::review_selection(header, &page)?)?;
+            let permission = auto_review::page_permission(header, &page)?;
+            let review = self.bind_review(permission.review)?;
+            cold_sandbox = Some((page.durable_control_seq, permission.sandbox));
             drop(page);
             admission = self
                 .install_cold_session(
@@ -1197,6 +1204,7 @@ impl AgentKernel {
             ResumeAdmissionGuard {
                 inner: Arc::clone(&self.inner),
                 session_id,
+                cold_sandbox,
             },
             admission,
         ))

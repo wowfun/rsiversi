@@ -32,6 +32,10 @@ fn domain_composition() -> (Arc<DomainComposition>, DomainHandle<bool>) {
     .unwrap();
     let catalog = DomainCatalog::new([definition.registration()]).unwrap();
     let handle = catalog.bind(&definition).unwrap();
+    (composition_with_domains(catalog), handle)
+}
+
+fn composition_with_domains(catalog: DomainCatalog) -> Arc<DomainComposition> {
     let pin = AgentCompositionPin::new(
         AgentPresetId::new("test-agent").unwrap(),
         "a".repeat(64),
@@ -42,7 +46,63 @@ fn domain_composition() -> (Arc<DomainComposition>, DomainHandle<bool>) {
         Arc::new(()),
     )
     .unwrap();
-    (Arc::new(DomainComposition { pin }), handle)
+    Arc::new(DomainComposition { pin })
+}
+
+#[tokio::test]
+async fn cold_wake_uses_its_admitted_permission_selection_for_the_turn_sandbox() {
+    use rsi_agent_session_protocol::SessionPermission;
+
+    let definition = DomainDefinition::new(
+        DomainIdentity::new(SessionPermission::DOMAIN, SessionPermission::VERSION).unwrap(),
+        &serde_json::json!({"selection": SessionPermission::standard("read-only").unwrap()}),
+        rsi_agent_composition_protocol::DomainValidation::NoReferences(|_| Ok(())),
+    )
+    .unwrap();
+    let composition =
+        composition_with_domains(DomainCatalog::new([definition.registration()]).unwrap());
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition.clone(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let workers = kernel.start_workers();
+    let prepared = AgentSessionDraft::new(header("permission-wake"), composition)
+        .await
+        .unwrap()
+        .into_fresh();
+    kernel
+        .submit_message(SubmitMessage {
+            session: SubmitSession::Fresh(prepared),
+            message: mailbox_message("permission-wake"),
+            delivery: MessageDelivery::NextTurn,
+        })
+        .await
+        .unwrap();
+    let _lease = kernel.register("permission-executor".into()).unwrap();
+    store.selected_domain_reads.store(0, Ordering::SeqCst);
+    let claim = kernel
+        .claim("permission-executor", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        claim.header().settings().sandbox(),
+        SandboxMode::WorkspaceWrite
+    );
+    assert!(matches!(
+        kernel.read_facts(&claim, 0, 1).await.unwrap().facts[0].body(),
+        SessionFactBody::MessageTurnAccepted {
+            sandbox: SandboxMode::ReadOnly,
+            ..
+        }
+    ));
+    assert_eq!(store.selected_domain_reads.load(Ordering::SeqCst), 0);
+    kernel
+        .finish_turn(&claim, &TurnOutcome::Completed)
+        .await
+        .unwrap();
+    kernel.shutdown(workers).await.unwrap();
 }
 
 struct DomainRun {

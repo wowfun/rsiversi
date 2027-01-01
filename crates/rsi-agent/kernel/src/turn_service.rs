@@ -1816,7 +1816,12 @@ impl AgentKernel {
         let model = entry.message.options.model.clone();
         let sandbox = SessionPermission::bounded_sandbox(
             &header,
-            match entry.message.options.sandbox {
+            match entry.message.options.sandbox.or_else(|| {
+                resume_admission
+                    .cold_sandbox
+                    .filter(|(seq, _)| *seq == scan.durable_control_seq)
+                    .map(|(_, sandbox)| sandbox)
+            }) {
                 Some(mode) => mode,
                 None => self
                     .current_permission(&header, &composition)

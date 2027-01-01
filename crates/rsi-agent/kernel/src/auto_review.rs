@@ -80,16 +80,21 @@ pub(super) fn check_review(review: Option<&Authority>) -> TurnResult<()> {
     Ok(())
 }
 
+pub(super) struct Permission {
+    pub(super) review: Option<ApprovalPromptPolicy>,
+    pub(super) sandbox: rsi_sandbox::SandboxMode,
+}
+
 pub(super) fn selection(
     header: &SessionHeader,
     snapshot: Option<&DomainSnapshot>,
-) -> TurnResult<Option<ApprovalPromptPolicy>> {
+) -> TurnResult<Permission> {
     let selection = snapshot
         .map(SessionPermission::from_snapshot)
         .transpose()
         .map_err(invalid)?
         .flatten();
-    Ok(selection
+    let review = selection
         .as_ref()
         .or(header.settings().permission())
         .filter(|p| p.is_auto())
@@ -99,7 +104,11 @@ pub(super) fn selection(
             } else {
                 p.approval
             }
-        }))
+        });
+    Ok(Permission {
+        review,
+        sandbox: selection.map_or(header.settings().sandbox(), |value| value.sandbox),
+    })
 }
 
 pub(super) fn fresh(prepared: &PreparedFreshSession) -> TurnResult<Option<ApprovalPromptPolicy>> {
@@ -107,12 +116,13 @@ pub(super) fn fresh(prepared: &PreparedFreshSession) -> TurnResult<Option<Approv
         prepared.header(),
         prepared.baseline().initial_state(SessionPermission::DOMAIN),
     )
+    .map(|permission| permission.review)
 }
 
-pub(super) fn review_selection(
+pub(super) fn page_permission(
     header: &SessionHeader,
     page: &StoreDomainStatePage,
-) -> TurnResult<Option<ApprovalPromptPolicy>> {
+) -> TurnResult<Permission> {
     let snapshot = page
         .states
         .iter()

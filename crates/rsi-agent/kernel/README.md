@@ -811,7 +811,13 @@ capacity across its asynchronous commit. Cold admission reserves before
 loading control state.
 Followers for the same Session share the leader's reservation. A resident
 submission checks authority and takes its reservation under one state lock.
-Resuming work rechecks any live Auto authority. A stop targeting a resident Turn needs no
+Resuming work rechecks any live Auto authority. On cold mailbox admission the
+same permission selection supplies both the review binding and the default
+sandbox. Reuse applies only to the matching durable control position. A resident
+or changed Session resolves the current selection. The message override and
+delegated ceiling still apply.
+
+A stop targeting a resident Turn needs no
 new execution authority and stays available after withdrawal. A stop that
 requires cold recovery reads one current domain cut under submission admission
 for both generation selection and adoption. Cold installation still requires

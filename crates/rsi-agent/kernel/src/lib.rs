@@ -582,6 +582,7 @@ struct FreshReservationGuard {
 struct ResumeAdmissionGuard {
     inner: Arc<KernelInner>,
     session_id: SessionId,
+    cold_sandbox: Option<(u64, rsi_sandbox::SandboxMode)>,
 }
 
 impl Drop for ResumeAdmissionGuard {
