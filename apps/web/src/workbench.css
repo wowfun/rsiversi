@@ -342,10 +342,17 @@ html :is(
   @container (width < 54ch) {
     &[data-compact-hint]::after { content: attr(data-compact-hint) / ""; }
   }
+  @container (width < 36ch) {
+    &[data-compact-hint]::after { content: attr(data-line-hint) / ""; }
+  }
+  @container (width >= 18em) {
+    &:lang(zh)[data-compact-hint]::after { content: attr(data-compact-hint) / ""; }
+  }
   @container (width >= 22em) {
     &:lang(zh)[data-compact-hint]::after { content: attr(aria-placeholder) / ""; }
   }
   .rsi-new-conversation &[data-compact-hint]::after {
+    content: attr(data-compact-hint) / "";
     white-space: normal;
     word-break: keep-all;
     text-wrap: balance;

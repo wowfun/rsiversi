@@ -960,7 +960,7 @@ export function mountWorkbenchApp(
     const description = text || null;
     if (promptInput.ariaPlaceholder === placeholder && promptInput.ariaDescription === description) return;
     if (!text && (key === "composer.blank" || key === "composer.placeholder")) {
-      promptInput.dataset.compactHint = t(key + "Short");
+      promptInput.dataset.compactHint = t("composer.compactHint");
     } else {
       delete promptInput.dataset.compactHint;
     }
@@ -2833,6 +2833,7 @@ export function mountWorkbenchApp(
     renderArchive(state.activeSummary, state.canArchive);
     renderHint();
     promptInput.ariaLabel = t("composer.input");
+    promptInput.dataset.lineHint = t("composer.lineHint");
     addButton.title = t("composer.actions");
     addButton.setAttribute("aria-label", addButton.title);
     syncStopPermission(stopBtn, controller.hostOwner.getSnapshot());

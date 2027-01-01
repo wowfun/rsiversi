@@ -913,10 +913,11 @@ claim. The default names the task or chat context, command shortcut and file or 
 mention. Choose the long or short hint from the editor's available width
 in its current typeface and size. A blank composer uses its two reserved
 lines for the full guidance when it fits, including at 390 pixels with the
-default type size. The shorter hint can also wrap within those lines on
-narrow screens or at larger type sizes. Keep the shortcut symbols with
-their labels. A docked editor stays on one line. Its compact Session
-hint labels the command and context menus beside their shortcut keys.
+default type size. Whether new or reopened, an empty composer keeps the
+invitation to ask and names commands, files and Sessions in its compact
+two-line hint. A docked editor uses the same compact wording when it fits
+on one line. At the narrowest widths it labels only the command and context
+menus beside their shortcut keys.
 Separate each key from its label so the hint does not look like a
 command or path to type. Keep the full guidance, including file and
 Session mentions, in the accessible placeholder.

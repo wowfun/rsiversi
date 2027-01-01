@@ -25928,8 +25928,9 @@ async function checkInputHint(context, origin, locale) {
       };
     });
     const hint = await readHint();
-    assert(hint.width <= hint.available,JSON.stringify(hint));
-    assert.equal(hint.text, locale === "en" ? "/\u00a0command @\u00a0context" : "/\u00a0命令 @\u00a0上下文");
+    const compactText = locale === "en" ? "Ask, /\u00a0commands, @\u00a0files or sessions" : "说说需求，/\u00a0命令，@\u00a0文件或对话";
+    assert.equal(hint.text, compactText, "an empty saved Session keeps both kinds of mentions");
+    assert.equal(await prompt.evaluate(el => getComputedStyle(el,"::after").textWrapMode), "wrap");
     assert.doesNotMatch(await prompt.ariaSnapshot(), /- text:/, "the placeholder is not editable text");
     await page.setViewportSize({width:1440,height:900});
     const wide = await readHint();
@@ -26012,7 +26013,7 @@ async function checkInputHint(context, origin, locale) {
     await prompt.pressSequentially("abc");
     const mutations = await prompt.evaluate(el => {
       const observer = new MutationObserver(() => {});
-      observer.observe(el,{attributes:true,attributeFilter:['aria-label','aria-description','aria-placeholder','data-compact-hint']});
+      observer.observe(el,{attributes:true,attributeFilter:['aria-label','aria-description','aria-placeholder','data-compact-hint','data-line-hint']});
       for (let i = 0; i < 100; ++i) el.dispatchEvent(new InputEvent("input",{bubbles:true}));
       return observer.takeRecords().length;
     });
@@ -26075,12 +26076,18 @@ async function checkInputHint(context, origin, locale) {
     assert.equal(docked.text, normal, "the full task hint fits on one line");
     assert(docked.width <= docked.available);
     await page.setViewportSize({width:320,height:844});
+    const shortest = locale === "en" ? "/\u00a0command @\u00a0context" : "/\u00a0命令 @\u00a0上下文";
     const compact = await readHint();
-    assert.equal(compact.text, hint.text);
+    assert.equal(compact.text, shortest);
     assert(compact.width <= compact.available, JSON.stringify(compact));
+    await page.setViewportSize({width:locale === "en" ? 430 : 390,height:844});
+    const middle = await readHint();
+    assert.equal(middle.text, compactText);
+    assert(middle.width <= middle.available, JSON.stringify(middle));
+    await page.setViewportSize({width:320,height:844});
     await font(22, "monospace");
     const large = await readHint();
-    assert.equal(large.text, hint.text);
+    assert.equal(large.text, shortest);
     assert(large.width <= large.available, JSON.stringify(large));
     assert.equal(await prompt.getAttribute("aria-placeholder"), normal);
   } finally { await page.close(); }
