@@ -6160,7 +6160,7 @@ Object.assign(window.__E2E__, {
       if (stream.req.input.records.sources !== 104) throw new Error('Expected one shared projection, job and Agent terminal subscription');
       stream.handlers.onItem({target:stream.req.target,source:'background_jobs',body:items});
     }, rows);
-    const runningJob = {id:'job-progress',origin:'effect-1',name:'Preparing the report',status:'running',started_ms:100,finished_ms:null,output_retained:false};
+    const runningJob = {id:'job-progress',origin:'effect-1',name:'Preparing the report',status:'running',started_ms:Date.now()-9000,finished_ms:null,output_retained:false};
     const badge = page.locator('[data-action="open-session-jobs"]');
     const heightBeforeJob = (await page.locator(".rsi-topbar").boundingBox()).height;
     await emitJobs([runningJob]);
@@ -6222,10 +6222,13 @@ Object.assign(window.__E2E__, {
     assert.deepEqual(await jobs.locator('pre').allTextContents(), ['ready','warning']);
     await peek.click();
     assert.equal(await countOutputs(), 0);
-    await emitJobs(Array.from({length:7}, (_, i) => ({...runningJob, id:'job-'+i, name:'Job '+i, started_ms:i+1})));
+    await emitJobs(Array.from({length:7}, (_, i) => ({...runningJob, id:'job-'+i, name:'Job '+i, started_ms:runningJob.started_ms+i+1})));
     assert.equal(await jobs.getByRole('listitem').count(), 5);
     await jobs.getByRole('button', {name:locale === 'en' ? 'Show 2 more' : '再显示 2 项'}).click();
     assert.equal(await jobs.getByRole('listitem').count(), 7);
+    await page.clock.fastForward(500);
+    assert.equal(await page.locator('#rsi-job-hover').count(), 0,
+      'revealing a row under the pointer must leave the next job reachable');
     await jobs.getByRole('button', {name:/^Job 0/}).click();
     assert.equal(await countOutputs(), 1);
     await jobs.getByRole('button', {name:locale === 'en' ? 'Show less' : '收起'}).click();

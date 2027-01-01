@@ -3500,10 +3500,12 @@ retained output, keep its preview open inside that group, even if another
 job is still running. Keep focus in the row and return it to the heading
 when Stop disappears. When the roster grows, keep the selected job
 visible through automatic folding. Explicitly hiding that row releases
-its preview. An empty roster occupies no space. A visible job shows the description or command and elapsed time up to now or
-settlement. Hover or focus shows the command in a separate monospace block,
-preserving line breaks and indentation, with status below. Elapsed time stays
-on the row. For a job with output, the heading and its chevron form
+its preview. An empty roster occupies no space. A visible job shows
+the description or command and elapsed time up to now or settlement. Hover or keyboard focus shows the command in a separate
+monospace block, preserving line breaks and indentation, with status below.
+Start a panel preview on pointer movement over a row. A row appearing
+under a stationary pointer must leave nearby controls accessible.
+Elapsed time stays on the row. For a job with output, the heading and its chevron form
 one disclosure and share its focus ring. The separate Stop button stays
 available without changing that disclosure. The terminal preview preserves
 ANSI color and emphasis. Stop requires a second press on the same live job.

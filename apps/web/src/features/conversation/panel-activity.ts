@@ -146,6 +146,7 @@ export function createPanelDetails(doc: Document, area: "team" | "job" | "change
 
   function bind(trigger: HTMLElement, show: (card: HTMLElement) => (() => void) | void) {
     function enter() {
+      trigger.onpointermove = null;
       clearTimeout(timer);
       if (anchor === trigger && card.isConnected) return;
       close();
@@ -163,8 +164,16 @@ export function createPanelDetails(doc: Document, area: "team" | "job" | "change
         doc.addEventListener("scroll", scrolled, true);
       }, area === "changes" ? 500 : 350);
     }
-    trigger.onpointerenter = event => { if (event.pointerType !== "touch") enter(); };
-    trigger.onpointerleave = () => { if (trigger === anchor) leave(); };
+    trigger.onpointerenter = event => {
+      if (event.pointerType === "touch") return;
+      // Expanding a list can place a row under a stationary pointer.
+      if (trigger === anchor && card.isConnected) clearTimeout(timer);
+      else trigger.onpointermove = enter;
+    };
+    trigger.onpointerleave = () => {
+      trigger.onpointermove = null;
+      if (trigger === anchor) leave();
+    };
     trigger.onfocus = () => { if (trigger.matches(":focus-visible")) enter(); };
     trigger.onblur = () => close(trigger);
   }
