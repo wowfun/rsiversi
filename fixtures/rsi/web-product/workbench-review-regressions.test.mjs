@@ -16182,7 +16182,7 @@ async function checkSelectionActions(context, origin, locale) {
     await quote.click();
     assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),
       locale === "en" ? "**econd** chart.\n\nThi" : "**二张**图的读数。\n\n这里是");
-    const markdown = "Run `npm test` or [docs](https://example.org/guide).\n\n```ts\nconst tag = '``';\n```";
+    const markdown = "Run `npm test`, open `http://127.0.0.1:3201/page?a=1&b=2` or [docs](https://example.org/guide).\n\n```ts\nconst tag = '``';\n```";
     await page.evaluate(text=>{
       window.__E2E__.controller.store.setState(s=>({...s,entries:[
         {role:"assistant",id:"sample",text,turnId:"md",factSeq:4},...s.entries,
@@ -16190,6 +16190,10 @@ async function checkSelectionActions(context, origin, locale) {
     },markdown);
     const article = page.locator('[data-entry-id="sample"] .rsi-entry-body');
     await article.locator("pre code").waitFor();
+    const address = article.locator("code a");
+    assert.equal(await address.getAttribute("href"), "http://127.0.0.1:3201/page?a=1&b=2");
+    await address.focus();
+    assert(await address.evaluate(el => el === document.activeElement));
     await article.evaluate(el=>{
       const begin=el.querySelector("p").firstChild;
       const end=el.querySelector("pre code").lastChild;

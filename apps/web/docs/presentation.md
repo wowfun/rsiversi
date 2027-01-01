@@ -545,6 +545,13 @@ stays on an unchanged inline link in its original paragraph.
 A link with the same destination keeps its selected label text and any
 site glyph through settlement. Image links omit that glyph, even if an
 earlier label was plain text.
+
+A complete HTTP or HTTPS address in inline code follows the ordinary
+link-opening preference and keeps the code styling. Preserve the authored
+address, including its query and fragment, for display and quotes. An
+existing link owns its label. Commands, whitespace inside the address,
+other schemes and fenced code do not create links.
+
 A split CRLF keeps the heading and its controls in place. An earlier open
 delimiter can still change the meaning of later text.
 An unfinished table delimiter can turn back into paragraph text, preserving

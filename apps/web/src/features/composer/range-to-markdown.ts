@@ -40,6 +40,7 @@ export function rangeToMarkdown(range: Range): string {
       case "EM": case "I": return wrap(body,"*");
       case "DEL": case "S": return wrap(body,"~~");
       case "A": {
+        if (el.parentElement?.tagName === "CODE") return body;
         const href = el.getAttribute("href");
         if (!href) return body;
         return "[" + body.replaceAll("]","\\]") + "](" + href.replaceAll("(", "%28").replaceAll(")","%29") + ")";

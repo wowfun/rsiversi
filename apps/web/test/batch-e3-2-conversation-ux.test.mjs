@@ -3745,6 +3745,30 @@ test("loose Markdown lists preserve earlier task text, links and nested lists", 
   assert(paragraph.childNodes[1] === text && item.querySelector("a") === link && item.lastChild === nested);
 });
 
+test("only a complete HTTP address makes an inline code span a link", () => {
+  const {doc} = createFakeDoc();
+  const host = doc.createElement("div");
+  const local = "http://127.0.0.1:3201/a";
+  const remote = "https://example.com/search?q=a%20b&amp;x=1#section";
+  const source = [
+    "`" + local + "`", "`" + remote + "`", "`curl " + local + "`", "`" + local + " --help`",
+    "`  " + local + "  `", "`javascript:alert(1)`", "`mailto:example@example.org`", "`https://`",
+    "[`" + local + "`](https://example.org/guide)", "```txt\n" + local + "\n```",
+  ].join("\n\n");
+  appendStream(host)(source);
+  const [first, second, outer] = host.querySelectorAll("a");
+  assert.deepEqual(host.querySelectorAll("a").map(a => a.href), [local, remote, "https://example.org/guide"]);
+  assert.equal(outer.querySelector("code").textContent, local);
+  for (const a of [first, second]) {
+    assert.equal(a.parentElement.tagName, "CODE");
+    assert.equal(a.textContent, a.href);
+    assert.equal(a.target, "_blank");
+    assert.equal(a.rel, "noopener noreferrer");
+  }
+  renderSafeMarkdown(host, source, undefined, undefined, "settle");
+  assert(host.querySelector("a") === first && host.querySelectorAll("a")[1] === second);
+});
+
 test("settling Markdown links retains label text and refreshes changed destinations", () => {
   const {doc} = createFakeDoc();
   const host = doc.createElement("div");

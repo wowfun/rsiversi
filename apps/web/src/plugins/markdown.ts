@@ -23,16 +23,13 @@ export function loadMarkdownGrammar() {
  * Never assigns `innerHTML` from untrusted text; `<script>` and `javascript:` URLs are inert text.
  */
 
+function webAddress(text: string) {
+  return /^https?:\/\//i.test(text) && URL.canParse(text);
+}
+
 export function sanitizeLinkHref(rawHref: string): string | null {
-  const trimmed = rawHref.trim();
-  if (!trimmed) return null;
-  try {
-    if (!/^(?:https?:\/\/|mailto:)/i.test(trimmed)) return null;
-    new URL(trimmed);
-    return trimmed;
-  } catch {
-    return null;
-  }
+  const href = rawHref.trim();
+  return webAddress(href) || (/^mailto:/i.test(href) && URL.canParse(href)) ? href : null;
 }
 
 export function sanitizeImageSrc(rawSrc: string): string | null {
@@ -177,34 +174,37 @@ function image(doc: Document, token: Tokens.Image, linked: boolean) {
   return button;
 }
 
+function anchor(doc: Document, href: string, previous?: HTMLElement, image = false) {
+  const a = previous?.tagName === "A" && previous.getAttribute("href") === href
+    ? previous as HTMLAnchorElement : doc.createElement("a");
+  if (a !== previous) a.href = href;
+  if (/^mailto:/i.test(href)) return a;
+  if (a !== previous) {
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }
+  if (image) {
+    if (a.firstElementChild?.hasAttribute("data-site-glyph")) a.firstElementChild.remove();
+  } else if (a !== previous || a.querySelector("img, .rsi-md-image-alt")) {
+    void import("../primitives/site-glyph.ts").then(({ createSiteGlyph }) => {
+      // A reference can resolve to an image while the glyph module loads.
+      if (a.querySelector("[data-site-glyph], img, .rsi-md-image-alt")) return;
+      const icon = createSiteGlyph(doc, { href, size: 14 });
+      if (icon) a.prepend(icon);
+    }).catch(() => {});
+  }
+  return a;
+}
+
 function link(doc: Document, token: Tokens.Link, view: Rendering, previous?: HTMLElement) {
   const destination = decoded(token.href);
   const href = sanitizeLinkHref(destination);
   let node: HTMLElement;
   let start = 0;
   if (href) {
-    const a = previous?.tagName === "A" && previous.getAttribute("href") === href
-      ? previous as HTMLAnchorElement : doc.createElement("a");
-    const external = !/^mailto:/i.test(href);
-    if (a !== previous) {
-      a.href = href;
-      if (external) {
-        a.target = "_blank";
-        a.rel = "noopener noreferrer";
-      }
-    } else if (!token.title) a.removeAttribute("title");
-    if (external) {
-      const glyph = a.firstElementChild?.hasAttribute("data-site-glyph") ? a.firstElementChild : undefined;
-      if (token.tokens.some(part => part.type === "image")) glyph?.remove();
-      else if (glyph) start = 1;
-      else void import("../primitives/site-glyph.ts").then(({ createSiteGlyph }) => {
-        // A reference can resolve to an image while the glyph module loads.
-        if (a.querySelector("[data-site-glyph], img, .rsi-md-image-alt")) return;
-        const icon = createSiteGlyph(doc, { href, size: 14 });
-        if (icon) a.prepend(icon);
-      }).catch(() => {});
-    }
-    node = a;
+    node = anchor(doc, href, previous, token.tokens.some(part => part.type === "image"));
+    if (node === previous && !token.title) node.removeAttribute("title");
+    if (node.firstElementChild?.hasAttribute("data-site-glyph")) start = 1;
   } else {
     const files = view.files;
     const file = files && workspaceLink(destination, files.root);
@@ -359,8 +359,17 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
     case "math": return formula(doc, token.text, token.raw, token.display, view);
     case "code": return fence(doc, token, view, node);
     case "codespan": {
+      if (!linked && previous?.tagName === "CODE" && previous.firstElementChild?.getAttribute("href") === token.text) {
+        return previous;
+      }
       const code = doc.createElement("code");
       code.className = "rsi-md-inline-code";
+      if (!linked && webAddress(token.text) && !/\s/.test(token.text)) {
+        const address = anchor(doc, token.text);
+        address.textContent = token.text;
+        code.append(address);
+        return code;
+      }
       code.textContent = token.text;
       const mentions = view.files?.mentions;
       if (linked || !mentions?.size) return code;
