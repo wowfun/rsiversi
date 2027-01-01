@@ -10229,7 +10229,7 @@ select.rsi-models-input {
   display: flex; flex-direction: row; align-items: center; justify-content: space-between; gap: 16px;
   font-size: 14px; cursor: pointer; min-height: 48px; padding: 12px 0;
 }
-.rsi-mode-advanced .rsi-field + .rsi-field { border-top: var(--rsi-hairline-width) solid var(--rsi-border-l2); }
+.rsi-mode-advanced .rsi-field:not([hidden]) + .rsi-field { border-top: var(--rsi-hairline-width) solid var(--rsi-border-l2); }
 .rsi-mode-advanced small:not(:empty) { display: block; margin-top: 4px; color: var(--rsi-text-muted); }
 .rsi-mode-heading, .rsi-preset-intro, .rsi-preset-roster { --rsi-text-tertiary: var(--rsi-text-hint); }
 .rsi-preset-intro { margin: 4px 0 24px; color: var(--rsi-text-tertiary); font-size: 14px; line-height: 22px; }

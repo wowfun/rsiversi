@@ -1017,10 +1017,22 @@ Changing their visibility does not count as a dismissal.
 
 Devices with configuration access can browse Session modes in Settings.
 The initial roster includes the current selection, revision and Legacy switch.
+Keep one shared roster when the user reopens Settings during a save.
+A catalog read may refresh the rows independently of the Settings version.
+Within a Settings scope, keep the newest confirmed default and Legacy
+visibility. A late save from a replaced scope cannot change the new one.
+Keep a pending selection and its focus while a visibility change arrives.
+Apply the current choices when the save settles. A source reader or guide
+can stay open meanwhile. Release the list on disconnect and reload
+the open section once per reconnect, including over a conversation with
+history.
 The introduction explains when the default applies and when it can be
 changed. Built-in cards each occupy a full row. Advanced settings sits
-beside the Built-in heading and offers Chat and Legacy visibility. Its
-popover and focus target stay mounted while the choices change. A hidden
+beside the Built-in heading. Offer each visibility switch only when it
+controls a built-in mode in this roster. A custom mode that shadows
+one of those IDs stays independent. With no switches, omit Advanced
+settings. Otherwise keep its popover and focus target mounted while the
+choices change. A hidden
 default stays selected until explicitly changed. Only while built-in Chat
 is the default, its disabled switch explains how to unlock it. Keep that
 instruction readable at full contrast and include it in the accessible

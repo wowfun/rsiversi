@@ -3267,6 +3267,9 @@ const mockMux = {
         [{ name, path: new TextEncoder().encode("docs/"+name).toHex(), kind: "file" }];
       return { body: { entries, total: req.input.path === "" ? 1 : 2, truncated: false } };
     }
+    if (path.endsWith("/navigation/summaries/6/read") && req.sessions[0] === "usage-fixture") {
+      return {entries:[{...navigationPage(null).entries[0],session:"usage-fixture"}]};
+    }
     if (path.endsWith("/navigation/query/6/read")) {
       if (req.filter.query === "") return navigationPage(req.after);
       if (req.filter.query === "delayed") return new Promise(resolve => {
@@ -18705,6 +18708,35 @@ async function checkDefaultPresetSync(context, origin) {
     await roster.locator('input[value=notes]:enabled').waitFor();
     assert.deepEqual(await calls(), [{target:'sess_a',input:{preset_id:'notes',control_seq:5}}],
       'a pending default change must not follow a different Session');
+    await page.evaluate(async () => {
+      const f = window.__E2E__;
+      f.defaultWrite = Promise.withResolvers();
+      await f.controller.preferences.setChatEnabled(true);
+    });
+    await roster.locator('input[value=notes]').check();
+    await page.evaluate(() => window.__E2E__.controller.preferences.setChatEnabled(false));
+    assert(await roster.locator('input[value=notes]').isChecked());
+    assert(await roster.locator('input[value=ptc]').isDisabled());
+    await page.locator('[data-action=close-settings]').click();
+    await openSidebarSettings(page);
+    await page.locator('[data-settings-tab=agent-presets]').click();
+    await roster.locator('input[value=ptc]:checked').waitFor();
+    await page.evaluate(() => window.__E2E__.defaultWrite.resolve(false));
+    await page.waitForFunction(() => window.__E2E__.controller.setup.presetRoster.getSnapshot().default === 'notes');
+    assert(await roster.locator('input[value=notes]').isChecked(), 'reopening Settings follows the confirmed default');
+    const connect = online => page.evaluate(online => {
+      const {mux} = window.__E2E__.controller;
+      mux.connected = online;
+      mux.status(online);
+    },online);
+    const reads = () => page.evaluate(() => window.__E2E__.rpcLog.filter(c => c.path.includes("/agent-presets/list/")).length);
+    const before = await reads();
+    await connect(false);
+    assert.equal(await roster.getByRole("radio").count(),0);
+    await connect(true);
+    await page.waitForFunction(() => window.__E2E__.controller.hostOwner.getSnapshot() !== null);
+    await roster.locator('input[value=notes]:checked').waitFor({timeout:3000});
+    assert.equal(await reads(), before + 1, 'the open section reloads over a nonempty conversation');
   } finally { await page.close(); }
 }
 
@@ -18757,6 +18789,24 @@ async function checkSessionModes(context, origin, locale) {
     const chatHint = () => chat.evaluate(el => document.getElementById(el.getAttribute("aria-describedby"))?.textContent);
     assert.equal(await chatHint(), "");
     await capture("advanced");
+    const shadow = ids => page.evaluate(ids => {
+      const {setup} = window.__E2E__.controller;
+      window.__E2E__.builtins ??= setup.presetRoster.getSnapshot();
+      const original = window.__E2E__.builtins;
+      setup.presetRoster.setState({...original,presets:original.presets.map(row => ids.includes(row.id)
+        ? {...row,visibility:"offered",source:"user",name:"My "+row.id} : row)});
+    },ids);
+    await shadow(["chat"]);
+    assert(await chat.isHidden());
+    assert(await legacy.isVisible());
+    assert(await roster.getByRole("radio",{name:"My chat"}).isVisible());
+    await capture("custom-chat");
+    await shadow(["chat","standard"]);
+    assert(await panel.isHidden());
+    assert(await trigger.isHidden());
+    assert(await roster.getByRole("radio",{name:"My standard"}).isVisible());
+    await shadow([]);
+    await trigger.press("Enter");
     await legacy.check();
     await roster.locator("input[value=standard]").waitFor({state:"attached"});
     assert(!await roster.locator("input[value=minimal]").count());

@@ -53,6 +53,43 @@ test("the hero, hint and menu share one read and reuse the Host revision after e
     {enabled:true,version:revision(3)}]);
 });
 
+test("a late list refreshes mode sources without rolling back a newer choice or visibility", async () => {
+  const listed = Promise.withResolvers();
+  let reads = 0;
+  const setup = new SetupController({async call(path) {
+    if (path.endsWith("/agent-presets/list/3/read")) return ++reads === 1 ? catalog : listed.promise;
+    if (path.endsWith("/agent-presets/set-legacy/1/mutation")) return revision(4);
+    return {...revision(3),value:{default:"notes"}};
+  }});
+  await setup.readAgentPresets();
+  const pending = setup.readAgentPresets(true);
+  await setup.setDefaultPreset("notes",revision(2));
+  await setup.setLegacy(true,revision(3));
+  const presets = [...catalog.presets,{id:"notes",source:"user",name:"Revised"}];
+  listed.resolve({...catalog,presets});
+  assert.deepEqual(await pending, {default:"notes",version:revision(4),legacy_enabled:true,presets});
+  assert.equal(await setup.readAgentPresets(),await pending);
+  assert.equal(reads,2);
+});
+
+test("late mode receipts cannot replace a later revision or cross Settings scopes", async () => {
+  for (const version of [revision(4),{scope_id:"replacement",revision:1}]) {
+    const receipt = Promise.withResolvers();
+    const fresh = {...catalog,default:"notes",legacy_enabled:true,version};
+    let reads = 0;
+    const setup = new SetupController({async call(path) {
+      if (path.endsWith("/agent-presets/list/3/read")) return ++reads === 1 ? catalog : fresh;
+      return receipt.promise;
+    }});
+    await setup.readAgentPresets();
+    const update = setup.setDefaultPreset("chat",catalog.version);
+    await setup.readAgentPresets(true);
+    receipt.resolve({...revision(3),value:{default:"chat"}});
+    await update;
+    assert.equal(setup.presetRoster.getSnapshot(),fresh);
+  }
+});
+
 test("a roster from a disconnected Host cannot replace the live one", async () => {
   const deferred = Promise.withResolvers();
   let reads = 0;

@@ -19,7 +19,7 @@ function saveError(error: unknown) {
 
 export function mountPresetSettingsSection(
   host: HTMLElement,
-  {setup, preferences, hostOwner}: WorkbenchController,
+  {setup, preferences, hostOwner, mux}: WorkbenchController,
   actions: {
     captureBlankSelection(): ((row: AgentPresetRow) => Promise<void>) | undefined;
     startAuthoringDraft(): void;
@@ -56,16 +56,18 @@ export function mountPresetSettingsSection(
   header.hidden = true;
   header.append(builtIn, advanced, panel);
   host.append(heading, intro, notice, header, roster);
-  let catalog: PresetRoster;
-  let profile = preferences.store.getSnapshot();
+  let catalog: PresetRoster | null = null;
+  let chatEnabled: boolean | undefined;
 
   const hint = doc.createElement("small");
   const chat = preferenceSwitch(panel, "preset.enableChat", undefined, hint);
   const legacy = preferenceSwitch(panel, "preset.enableLegacy");
+  const chatRow = chat.closest("label")!;
+  const legacyRow = legacy.closest("label")!;
 
-  function switches() {
-    if (!catalog) return;
-    const isChat = catalog.default === "chat" && catalog.presets.some(row => row.id === "chat" && row.source === "system");
+  function switches(catalog: PresetRoster) {
+    const profile = preferences.store.getSnapshot();
+    const isChat = !chatRow.hidden && catalog.default === "chat";
     hint.textContent = isChat ? t("preset.chatDefaultHint") : "";
     chat.checked = isChat || profile.chat_enabled === true;
     chat.disabled = !!selection || isChat || !profile.version;
@@ -75,16 +77,18 @@ export function mountPresetSettingsSection(
   chat.onchange = async () => {
     chat.disabled = true;
     await preferences.setChatEnabled(chat.checked);
-    switches();
+    sync();
   };
   legacy.onchange = async () => {
-    legacy.disabled = true;
+    if (!catalog) return;
+    chat.disabled = legacy.disabled = true;
     roster.disabled = true;
     try {
       await setup.setLegacy(legacy.checked, catalog.version);
-      if (!pending.signal.aborted) render(setup.presetRoster.getSnapshot()!);
+      roster.disabled = false;
+      sync();
     } catch (error) {
-      if (!pending.signal.aborted) await load(undefined, saveError(error));
+      if (!pending.signal.aborted && mux.connected) await load(undefined, saveError(error));
     }
   };
 
@@ -95,7 +99,8 @@ export function mountPresetSettingsSection(
 
   let selection: Promise<void> | undefined;
   async function choose(row: AgentPresetRow) {
-    const sync = actions.captureBlankSelection();
+    if (!catalog) return;
+    const selectBlank = actions.captureBlankSelection();
     chat.disabled = legacy.disabled = true;
     const alternatives = roster.querySelectorAll<HTMLInputElement | HTMLButtonElement>(
       "input:enabled:not(:checked), [data-action=create-agent-preset]",
@@ -105,44 +110,66 @@ export function mountPresetSettingsSection(
     message();
     try {
       const saved = await setup.setDefaultPreset(row.id, catalog.version);
-      const previous = catalog.default;
-      catalog = setup.presetRoster.getSnapshot()!;
-      if (saved === "chat" && profile.chat_enabled === undefined) preferences.rememberChat();
-      if (saved === row.id && sync) await sync(row).catch(error => message(saveError(error)));
-      if (previous === "chat" && !profile.chat_enabled && !pending.signal.aborted) render(catalog);
+      if (saved?.default !== row.id) return;
+      // The checked radio already reflects this edit. Keep its focus and any open guide.
+      if (catalog?.presets === saved.presets && (catalog.default !== "chat" || chatEnabled)) catalog = saved;
+      if (row.id === "chat" && row.source === "system") preferences.rememberChat();
+      if (selectBlank) await selectBlank(row).catch(error => message(saveError(error)));
     } catch (error) {
-      if (!pending.signal.aborted) await load(undefined, saveError(error));
+      if (!pending.signal.aborted && mux.connected) await load(undefined, saveError(error));
     } finally {
       for (const input of alternatives) input.disabled = false;
       roster.removeAttribute("aria-busy");
       selection = undefined;
-      switches();
+      sync();
     }
   }
 
   async function load(openCopy?: string, feedback?: string) {
+    chat.disabled = legacy.disabled = true;
     roster.disabled = true;
     message(t("preset.loading"));
     try {
-      const fresh = await setup.readAgentPresets(true);
-      if (!pending.signal.aborted) render(fresh, openCopy, feedback);
+      await setup.readAgentPresets(true);
+      if (!pending.signal.aborted) {
+        roster.disabled = false;
+        render(setup.presetRoster.getSnapshot(), openCopy, feedback);
+      }
     } catch (error) {
-      if (pending.signal.aborted) return;
-      header.hidden = true;
-      roster.replaceChildren();
+      if (pending.signal.aborted || !mux.connected) return;
+      render(null);
       message([feedback, String(error)].filter(Boolean).join(" "));
     }
   }
 
-  function render(fresh:PresetRoster, openCopy?:string, feedback?:string) {
+  function sync() {
+    if (pending.signal.aborted || selection || roster.disabled) return;
+    const fresh = setup.presetRoster.getSnapshot();
+    if (!fresh) return;
+    if (fresh !== catalog || (fresh.default !== "chat" && chatEnabled !== preferences.store.getSnapshot().chat_enabled)) {
+      render(fresh);
+    } else switches(fresh);
+  }
+
+  function render(fresh:PresetRoster | null, openCopy?:string, feedback?:string) {
     catalog = fresh;
-    header.hidden = false;
-    switches();
     roster.replaceChildren();
+    if (!catalog) {
+      panel.hidePopover();
+      header.hidden = true;
+      return;
+    }
+    chatEnabled = preferences.store.getSnapshot().chat_enabled;
+    chatRow.hidden = !catalog.presets.some(row => row.source === "system" && row.id === "chat");
+    legacyRow.hidden = !catalog.presets.some(row => row.visibility === "legacy");
+    advanced.hidden = chatRow.hidden && legacyRow.hidden;
+    if (advanced.hidden) panel.hidePopover();
+    switches(catalog);
     let list: HTMLUListElement | undefined;
     let source: AgentPresetRow["source"] | undefined;
     let trigger: HTMLButtonElement | undefined;
-    const rows = visibleModes(catalog, profile.chat_enabled);
+    const rows = visibleModes(catalog, chatEnabled);
+    header.hidden = advanced.hidden && !rows.some(row => row.source === "system");
     for (const row of rows) {
       if (!list || row.source !== source) {
         source = row.source;
@@ -175,10 +202,10 @@ export function mountPresetSettingsSection(
       roster.append(create);
     }
     const selected = roster.querySelector<HTMLInputElement>("input:checked");
-    roster.disabled = false;
-    const hidden = !selected && catalog.presets.find(row => row.id === catalog.default);
+    const current = catalog.default;
+    const hidden = !selected && catalog.presets.find(row => row.id === current);
     message(feedback ?? (selected ? "" : hidden ? t("preset.hiddenDefault", {id:hidden.name ?? hidden.id})
-      : catalog.presets.length ? t("preset.notInstalled", {id: catalog.default}) : t("preset.empty")));
+      : catalog.presets.length ? t("preset.notInstalled", {id:current}) : t("preset.empty")));
     if (trigger) {
       trigger.focus();
       trigger.click();
@@ -309,16 +336,22 @@ export function mountPresetSettingsSection(
     return view;
   }
 
-  void load();
-  const stopOwner = hostOwner.subscribe(switches);
-  const unsubscribe = preferences.store.subscribe(() => {
-    const previous = profile;
-    profile = preferences.store.getSnapshot();
-    if (catalog && profile.chat_enabled !== previous.chat_enabled && catalog.default !== "chat") render(catalog);
-    else switches();
-  });
+  function connection(connected: boolean) {
+    if (connected) void load();
+    else {
+      render(null);
+      message(t("status.reconnecting"));
+    }
+  }
+  connection(mux.connected);
+  const stopConnection = mux.onStatusChange(connection);
+  const stopOwner = hostOwner.subscribe(sync);
+  const stopRoster = setup.presetRoster.subscribe(sync);
+  const unsubscribe = preferences.store.subscribe(sync);
   return () => {
+    stopConnection();
     stopOwner();
+    stopRoster();
     unsubscribe();
     pending.abort();
     host.querySelector<HTMLDialogElement>("dialog[open]")?.close();

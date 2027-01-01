@@ -638,7 +638,14 @@ export class SetupController {
     const roster = this.presetRoster.getSnapshot();
     if (roster && !refresh) return Promise.resolve(roster);
     const read = this.mux.call<PresetRoster>(`/api/v2/${CONFIG_API}/agent-presets/list/3/read`, {}).then(value => {
-      if (this.#presetRead === read) this.presetRoster.setState(value);
+      if (this.#presetRead !== read) return value;
+      const current = this.presetRoster.getSnapshot();
+      // Source edits can change the rows independently of the Settings revision.
+      if (current && current.version.scope_id === value.version.scope_id &&
+          current.version.revision > value.version.revision) {
+        value = {...current, presets:value.presets};
+      }
+      this.presetRoster.setState(value);
       return value;
     }).finally(() => {
       if (this.#presetRead === read) this.#presetRead = undefined;
@@ -667,17 +674,25 @@ export class SetupController {
     if (receipt?.id !== request.id) throw new MuxCallError("outcome_unknown", t("preset.uncertain"));
   }
 
+  #applyModeSettings(version: SettingsVersionWire, patch: {default:string} | {legacy_enabled:boolean}) {
+    const roster = this.presetRoster.getSnapshot();
+    if (!roster || roster.version.scope_id !== version.scope_id || roster.version.revision > version.revision) return;
+    if (roster.version.revision === version.revision) return roster;
+    const saved = {...roster, ...patch, version};
+    this.presetRoster.setState(saved);
+    return saved;
+  }
+
   async setDefaultPreset(id: string, expected: SettingsVersionWire) {
     const {scope_id, revision, value} = await changeSettings(this.mux, "rsi.agent-presets", expected, {fields:{default:id}});
-    this.presetRoster.setState(roster => roster && {...roster, default:value.default, version:{scope_id, revision}});
-    return value.default;
+    return this.#applyModeSettings({scope_id, revision}, {default:value.default});
   }
 
   async setLegacy(enabled: boolean, version: SettingsVersionWire) {
     const saved = await this.mux.call<SettingsVersionWire>(
       `/api/v2/${CONFIG_API}/agent-presets/set-legacy/1/mutation`, {enabled, version},
     );
-    this.presetRoster.setState(roster => roster && {...roster, legacy_enabled:enabled, version:saved});
+    this.#applyModeSettings(saved, {legacy_enabled:enabled});
   }
 
   async readProviders(signal?: AbortSignal): Promise<ProvidersSnapshotWire> {
