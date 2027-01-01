@@ -45,7 +45,7 @@ pub(crate) struct Pending {
 pub(crate) async fn prepare(
     state: &State,
     mut request: Request<Incoming>,
-    delivery: &Delivery,
+    delivery: &mut Delivery,
 ) -> Result<(Response<Body>, Pending)> {
     if !matches!(&state.access, Access::Remote { policy, .. } if !policy.secure)
         || request.version() != http::Version::HTTP_11

@@ -64,7 +64,7 @@ fn body(
 pub(crate) async fn handle(
     state: &State,
     request: Request<Incoming>,
-    connection: &Delivery,
+    connection: &mut Delivery,
 ) -> Result<Response<Body>> {
     let handler = state
         .streaming_download

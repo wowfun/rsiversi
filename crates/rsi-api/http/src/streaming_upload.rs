@@ -127,7 +127,7 @@ pub(crate) async fn handle(
     state: &State,
     headers: &HeaderMap,
     mut body: Incoming,
-    connection: &Delivery,
+    connection: &mut Delivery,
 ) -> Result<Response<Body>> {
     let handler = state
         .streaming_upload

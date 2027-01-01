@@ -59,8 +59,11 @@ pass the public Host/Origin policy and the resource's own authorization rules.
 A browser credential is never copied to the application process.
 WebSocket upgrades require the listener's exact Origin and device cookie.
 If the client sends Fetch Metadata, its site must also be same-origin.
-One connection owner holds stream admissions and deadlines until transport
-flush. A finite response retains the same admission and deadline across all
+The request owns its admission until the last response slice drops. Classifying
+a request replaces its handshake permit directly. The last owner hands the
+admission to the connection for release at transport flush. An upgraded
+HTTP/2 stream keeps its own delivery until the socket task ends.
+A finite response retains the same admission and deadline across all
 its body slices. Only subscriptions count outstanding frames to distinguish
 a stalled batch from an idle wait. A completed unclassified response can
 hand its permit directly back to the idle connection. An asset or Session

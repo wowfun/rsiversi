@@ -858,7 +858,7 @@ impl ApplicationUpstream {
         &self,
         state: &State,
         incoming: Request<Incoming>,
-        delivery: &crate::delivery::Delivery,
+        delivery: &mut crate::delivery::Delivery,
         peer: Option<SocketAddr>,
     ) -> Result<Response<Body>> {
         if self.retired.is_cancelled() {

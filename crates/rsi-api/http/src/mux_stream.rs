@@ -54,7 +54,6 @@ pub(crate) struct PendingMux {
     browser_owner: DeviceId,
     guest: Option<(DeviceId, rsi_api_device_api::BrowserDescription)>,
     scratch: rsi_api_protocol::ByteReservation,
-    delivery: Option<Arc<Delivery>>,
 }
 
 fn check_forbidden_headers(headers: &http::HeaderMap) -> Result<()> {
@@ -80,7 +79,7 @@ fn check_forbidden_headers(headers: &http::HeaderMap) -> Result<()> {
 pub(crate) async fn prepare_h1(
     state: &State,
     mut request: Request<Incoming>,
-    delivery: &Delivery,
+    delivery: &mut Delivery,
 ) -> Result<(Response<Body>, PendingMux)> {
     if request.version() != Version::HTTP_11
         || request.method() != Method::GET
@@ -115,7 +114,7 @@ pub(crate) async fn prepare_h1(
 async fn prepare_mux(
     state: &State,
     request: &mut Request<Incoming>,
-    delivery: &Delivery,
+    delivery: &mut Delivery,
 ) -> Result<(PendingMux, http::HeaderValue)> {
     let headers = request.headers();
     let protocol = one(headers, "sec-websocket-protocol")?.ok_or(ApiError::Unauthorized)?;
@@ -143,18 +142,16 @@ async fn prepare_mux(
             browser_owner,
             guest,
             scratch,
-            delivery: None,
         },
         protocol,
     ))
 }
 
 pub(crate) async fn prepare_h2(
-    state: &Arc<State>,
+    state: &State,
     mut request: Request<Incoming>,
-    delivery: Arc<Delivery>,
-    stop: CancellationToken,
-) -> Result<Response<Body>> {
+    delivery: &mut Delivery,
+) -> Result<(Response<Body>, PendingMux)> {
     let is_ws_connect = request.version() == Version::HTTP_2
         && request.method() == Method::CONNECT
         && request
@@ -166,18 +163,13 @@ pub(crate) async fn prepare_h2(
         return Err(ApiError::Unauthorized);
     }
     check_forbidden_headers(request.headers())?;
-    let (mut pending, header_value) = prepare_mux(state, &mut request, &delivery).await?;
-    pending.delivery = Some(delivery);
-    let owner = state.clone();
-    state.execution.spawn_detached(async move {
-        pending.run(owner, stop).await;
-    });
+    let (pending, header_value) = prepare_mux(state, &mut request, delivery).await?;
     let mut response = Response::new(full(Bytes::new()));
     *response.status_mut() = StatusCode::OK;
     response
         .headers_mut()
         .insert("sec-websocket-protocol", header_value);
-    Ok(response)
+    Ok((response, pending))
 }
 
 enum OutPayload {
@@ -280,10 +272,8 @@ impl PendingMux {
             browser_owner,
             guest,
             scratch,
-            delivery,
         } = self;
         let _scratch = scratch;
-        let _delivery = delivery;
         let deadline = state.execution.deadline_after(Duration::from_secs(15));
         let Ok(Ok(upgraded)) = deadline.timeout(upgrade).await else {
             return;

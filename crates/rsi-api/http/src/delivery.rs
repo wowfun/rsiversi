@@ -27,8 +27,8 @@ pub(crate) fn reserve_slot(
         .map_err(|_| rsi_api_protocol::ApiError::Capacity)
 }
 
-// The connection owns each stream until both the last codec slice and the
-// following flush have finished. An upgrade stays admitted until socket close.
+// A delivery keeps its lease through the last codec slice. The connection then
+// owns it until flush, or through socket close for an HTTP/1.1 upgrade.
 enum Admission {
     Handshake(OwnedSemaphorePermit),
     Asset(OwnedSemaphorePermit),
@@ -39,63 +39,59 @@ enum Admission {
 pub(crate) struct Delivery {
     activity: Arc<Activity>,
     id: u64,
+    admission: Option<Admission>,
 }
 
 impl Delivery {
-    pub fn admit(&self, admission: ApiAdmission) {
-        self.replace_admission(Admission::Operation(admission));
+    pub fn admit(&mut self, admission: ApiAdmission) {
+        self.admission = Some(Admission::Operation(admission));
     }
 
-    pub fn admit_asset(&self, pool: &Arc<Semaphore>) -> rsi_api_protocol::Result<()> {
-        self.replace_admission(Admission::Asset(reserve_slot(pool)?));
+    pub fn admit_asset(&mut self, pool: &Arc<Semaphore>) -> rsi_api_protocol::Result<()> {
+        self.admission = Some(Admission::Asset(reserve_slot(pool)?));
         Ok(())
     }
 
-    pub fn admit_mux(&self) {
-        self.replace_admission(Admission::Mux);
-    }
-
-    fn replace_admission(&self, admission: Admission) {
-        let previous = self.update(|stream| std::mem::replace(&mut stream.admission, admission));
-        drop(previous);
+    pub fn admit_mux(&mut self) {
+        self.admission = Some(Admission::Mux);
     }
 
     pub fn upgraded(&self) {
         self.update(|stream| stream.upgraded = true);
     }
 
-    fn update<T>(&self, change: impl FnOnce(&mut StreamDelivery) -> T) -> T {
+    fn update(&self, change: impl FnOnce(&mut StreamDelivery)) {
         let mut state = self.activity.lock();
         let stream = state
             .active
             .get_mut(&self.id)
             .expect("delivery owns its stream");
         let previous = stream.deadline;
-        let result = change(stream);
+        change(stream);
         if stream.deadline != previous {
             self.activity.publish_deadline(&state);
         }
-        result
     }
 
-    pub fn response(self: Arc<Self>, response: http::Response<Body>) -> http::Response<Body> {
+    pub fn response(self, response: http::Response<Body>) -> http::Response<Body> {
         let streaming = response
             .headers()
             .get(http::header::CONTENT_TYPE)
             .is_some_and(|value| value == "text/event-stream");
         self.update(|stream| stream.deadline = Some(delivery_deadline()));
+        let delivery = Arc::new(self);
         response.map(|body| {
             body.map_frame(move |frame| {
                 frame.map_data(|bytes| {
                     if streaming {
-                        self.update(|stream| {
+                        delivery.update(|stream| {
                             *stream.frames.get_or_insert(0) += 1;
                             stream.deadline.get_or_insert_with(delivery_deadline);
                         });
                     }
                     Bytes::from_owner(FrameOwner {
                         bytes,
-                        delivery: self.clone(),
+                        delivery: delivery.clone(),
                         streaming,
                     })
                 })
@@ -113,15 +109,13 @@ impl Drop for Delivery {
     fn drop(&mut self) {
         let mut state = self.activity.lock();
         if state.socket_closed {
-            let retired = state.active.remove(&self.id);
-            drop(state);
-            drop(retired);
+            state.active.remove(&self.id);
         } else {
             state
                 .active
                 .get_mut(&self.id)
                 .expect("delivery owns its stream")
-                .finished = true;
+                .finished = self.admission.take();
             self.activity.flush_pending.store(true, Ordering::Release);
             drop(state);
             self.activity.changed.wake();
@@ -254,12 +248,12 @@ struct ActivityState {
     idle: Option<OwnedSemaphorePermit>,
     socket_closed: bool,
 }
+#[derive(Default)]
 struct StreamDelivery {
-    admission: Admission,
     deadline: Option<tokio::time::Instant>,
     // None covers finite replies and subscriptions awaiting their first frame.
     frames: Option<usize>,
-    finished: bool,
+    finished: Option<Admission>,
     upgraded: bool,
 }
 
@@ -309,7 +303,7 @@ impl Activity {
         });
     }
 
-    pub fn start(self: &Arc<Self>) -> Option<Arc<Delivery>> {
+    pub fn start(self: &Arc<Self>) -> Option<Delivery> {
         let mut state = self.lock();
         if self.closed.is_cancelled() {
             return None;
@@ -321,23 +315,15 @@ impl Activity {
         };
         let id = state.next;
         state.next += 1;
-        state.active.insert(
-            id,
-            StreamDelivery {
-                admission: Admission::Handshake(permit),
-                deadline: None,
-                frames: None,
-                finished: false,
-                upgraded: false,
-            },
-        );
+        state.active.insert(id, StreamDelivery::default());
         if state.active.len() == 1 {
             self.publish_deadline(&state);
         }
-        Some(Arc::new(Delivery {
+        Some(Delivery {
             activity: self.clone(),
             id,
-        }))
+            admission: Some(Admission::Handshake(permit)),
+        })
     }
 
     fn release(&self, close: bool) -> Option<Admission> {
@@ -358,7 +344,7 @@ impl Activity {
         let mut upgrade = None;
         let mut changed = false;
         for (_, stream) in state.active.extract_if(.., |_, stream| {
-            if stream.finished {
+            if stream.finished.is_some() {
                 changed = true;
                 return true;
             }
@@ -367,11 +353,12 @@ impl Activity {
             }
             false
         }) {
+            let admission = stream.finished.expect("extracted completed delivery");
             if stream.upgraded && !close {
-                upgrade = Some(stream.admission);
+                upgrade = Some(admission);
                 continue;
             }
-            match stream.admission {
+            match admission {
                 Admission::Handshake(slot) => permit = Some(slot),
                 Admission::Asset(slot) => drop(slot),
                 Admission::Operation(lease) => released.push(lease),
@@ -483,7 +470,7 @@ mod tests {
 
         let calls = Arc::new(Semaphore::new(2));
         for _ in 0..2 {
-            let other = activity.start().unwrap();
+            let mut other = activity.start().unwrap();
             other.admit(ApiAdmission::new(Arc::new(
                 calls.clone().try_acquire_owned().unwrap(),
             )));
@@ -508,7 +495,7 @@ mod tests {
                 connections.clone(),
                 connections.clone().try_acquire_owned().unwrap(),
             );
-            let delivery = flush.start().unwrap();
+            let mut delivery = flush.start().unwrap();
             if asset {
                 delivery.admit_asset(&slots).unwrap();
             } else {
@@ -547,6 +534,21 @@ mod tests {
     }
 
     #[test]
+    fn closing_a_socket_keeps_the_classified_request_alive_until_the_handler_drops() {
+        let slots = Arc::new(Semaphore::new(1));
+        let activity = Activity::new(slots.clone(), slots.clone().try_acquire_owned().unwrap());
+        let mut request = activity.start().unwrap();
+        let lease = Arc::new(());
+        request.admit(ApiAdmission::new(lease.clone()));
+        assert_eq!(slots.available_permits(), 1);
+        activity.release(true);
+        assert_eq!(Arc::strong_count(&lease), 2);
+        drop(request);
+        assert_eq!(Arc::strong_count(&lease), 1);
+        assert!(activity.lock().active.is_empty());
+    }
+
+    #[test]
     fn exhausted_downloads_leave_the_handshake_admitted_until_flush() {
         let slots = Arc::new(Semaphore::new(0));
         let connections = Arc::new(Semaphore::new(1));
@@ -554,7 +556,7 @@ mod tests {
             connections.clone(),
             connections.clone().try_acquire_owned().unwrap(),
         );
-        let delivery = activity.start().unwrap();
+        let mut delivery = activity.start().unwrap();
         assert!(matches!(
             delivery.admit_asset(&slots),
             Err(rsi_api_protocol::ApiError::Capacity)
@@ -585,7 +587,7 @@ mod tests {
 
     fn start_upgrade(activity: &Arc<Activity>) -> Arc<()> {
         let lease = Arc::new(());
-        let delivery = activity.start().unwrap();
+        let mut delivery = activity.start().unwrap();
         delivery.admit(ApiAdmission::new(lease.clone()));
         delivery.upgraded();
         lease
