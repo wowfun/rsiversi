@@ -17,6 +17,9 @@ h1{font-weight:550;letter-spacing:-1px}small{color:#b2dfd2}</style>
   report.searchParams.set('isolated', String(isolated));
   report.searchParams.set('case', query.get('case'));
   report.searchParams.set('host',query.get('port'));
+  if (query.get('topic') === '\\u793a\\u4f8b' && query.get('note') === 'x'.repeat(3000)) {
+    report.searchParams.set('address', 'intact');
+  }
   try {
     const response = await fetch('http://127.0.0.1:' + query.get('port') + '/guest-probe', {mode:'no-cors'});
     report.searchParams.set('probe', response.type);

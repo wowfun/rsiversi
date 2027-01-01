@@ -46,7 +46,7 @@ chosen command directly to the invoking WebKit view. The document supplies
 no command, clipboard value or selection. The request completes when the
 popup closes. Other platforms reject the operation.
 
-Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v14) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/14">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
+Web and native builds read the owner's explicit wire-contract.json declaration (`rsi.desktop.bridge` v15) and top-frame documents declare `<meta name="rsi-desktop-bridge" content="rsi.desktop.bridge/15">`, invoked exclusively through the native host's top-frame CSPRNG token closure (`window.__RSI_DESKTOP_INVOKE__`).
 Before window creation and listener readiness, Host Web control and Desktop check the descriptor retained with the actual
 Web bundle or reported by its supervised frontend and reject incompatible bundles or clients with an explicit reinstall diagnostic. Each call also checks both the token and protocol version.
 The shared conformance corpus exercises JavaScript encoding and Rust decoding.

@@ -2328,6 +2328,11 @@ async function checkSidebarBrowser(browser, origin, locale) {
     assert.equal(await address.getAttribute("aria-errormessage"),await error.getAttribute("id"));
     assert(await error.isVisible());
     assert.equal(await page.locator(".rsi-browser-frame").count(),0);
+    await address.fill("example.org/"+"页".repeat(2000));
+    await address.press("Enter");
+    assert.match(await error.textContent(),/16 KiB/);
+    assert(await address.evaluate(el => el === document.activeElement));
+    assert.deepEqual(await writes(),[]);
     for (const site of ["one.example","blocked.example"]) {
       await address.fill(site);
       assert(await error.isHidden() && !(await address.getAttribute("aria-invalid")));
@@ -2415,10 +2420,12 @@ async function checkSidebarBrowser(browser, origin, locale) {
     await settled.waitFor();
     const beforeFragment = requests.length;
     const saved = (await writes()).length;
-    const checkpoint = "https://three.example/second#notes-" + "section-".repeat(200);
-    await address.fill(checkpoint);
+    const entered = "https://three.example/页面?q=测试#notes-" + "section-".repeat(400);
+    const checkpoint = new URL(entered).href;
+    await address.fill(entered);
     await address.press("Enter");
     await settled.waitFor();
+    assert.equal(await address.inputValue(),checkpoint);
     await action("reload").click();
     await settled.waitFor();
     assert.deepEqual(requests.slice(beforeFragment),["three.example","three.example"]);

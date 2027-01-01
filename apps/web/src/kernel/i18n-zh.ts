@@ -1353,6 +1353,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "browser.restoreAction": "恢复",
     "browser.startPrompt": "在上方输入 HTTP 或 HTTPS 地址，即可在当前会话旁打开网页。",
     "browser.error.empty": "请输入 HTTP 或 HTTPS 地址。",
+    "browser.error.too-long": "请缩短地址。编码后的网址不能超过 16 KiB。",
     "browser.error.invalid": "请输入有效的 HTTP 或 HTTPS 地址。",
     "browser.error.protocol": "仅支持 HTTP 和 HTTPS 地址；本地文件请使用文件预览。",
     "browser.error.credentials": "不允许包含嵌入凭据的地址。",

@@ -187,7 +187,7 @@ test("browser checkpoints fit every escaped address and ignore oversized records
   saveBrowserCheckpoints([], tabs, storage);
   assert.deepEqual(loadBrowserCheckpoints(undefined, storage), tabs.map(tab => tab.target));
 
-  const oversized = JSON.stringify(["x".repeat(100 * 1024), target.url]);
+  const oversized = JSON.stringify(["x".repeat(MAX_BROWSER_CHECKPOINTS * 2 * MAX_BROWSER_URL_LENGTH), target.url]);
   storage.setItem(BROWSER_CHECKPOINT_STORAGE_KEY, oversized);
   assert.deepEqual(loadBrowserCheckpoints(undefined, storage), []);
   assert.equal(storage.getItem(BROWSER_CHECKPOINT_STORAGE_KEY), oversized);
@@ -211,7 +211,14 @@ test("blocked Web storage leaves the optional browser usable without persistence
 test("guest addresses obey the same origin, link-local and byte rules as Desktop", () => {
   for (const url of cases.allowed) assert.equal(parseBrowserAddress(url,cases.origin).ok,true,url);
   for (const url of cases.blocked) assert.equal(parseBrowserAddress(url,cases.origin).ok,false,url);
-  const max = "https://example.com/".padEnd(2048,"a");
+  for (const [input,url] of cases.entered) {
+    const parsed = parseBrowserAddress(input,cases.origin);
+    assert.equal(parsed.target?.url,url);
+    assert.equal(parsed.target.title,new URL(url).hostname);
+  }
+  const max = "https://example.com/".padEnd(16 * 1024,"a");
   assert.equal(parseBrowserAddress(max,cases.origin).ok,true);
-  assert.equal(parseBrowserAddress(max+"a",cases.origin).ok,false);
+  for (const input of [max+"a", max.slice(0,-2)+" x", max.slice(0,-8)+"中"]) {
+    assert.deepEqual(parseBrowserAddress(input,cases.origin),{ok:false,reason:"too-long"});
+  }
 });

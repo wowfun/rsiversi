@@ -446,7 +446,9 @@ The right-dock `Browser` is independent of restricted Agent browser automation
 can turn it off in More tools. Its `browser.new` shortcut
 defaults to `Mod+T` on Desktop, `Mod+Alt+T` on Windows/macOS Web, and unbound on
 Linux Web. Bare hostnames default to `https://`. Both platforms apply the
-[guest address rules](../../desktop/README.md) before opening a tab. Each tab provides
+[guest address rules](../../desktop/README.md) before opening a tab. Display
+the normalized address after submission. If the encoded address exceeds the
+limit, explain the limit and keep the input available for editing. Each tab provides
 Back, Forward, Reload, Go, Open in system browser and
 [explicit restoration of saved pages](runtime.md). Keep the heading
 and Restore action visible while the user scrolls a saved address by

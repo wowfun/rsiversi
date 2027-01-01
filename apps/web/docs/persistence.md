@@ -195,7 +195,8 @@ Device layout and Files search choices live in browser-local
 - `rsi.web.sidebarBrowserEnabled` stores only explicit Web opt-out (`0`).
   Returning to the default removes that key. Only enabled profiles
   read `rsi.sidebarBrowser.tabs.v1`, an ordered list of up to 24 address
-  strings. Ignore the whole value before parsing if it exceeds the space
+  strings in the same normalized form used for navigation.
+  Ignore the whole value before parsing if it exceeds the space
   for 24 fully escaped [guest addresses](../../desktop/README.md) and
   their JSON delimiters. Restoring checks each address against the current
   application origin, derives its tab label from the hostname and assigns

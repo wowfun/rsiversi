@@ -81,7 +81,13 @@ workspace identity. Its storage partition is keyed by that identity and
 shared only with peers in that workspace. Closing the panel destroys the
 view. The Web address parser and native policy apply the same rules to
 initial URLs, guest navigations, redirects and popup suggestions. Admit
-only HTTP(S) addresses of at most 2,048 ASCII bytes without user information.
+only HTTP(S) addresses without user information. The address field accepts
+international hostnames, paths, queries and fragments. Limit trimmed input
+to 16,384 UTF-16 code units before URL parsing and reject control characters.
+The URL parser converts the hostname to ASCII and percent-encodes Unicode
+text. The resulting address, including scheme, query and fragment, must
+fit in 16 KiB of ASCII. The native guest boundary receives and checks only
+this ASCII form and limits both input and serialized URL to 16 KiB.
 Reject the Host origin, its loopback aliases, unspecified addresses and
 link-local addresses. Loopback is reserved for explicit fixture destinations
 on distinct non-Host ports. Popups never create engine-owned windows.

@@ -2,6 +2,8 @@
 use std::net::IpAddr;
 use url::Url;
 
+const MAX_GUEST_URL_BYTES: usize = 16 * 1024;
+
 fn host(url: &Url) -> &str {
     url.host_str().unwrap_or_default().trim_end_matches('.')
 }
@@ -29,12 +31,15 @@ pub fn is_host_endpoint(origin: &Url, url: &Url) -> bool {
 
 /// Parse an address before initial loading, redirects, history, external opens or popup hints.
 pub fn guest_url(origin: &Url, raw: &str) -> Option<Url> {
-    if raw.len() > 2048 || !raw.is_ascii() || raw.bytes().any(|byte| byte.is_ascii_control()) {
+    if raw.len() > MAX_GUEST_URL_BYTES
+        || !raw.is_ascii()
+        || raw.bytes().any(|byte| byte.is_ascii_control())
+    {
         return None;
     }
     let url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
-        || url.as_str().len() > 2048
+        || url.as_str().len() > MAX_GUEST_URL_BYTES
         || !url.username().is_empty()
         || url.password().is_some()
     {
@@ -74,6 +79,7 @@ mod tests {
     struct Corpus {
         origin: String,
         allowed: Vec<String>,
+        entered: Vec<[String; 2]>,
         blocked: Vec<String>,
     }
 
@@ -87,10 +93,18 @@ mod tests {
         for raw in cases.blocked {
             assert!(guest_url(&origin, &raw).is_none(), "{raw}");
         }
+        for [input, encoded] in cases.entered {
+            assert!(guest_url(&origin, &input).is_none());
+            assert_eq!(guest_url(&origin, &encoded).unwrap().as_str(), encoded);
+        }
         let mut limit = String::from("https://example.com/");
-        limit.push_str(&"a".repeat(2048 - limit.len()));
+        limit.push_str(&"a".repeat(16 * 1024 - limit.len()));
         assert!(guest_url(&origin, &limit).is_some());
         limit.push('x');
+        assert!(guest_url(&origin, &limit).is_none());
+        // An interior space expands to three bytes even when the input fits.
+        limit.truncate(limit.len() - 3);
+        limit.push_str(" x");
         assert!(guest_url(&origin, &limit).is_none());
         assert!(is_host_endpoint(
             &origin,

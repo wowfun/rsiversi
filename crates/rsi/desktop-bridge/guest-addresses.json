@@ -9,6 +9,10 @@
     "https://192.168.10.12:5443/",
     "https://[2001:db8::1]/"
   ],
+  "entered": [
+    ["https://example.com/中文", "https://example.com/%E4%B8%AD%E6%96%87"],
+    ["https://例子.测试/网页?q=测试#内容", "https://xn--fsqu00a.xn--0zwm56d/%E7%BD%91%E9%A1%B5?q=%E6%B5%8B%E8%AF%95#%E5%86%85%E5%AE%B9"]
+  ],
   "blocked": [
     "http://127.0.0.1:8787/document/",
     "http://127.1:8787/",
@@ -31,7 +35,6 @@
     "https://[::ffff:169.254.1.2]/",
     "https://u:p@example.com/",
     "http://user@example.com/",
-    "https://example.com/中文",
     "https://bad\nname.example/",
     "file:///tmp/test",
     "data:text/html,test",

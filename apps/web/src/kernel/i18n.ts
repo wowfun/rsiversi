@@ -1358,6 +1358,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "browser.restoreAction": "Restore",
     "browser.startPrompt": "Enter an HTTP or HTTPS URL above to open a page beside this session.",
     "browser.error.empty": "Enter an HTTP or HTTPS address.",
+    "browser.error.too-long": "Shorten the address. Encoded URLs can be up to 16 KiB.",
     "browser.error.invalid": "Enter a valid HTTP or HTTPS address.",
     "browser.error.protocol": "Only HTTP and HTTPS addresses are supported. Local files open in Files preview.",
     "browser.error.credentials": "Addresses with embedded credentials are not allowed.",

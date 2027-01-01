@@ -35,6 +35,9 @@ export async function inspectBrowser({protocol, port}) {
         }
         const redirect = query.get("redirect");
         if (name === "guards" && redirect !== "blocked") throw new Error("Host navigation escaped guest");
+        if (name === "initial" && query.get("address") !== "intact") {
+          throw new Error("The guest did not receive the complete normalized address");
+        }
         return {name, previous:expected, isolated:true, probe:query.get("probe"),redirect};
       }
       await new Promise(resolve => setTimeout(resolve, 30));
@@ -83,7 +86,7 @@ export async function inspectBrowser({protocol, port}) {
       window.popupHints.push(event.detail.url);
     },{capture:true});
     const input = document.querySelector(".rsi-browser-address");
-    input.value = address("initial");
+    input.value = address("initial") + "&topic=示例&note=" + "x".repeat(3000);
     input.form.requestSubmit();
     reports.push(await check("initial","empty"));
     input.value = address("visible");

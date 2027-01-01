@@ -2,12 +2,13 @@
 
 import type { BrowserTarget } from "../../kernel/dockkit.ts";
 
-export const MAX_BROWSER_URL_LENGTH = 2_048;
+export const MAX_BROWSER_URL_LENGTH = 16 * 1024;
 export const WEB_BROWSER_ENABLED_STORAGE_KEY = "rsi.web.sidebarBrowserEnabled";
 
 export type BrowserAddressFailure =
   | "empty"
   | "invalid"
+  | "too-long"
   | "protocol"
   | "credentials"
   | "application-origin";
@@ -47,7 +48,8 @@ export function parseBrowserAddress(
 ): BrowserAddressResult {
   const trimmed = input.trim();
   if (trimmed === "") return { ok: false, reason: "empty" };
-  if (trimmed.length > MAX_BROWSER_URL_LENGTH || /[^\x20-\x7e]/u.test(trimmed)) return { ok: false, reason: "invalid" };
+  if (trimmed.length > MAX_BROWSER_URL_LENGTH) return { ok: false, reason: "too-long" };
+  if (/[\x00-\x1f\x7f-\x9f]/u.test(trimmed)) return { ok: false, reason: "invalid" };
   const explicitScheme = /^[A-Za-z][A-Za-z\d+.-]*:(?!\d+(?:[/?#]|$))/u.test(trimmed);
   const candidate = explicitScheme ? trimmed : `https://${trimmed}`;
   const url = URL.parse(candidate);
@@ -56,7 +58,7 @@ export function parseBrowserAddress(
     return { ok: false, reason: "credentials" };
   }
   if (url.protocol === "https:" || url.protocol === "http:") {
-    if (url.href.length > MAX_BROWSER_URL_LENGTH) return {ok:false,reason:"invalid"};
+    if (url.href.length > MAX_BROWSER_URL_LENGTH) return { ok: false, reason: "too-long" };
     if (deniedAddress(url,applicationOrigin)) return {ok:false,reason:"application-origin"};
     return {
       ok: true,
