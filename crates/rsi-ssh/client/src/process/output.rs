@@ -151,7 +151,7 @@ pub(super) struct Lossless {
 #[derive(Debug)]
 struct LosslessState {
     input: ReceiveStream,
-    pending: VecDeque<u8>,
+    pending: std::vec::IntoIter<u8>,
     eof: bool,
     error: Option<ProcessError>,
 }
@@ -160,7 +160,7 @@ impl Lossless {
         Arc::new(Self {
             inner: tokio::sync::Mutex::new(LosslessState {
                 input,
-                pending: VecDeque::new(),
+                pending: std::vec::IntoIter::default(),
                 eof: false,
                 error: None,
             }),
@@ -175,17 +175,18 @@ impl Lossless {
         if let Some(error) = &inner.error {
             return Err(error.clone());
         }
-        if inner.pending.is_empty() && !inner.eof {
+        if inner.pending.as_slice().is_empty() && !inner.eof {
             let Ok(Some(chunk)) = inner.input.next().await else {
                 inner.error = Some(ProcessError::OutcomeUnknown);
                 return Err(ProcessError::OutcomeUnknown);
             };
-            match chunk.bytes.split_first() {
-                Some((&0, bytes)) if !bytes.is_empty() || chunk.eof => {
-                    inner.pending.extend(bytes);
+            let mut bytes = chunk.bytes.into_iter();
+            match bytes.next() {
+                Some(0) if !bytes.as_slice().is_empty() || chunk.eof => {
+                    inner.pending = bytes;
                     inner.eof = chunk.eof;
                 }
-                Some((&1, bytes)) if bytes.is_empty() && chunk.eof => {
+                Some(1) if bytes.as_slice().is_empty() && chunk.eof => {
                     let error = ProcessError::Io("target byte stream failed".into());
                     inner.error = Some(error.clone());
                     return Err(error);
@@ -197,11 +198,14 @@ impl Lossless {
                 }
             }
         }
-        let length = inner.pending.len().min(maximum);
-        let bytes = inner.pending.drain(..length).collect();
-        Ok(DuplexRead {
-            bytes,
-            eof: inner.eof && inner.pending.is_empty(),
-        })
+        if inner.pending.len() <= maximum {
+            return Ok(DuplexRead {
+                bytes: std::mem::take(&mut inner.pending).collect(),
+                eof: inner.eof,
+            });
+        }
+        let bytes = inner.pending.as_slice()[..maximum].to_vec();
+        inner.pending.nth(maximum - 1);
+        Ok(DuplexRead { bytes, eof: false })
     }
 }

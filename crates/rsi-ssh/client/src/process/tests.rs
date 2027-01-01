@@ -357,3 +357,54 @@ async fn termination_saturation_keeps_the_original_deadline_and_retires_epoch() 
     );
     helper.close();
 }
+
+#[tokio::test]
+async fn lossless_reads_split_the_final_frame_without_consuming_the_next_prefix() {
+    let (client, helper, _incoming) = pair();
+    let id = StreamId::new(5, 1).unwrap();
+    let mut sender = helper.open_sender(id).unwrap();
+    let output = output::Lossless::new(client.transport.open_receiver(id).unwrap(), client);
+    sender.send(vec![0, 1, 0, 255], false).await.unwrap();
+    sender.send(vec![0, 2, 3, 4], true).await.unwrap();
+    assert!(matches!(
+        output.read(0).await,
+        Err(ProcessError::InvalidInput(_))
+    ));
+    for (maximum, expected, eof) in [
+        (1, &[1][..], false),
+        (8, &[0, 255], false),
+        (2, &[2, 3], false),
+        (1, &[4], true),
+        (4, &[], true),
+    ] {
+        let page = output.read(maximum).await.unwrap();
+        assert_eq!(page.bytes, expected);
+        assert_eq!(page.eof, eof);
+    }
+}
+
+#[tokio::test]
+async fn lossless_end_distinguishes_clean_eof_stream_error_and_protocol_failure() {
+    for (packet, eof) in [
+        (vec![0], true),
+        (vec![1], true),
+        (vec![1, 0], true),
+        (vec![0], false),
+    ] {
+        let (client, helper, _incoming) = pair();
+        let id = StreamId::new(4, 2).unwrap();
+        let mut sender = helper.open_sender(id).unwrap();
+        let output =
+            output::Lossless::new(client.transport.open_receiver(id).unwrap(), client.clone());
+        sender.send(packet.clone(), eof).await.unwrap();
+        for _ in 0..2 {
+            let read = output.read(16).await;
+            match (packet.as_slice(), eof) {
+                ([0], true) => assert!(read.is_ok_and(|page| page.bytes.is_empty() && page.eof)),
+                ([1], true) => assert!(matches!(read, Err(ProcessError::Io(_)))),
+                _ => assert_eq!(read, Err(ProcessError::OutcomeUnknown)),
+            }
+        }
+        assert_eq!(client.is_closed(), !eof || packet.len() != 1);
+    }
+}
