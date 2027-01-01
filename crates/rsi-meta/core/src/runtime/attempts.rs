@@ -44,11 +44,57 @@ pub(super) fn unwatch<S: Eq + Hash>(
     }
 }
 
+impl FiberData {
+    pub(super) fn replace_attempt(
+        &mut self,
+        state: &mut RuntimeState,
+        fiber: &Fiber,
+        next: PreparedAttempt,
+    ) -> (Option<PreparedAttempt>, Option<Box<PreparedAttempt>>) {
+        if self.active.is_some() {
+            return (None, self.replacement.replace(Box::new(next)));
+        }
+        let previous = self.install_attempt(state, fiber, next);
+        if matches!(self.state, FiberState::Failed(_)) {
+            self.state = FiberState::Pending(PendingReport::default());
+        }
+        (Some(previous), self.replacement.take())
+    }
+
+    fn install_attempt(
+        &mut self,
+        state: &mut RuntimeState,
+        fiber: &Fiber,
+        next: PreparedAttempt,
+    ) -> PreparedAttempt {
+        let previous = self
+            .attempt
+            .as_mut()
+            .expect("registered Fiber retains its prepared attempt");
+        replace_watchers(
+            &mut state.dependents,
+            fiber.id,
+            &previous.requirements,
+            &next.requirements,
+            |req| &req.key,
+            |key| fiber.base_context.service_slot(key),
+        );
+        replace_watchers(
+            &mut state.local_dependents,
+            fiber.id,
+            &previous.local_requirements,
+            &next.local_requirements,
+            |req| req.contract,
+            |contract| fiber.base_context.local_slot(contract),
+        );
+        std::mem::replace(previous, next)
+    }
+}
+
 enum Reconcile {
     Done,
     Activate(Result<generation_activation::Loading>),
     Prepare { replacing: bool },
-    Promote,
     Reconfigure,
 }
 
@@ -94,10 +140,6 @@ impl Runtime {
                     };
                     return self.rollback_activation(fiber, error).await;
                 }
-                Reconcile::Promote => {
-                    self.promote_replacement_attempt(fiber);
-                    continue;
-                }
                 Reconcile::Reconfigure => "reconfiguration",
                 Reconcile::Prepare { replacing } => {
                     match self.refresh_consumed_attempt(fiber).await {
@@ -123,12 +165,13 @@ impl Runtime {
                 )));
                 return;
             }
-            self.promote_replacement_attempt(fiber);
         }
     }
 
     fn next_reconciliation(&self, fiber: &Arc<Fiber>) -> Reconcile {
-        let state = self.inner.state.lock().expect("runtime state poisoned");
+        // Drop the old attempt after both guards, including on a pending result.
+        let _retired;
+        let mut state = self.inner.state.lock().expect("runtime state poisoned");
         let mut data = fiber.data.lock().expect("fiber state poisoned");
         if fiber.disposal_started() {
             return Reconcile::Done;
@@ -142,9 +185,8 @@ impl Runtime {
                 Reconcile::Prepare { replacing: true }
             };
         }
-        if data.replacement.is_some() {
-            // Cancellation can retire a Loading generation before promotion.
-            return Reconcile::Promote;
+        if let Some(next) = data.replacement.take() {
+            _retired = data.install_attempt(&mut state, fiber, *next);
         }
         let attempt = data
             .attempt
@@ -191,55 +233,6 @@ impl Runtime {
         Reconcile::Activate(self.install_loading(fiber, state, data, portable, local_bindings))
     }
 
-    pub(super) fn replace_dependent_requirements(
-        state: &mut RuntimeState,
-        fiber: &Fiber,
-        previous: &PreparedAttempt,
-        next: &PreparedAttempt,
-    ) {
-        replace_watchers(
-            &mut state.dependents,
-            fiber.id,
-            &previous.requirements,
-            &next.requirements,
-            |req| &req.key,
-            |key| fiber.base_context.service_slot(key),
-        );
-        replace_watchers(
-            &mut state.local_dependents,
-            fiber.id,
-            &previous.local_requirements,
-            &next.local_requirements,
-            |req| req.contract,
-            |contract| fiber.base_context.local_slot(contract),
-        );
-    }
-
-    pub(super) fn promote_replacement_attempt(&self, fiber: &Fiber) {
-        let previous = {
-            let mut state = self.inner.state.lock().expect("runtime state poisoned");
-            let mut data = fiber.data.lock().expect("fiber state poisoned");
-            let Some(next) = data.replacement.take() else {
-                return;
-            };
-            let previous = data
-                .attempt
-                .replace(next)
-                .expect("registered Fiber retains its current prepared attempt");
-            Runtime::replace_dependent_requirements(
-                &mut state,
-                fiber,
-                &previous,
-                data.attempt
-                    .as_ref()
-                    .expect("replacement attempt was promoted"),
-            );
-            previous
-        };
-        drop(previous);
-    }
-
-    #[allow(clippy::too_many_lines)] // Admission, blocking preparation, and fenced installation are one attempt transaction.
     pub(super) async fn refresh_consumed_attempt(
         &self,
         fiber: &Arc<Fiber>,
@@ -299,8 +292,7 @@ impl Runtime {
                 ));
             }
         };
-        let mut incoming = Some(prepared);
-        let (accepted, retired) = {
+        let retired = {
             let mut state = self.inner.state.lock().expect("runtime state poisoned");
             let mut data = fiber.data.lock().expect("fiber state poisoned");
             let current = data
@@ -314,38 +306,16 @@ impl Runtime {
                     .as_ref()
                     .is_none_or(|desired| desired.revision != desired_revision)
             {
-                (false, incoming.take())
-            } else if data.active.is_some() {
-                let previous = data.replacement.replace(
-                    incoming
-                        .take()
-                        .expect("fresh attempt is installed at most once"),
-                );
-                (true, previous)
-            } else {
-                let previous = data
-                    .attempt
-                    .replace(
-                        incoming
-                            .take()
-                            .expect("fresh attempt is installed at most once"),
-                    )
-                    .expect("registered Fiber retains its previous attempt");
-                Runtime::replace_dependent_requirements(
-                    &mut state,
-                    fiber,
-                    &previous,
-                    data.attempt.as_ref().expect("fresh attempt was installed"),
-                );
-                if matches!(data.state, FiberState::Failed(_)) {
-                    data.state = FiberState::Pending(PendingReport::default());
-                }
-                fiber.publish_snapshot(&data);
-                (true, Some(previous))
+                return Ok(false);
             }
+            let retired = data.replace_attempt(&mut state, fiber, prepared);
+            if data.active.is_none() {
+                fiber.publish_snapshot(&data);
+            }
+            retired
         };
         drop(retired);
-        Ok(accepted)
+        Ok(true)
     }
 
     async fn settle_replacement_preparation_failure(

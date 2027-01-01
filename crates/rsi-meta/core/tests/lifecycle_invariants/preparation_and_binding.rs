@@ -1010,6 +1010,11 @@ async fn replacement_preparation_retains_the_active_generation_and_accounts_both
     assert!(matches!(replaced.state, FiberState::Active));
     assert_ne!(replaced.generation, active.generation);
     assert_eq!(cleanups.load(Ordering::Acquire), 1);
+    assert_eq!(
+        runtime.resource_snapshot().retained_plugin_bytes.current,
+        retained_before,
+        "only the equal-sized replacement remains charged after promotion"
+    );
 
     assert!(fiber.dispose().await.is_clean());
     assert_eq!(cleanups.load(Ordering::Acquire), 2);

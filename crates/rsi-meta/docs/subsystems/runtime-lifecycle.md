@@ -157,10 +157,14 @@ generation. While staging, the old desired value and active attempt coexist with
 the replacement desired value and prepared attempt, and every distinct retained
 allocation and requirement edge remains charged to its owner. Preparation or
 reservation failure discards only the replacement and leaves the old revision,
-watchers, and Active generation unchanged. Installation replaces the desired
-revision, pending attempt and requirement watchers under the same registry
-and Fiber guards that cancel an obsolete loading attempt and register the
-reconfiguration ticket. Stale requirement slots can no longer wake the Fiber. A Fiber's isolation is fixed. Watchers
+watchers, and Active generation unchanged. Installing a desired revision
+and registering the reconfiguration ticket share the registry and Fiber
+guards with cancellation of an obsolete loading attempt. A Fiber with a
+generation keeps its current watchers and stages the replacement separately
+only until retirement. Reconciliation promotes it and updates watchers under
+the guards that resolve the new bindings. A Fiber without a generation swaps
+its pending attempt and watchers immediately. Superseded attempts are
+released outside both guards. A Fiber's isolation is fixed. Watchers
 follow changes of Portable service keys and nominal Local contract identities.
 Retaining a watcher never reuses a binding decision. Each new attempt resolves
 the exact contract and version, including when only the version changed.

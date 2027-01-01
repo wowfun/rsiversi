@@ -688,26 +688,7 @@ impl FiberHandle {
                     }
                     data.target_revision = desired.revision;
                     let retired_desired = data.desired.replace(desired);
-                    let retired_attempts = if data.active.is_some() {
-                        (None, data.replacement.replace(attempt))
-                    } else {
-                        let previous = data
-                            .attempt
-                            .replace(attempt)
-                            .expect("registered Fiber retains its prepared attempt");
-                        Runtime::replace_dependent_requirements(
-                            &mut state,
-                            fiber,
-                            &previous,
-                            data.attempt
-                                .as_ref()
-                                .expect("replacement attempt was installed"),
-                        );
-                        (Some(previous), data.replacement.take())
-                    };
-                    if matches!(data.state, FiberState::Failed(_)) && data.active.is_none() {
-                        data.state = FiberState::Pending(PendingReport::default());
-                    }
+                    let retired_attempts = data.replace_attempt(&mut state, fiber, attempt);
                     fiber.publish_snapshot(&data);
                     let (ticket, action) = state.queue_reconfiguration(fiber.id, &data);
                     ((retired_desired, retired_attempts), ticket, action)

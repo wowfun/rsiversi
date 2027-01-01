@@ -188,7 +188,7 @@ async fn apply_and_replacement_share_admission_guards_and_consume_completed_tick
         "the parent guard replaces the root allocation guard"
     );
     assert!(
-        replacement_locks <= 25,
+        replacement_locks <= 16,
         "replacement took {replacement_locks} locks, initial application {fresh_locks}"
     );
     assert!(

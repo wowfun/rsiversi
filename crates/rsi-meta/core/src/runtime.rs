@@ -197,7 +197,7 @@ struct FiberData {
     factory: Option<RetainedFactory>,
     desired: Option<DesiredConfig>,
     attempt: Option<PreparedAttempt>,
-    replacement: Option<PreparedAttempt>,
+    replacement: Option<Box<PreparedAttempt>>,
     fiber_reservation: Option<FiberReservation>,
     target_revision: u64,
     generation: FiberGeneration,
