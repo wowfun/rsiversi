@@ -3495,8 +3495,12 @@ row to it with the same output subscription. When Tasks was the only
 visible view, closing it releases the stream. A panel revealed by the
 wider layout starts with the row collapsed.
 Live jobs appear first. Finished jobs share a disclosure that starts
-folded while work is running. An empty roster occupies no space. A visible
-job shows the description or command and elapsed time up to now or
+folded while work is running. When the job being read finishes with
+retained output, keep its preview open inside that group, even if another
+job is still running. Keep focus in the row and return it to the heading
+when Stop disappears. When the roster grows, keep the selected job
+visible through automatic folding. Explicitly hiding that row releases
+its preview. An empty roster occupies no space. A visible job shows the description or command and elapsed time up to now or
 settlement. Hover or focus shows the command in a separate monospace block,
 preserving line breaks and indentation, with status below. Elapsed time stays
 on the row. For a job with output, the heading and its chevron form

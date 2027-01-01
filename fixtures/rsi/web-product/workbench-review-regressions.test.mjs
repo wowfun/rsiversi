@@ -30907,7 +30907,61 @@ async function checkPanelJobs(context, origin, locale) {
     await region.waitFor({state:'detached'});
     assert.equal(await page.evaluate(() => [...window.__E2E__.streams.values()].filter(s => s.path.includes('/session/job-output/')).length),0);
     await page.locator('[data-action=toggle-session-panel]').click();
+    await panel.waitFor();
+    await checkRetainedJob(page,region,locale);
   } finally { await page.close(); }
+}
+
+async function checkRetainedJob(page,region,locale) {
+  const publish = (status,more = 0) => page.evaluate(({status,more}) => {
+    const env = window.__E2E__;
+    const stream = [...env.streams.values()].find(s => s.path.endsWith('/session/surface-observe/11/stream') && s.req.input.records);
+    const running = {id:"docs",origin:"build-docs",name:"Build docs",status:"running",
+      started_ms:env.started,finished_ms:null,output_retained:false};
+    const watched = {...running,id:"check",origin:"run-check",name:"Check docs",status,
+      finished_ms:status === "running" ? null : env.started + 70000,output_retained:true};
+    const newer = Array.from({length:more},(_,i) => ({...watched,id:"test"+i,
+      origin:"run-test"+i,name:"Test "+i,finished_ms:env.started+70001+i}));
+    stream.handlers.onItem({target:stream.req.target,source:"background_jobs",body:[watched,running,...newer]});
+  },{status,more});
+  await publish("running");
+  const watched = region.locator('.rsi-task-row').filter({hasText:"Check docs"});
+  const heading = watched.locator(".rsi-job-heading");
+  await heading.press("Enter");
+  const preview = await watched.locator(".rsi-job-output").elementHandle();
+  const stop = watched.locator(".rsi-job-stop");
+  await stop.press("Enter");
+  assert.equal(await stop.getAttribute("data-armed"),"");
+  await page.evaluate(() => {
+    const env=window.__E2E__;
+    const stream=env.watchedOutput=[...env.streams.values()].find(s=>s.path.includes("/session/job-output/"));
+    stream.handlers.onItem({target:stream.req.target,body:{status:"running",
+      stdout:{base64:btoa("building"),truncated:false},stderr:{base64:"",truncated:false}}});
+  });
+  await publish("completed");
+  assert(await preview.evaluate(el=>el.isConnected),"settlement while another job runs must keep the preview");
+  assert(await heading.evaluate(el=>el===document.activeElement),"focus returns to the settled heading");
+  assert.equal(await stop.count(),0);
+  assert.equal(await heading.getAttribute("aria-expanded"),"true");
+  const streams = () => page.evaluate(()=>[...window.__E2E__.streams.values()]
+    .filter(s=>s.path.includes("/session/job-output/")).map(s=>s===window.__E2E__.watchedOutput));
+  assert.deepEqual(await streams(),[true]);
+  await page.evaluate(() => {
+    const stream=window.__E2E__.watchedOutput;
+    stream.handlers.onItem({target:stream.req.target,body:{status:"completed",
+      stdout:{base64:btoa("docs checked"),truncated:false},stderr:{base64:"",truncated:false}}});
+  });
+  await watched.getByText("docs checked",{exact:true}).waitFor();
+  if (process.env.RSI_WEB_REPORT) await region.screenshot({
+    path:join(process.env.RSI_WEB_REPORT,"jobs-retained-"+locale+".png")});
+  await publish("completed",10);
+  assert(await preview.evaluate(el=>el.isConnected),"folding a large roster keeps the selected output");
+  assert.deepEqual(await streams(),[true]);
+  await region.locator("summary").click();
+  await preview.waitForElementState("hidden");
+  await publish("completed");
+  assert.deepEqual(await streams(),[]);
+  assert(!await region.locator("details").evaluate(el=>el.open));
 }
 
 async function checkSectionOrder(context, origin, locale) {

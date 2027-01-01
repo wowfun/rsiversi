@@ -811,7 +811,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
     showJobs(next) {
       if (!next && !jobs) return;
       jobs = next;
-      if (next) {
+      if (next && next.region.parentNode !== sections) {
         next.region.dataset.panelSection = "background-jobs";
         ordered.append(next.region, t("tasks.jobs"));
       }

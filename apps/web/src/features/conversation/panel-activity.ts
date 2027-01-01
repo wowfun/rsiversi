@@ -44,6 +44,11 @@ export function panelHeading(section: HTMLElement, id: string, onToggle?: (colla
 export function placePanelRow(list: HTMLElement, row: HTMLElement, cursor: ChildNode | null) {
   // Leave a displaced row for its own move or removal, keeping its successors in place.
   if (row === cursor || row === cursor?.nextSibling) return row.nextSibling;
+  movePanelRow(list, row, cursor);
+  return cursor;
+}
+
+export function movePanelRow(list: HTMLElement, row: HTMLElement, cursor: ChildNode | null) {
   const active = row.parentNode && row.ownerDocument.activeElement;
   const focus = active && row.contains(active) ? active as HTMLElement : null;
   if (row.parentNode && list.moveBefore) {
@@ -53,7 +58,6 @@ export function placePanelRow(list: HTMLElement, row: HTMLElement, cursor: Child
     list.insertBefore(row, cursor);
     focus?.focus();
   }
-  return cursor;
 }
 
 export const ACTIVE_ROW_LIMIT = 4;

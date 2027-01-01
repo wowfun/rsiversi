@@ -2,7 +2,7 @@ import { isActiveJob, type Job, type SessionObservations } from "../models/sessi
 import { t } from "../kernel/i18n.ts";
 import type { MuxClient } from "../kernel/mux-client.ts";
 import { observeJobOutput } from "../features/conversation/job-output.ts";
-import { activityStatusIcon, ACTIVE_ROW_LIMIT, createPanelDetails, panelHeading } from "../features/conversation/panel-activity.ts";
+import { activityStatusIcon, ACTIVE_ROW_LIMIT, createPanelDetails, movePanelRow, panelHeading } from "../features/conversation/panel-activity.ts";
 import { durationLabel } from "../primitives/duration.ts";
 import { icon } from "../primitives/icon.ts";
 import type { CopyText } from "../primitives/copy-button.ts";
@@ -199,8 +199,11 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
         row.node.insertBefore(button, row.heading.nextSibling);
         row.stop = button;
       }
-      row.stop.title = t("tasks.stopJob");
-      row.stop.setAttribute("aria-label", t("tasks.stopNamedJob", { name }));
+      const label = t("tasks.stopNamedJob", { name });
+      if (row.stop.ariaLabel !== label) {
+        row.stop.title = t("tasks.stopJob");
+        row.stop.ariaLabel = label;
+      }
     } else if (row.stop) {
       if (armed === row.stop) disarm();
       const focused = doc.activeElement === row.stop;
@@ -220,26 +223,31 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     parent.append(list, more);
     let expanded = false;
     let rows: Job[] = [];
-    function render() {
+    function render(keepSelection = true) {
       const visible = parent !== finished || finished.open;
       const limit = folded === undefined ? 5 : ACTIVE_ROW_LIMIT;
       const folds = folded === undefined ? rows.length > 6 : folded && rows.length > limit;
-      more.hidden = !visible || !folds;
+      if (visible && folds && !expanded && keepSelection && selected) {
+        const {id,origin} = selected.job;
+        expanded = rows.findIndex(job => job.id === id && job.origin === origin) >= limit;
+      }
+      more.toggleAttribute("hidden", !visible || !folds);
       const end = !visible ? 0 : folds && !expanded ? limit : rows.length;
       for (let index = 0; index < end; index++) {
         const row = jobRow(rows[index]!);
         const current = list.children.item(index);
-        if (current !== row) list.insertBefore(row, current);
+        if (current !== row) movePanelRow(list, row, current);
       }
       while (list.children.length > end) list.lastElementChild!.remove();
       if (folds) {
-        more.textContent = expanded ? t("tasks.lessJobs") : t("tasks.moreJobs", { count: rows.length - limit });
-        more.setAttribute("aria-expanded", String(expanded));
+        const label = expanded ? t("tasks.lessJobs") : t("tasks.moreJobs", { count: rows.length - limit });
+        if (more.textContent !== label) more.textContent = label;
+        if (more.ariaExpanded !== String(expanded)) more.ariaExpanded = String(expanded);
       }
     }
     more.onclick = () => {
       expanded = !expanded;
-      render();
+      render(false);
       releaseHidden();
     };
     if (parent === finished) {
@@ -265,7 +273,8 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
   let timer: ReturnType<typeof setInterval> | undefined;
   function showElapsed({ job, elapsed }: Row, now: number) {
     const seconds = Math.max(0, Math.floor((now - job.started_ms) / 1000));
-    elapsed.textContent = durationLabel(seconds);
+    const label = durationLabel(seconds);
+    if (elapsed.textContent !== label) elapsed.textContent = label;
   }
   function tick() {
     const now = Date.now();
@@ -306,16 +315,21 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
     }
     const settled = snapshot?.finished ?? [];
     const firstFinished = finished.hidden;
-    finished.hidden = !settled.length;
-    if (firstFinished && settled.length) finished.open = !activeJobs.length;
-    summary.textContent = t("tasks.finishedJobs", { count: settled.length });
+    finished.toggleAttribute("hidden", !settled.length);
+    const watching = selected?.job;
+    if (watching && isActiveJob(watching.status) && settled.some(job =>
+      job.id === watching.id && job.origin === watching.origin && job.output_retained)) {
+      finished.open = true;
+    } else if (firstFinished && settled.length) finished.open = !activeJobs.length;
+    const label = t("tasks.finishedJobs", { count: settled.length });
+    if (summary.textContent !== label) summary.textContent = label;
     const collapsed = region.hasAttribute("data-section-collapsed");
-    setActive(collapsed ? [] : activeJobs);
+    // Move a settled row into its new group before trimming the active list.
     setFinished(collapsed ? [] : settled);
+    setActive(collapsed ? [] : activeJobs);
     releaseHidden();
-    region.hidden = !snapshot?.error && !activeJobs.length && !settled.length;
-    region.setAttribute("aria-busy", String(snapshot === null));
-    retry.hidden = !snapshot?.error;
+    region.toggleAttribute("hidden", !snapshot?.error && !activeJobs.length && !settled.length);
+    retry.toggleAttribute("hidden", !snapshot?.error);
     if (snapshot?.error) notice.textContent = snapshot.error;
     if (!collapsed && activeJobs.some(job => job.status === "running" && job.origin)) roster.requestOwner();
   }
@@ -342,7 +356,7 @@ export function createBackgroundJobs(doc: Document, mux: MuxClient, roster: Sess
         title.replaceWith(panelHead);
       }
       folded = next;
-      if (folded) finished.open = false;
+      if (folded && !selected) finished.open = false;
       refresh();
     },
     dispose() {
