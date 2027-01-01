@@ -1226,15 +1226,21 @@ button.rsi-connection:hover { background: var(--rsi-hover-bg); }
   .rsi-session-scroll .rsi-row-action:not(.is-pinned) { display: none; }
 }
 @media (hover: hover) {
-  .rsi-session-list li:not(:hover, :focus-within, .is-menu-open, :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])) :is(.rsi-row-action:not(.is-pinned), [data-slot="sidebar.workspaces.session.row.action"] button),
-  .rsi-session-flat-row:not(:hover, :focus-within, .is-menu-open) :is(.rsi-row-action:not(.is-pinned), [data-slot="sidebar.workspaces.session.row.action"] button) {
+  :is(.rsi-session-list li, .rsi-session-flat-row):not(
+    :hover, .is-menu-open, :focus-within:not(:has(> .rsi-session-item[data-rsi-pointer-focus])),
+    :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])
+  ) :is(.rsi-row-action:not(.is-pinned), [data-slot="sidebar.workspaces.session.row.action"] button) {
     width: 0; height: 0; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0;
     opacity: 0; overflow: hidden; pointer-events: none;
   }
 }
 @media (hover: hover) and (pointer: fine) {
-  :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, .is-menu-open, :has(button[aria-expanded="true"])) [data-slot="sidebar.session.row.trailing"],
-  :is(.rsi-session-list li, .rsi-session-flat-row):is(:hover, :focus-within, .is-menu-open, :has(button[aria-expanded="true"])) .rsi-session-item::after { display: none; }
+  :is(.rsi-session-list li, .rsi-session-flat-row):is(
+    :hover, .is-menu-open, :focus-within:not(:has(> .rsi-session-item[data-rsi-pointer-focus])),
+    :has(> [data-slot="sidebar.workspaces.session.row.action"] button[aria-expanded="true"])
+  ) {
+    & [data-slot="sidebar.session.row.trailing"], & .rsi-session-item::after { display: none; }
+  }
 }
 :is(.rsi-archive-notice, .rsi-pairing-notice) { position: fixed; z-index: 35; inset-inline: 16px; bottom: 16px; margin-inline: auto; width: max-content; max-width: min(640px, 100% - 32px); display: flex; align-items: center; gap: 8px; padding: 8px 12px; border: 1px solid var(--rsi-border); border-radius: var(--rsi-radius-sm); background: var(--rsi-surface); color: var(--rsi-text); box-shadow: 0 4px 18px #0002; }
 :is(.rsi-archive-notice, .rsi-pairing-notice) > div { display: contents; }

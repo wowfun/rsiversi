@@ -2099,8 +2099,10 @@ times and the longer card labels from elapsed time when rendering. Two
 events in the same wall-clock minute can have different ages. Events under
 one minute old, including those ahead of the local clock, show “now”.
 Session rows swap the resting compact relative timestamp and pin mark to
-`...` menu and quick pin/archive buttons on hover or keyboard focus. On
-touch screens the menu stays visible beside the title and offers those actions.
+`...` menu and quick pin/archive buttons on hover or keyboard focus. After
+a pointer selects a Session and leaves its row, restore the title and age.
+Keep an open menu or a focused action reachable. On touch screens the menu
+stays visible beside the title and offers those actions.
 The rows publish
 `application/x-rsi-session` drag payloads for composer `@session` drops, manual
 reordering, and right-sidebar subagent/session drops. Pin and archive icons

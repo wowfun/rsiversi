@@ -8828,6 +8828,11 @@ async function checkHistoryDemand(context, origin) {
       return s.activeSessionId === sessionId && s.historyLoaded;
     }, id);
     await opened("browse-2");
+    await page.mouse.move(700, 180);
+    const more = selected.locator('..').locator('[data-factory="contextMenu.button"]');
+    assert(await more.isHidden(), "clicking a Session must release its action space on pointer exit");
+    await selected.press("Tab");
+    assert(await more.evaluate(button => button === document.activeElement && button.offsetWidth > 0));
     const open = await reads();
     await rows.nth(4).press("Enter");
     await opened("browse-4");

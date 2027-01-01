@@ -403,6 +403,17 @@ try {
       const archive = page.locator(`[data-archive-session="${session}"]`);
       await archive.waitFor({state:'attached'});
       if (width === 390) await page.keyboard.press('Escape');
+      else {
+        await row.click();
+        await page.mouse.move(width / 2, height / 2);
+        assert(await row.evaluate(button => button.hasAttribute('data-tail-time')
+          && getComputedStyle(button,'::after').display !== 'none'));
+        assert(await archive.isHidden());
+        await page.screenshot({path:join(directory, 'flat-selected.png')});
+        await row.press('Tab');
+        assert(await rowMenu.evaluate(button => document.activeElement === button && button.offsetWidth > 0));
+        assert(await archive.isVisible());
+      }
       await input.fill('hold this turn');
       await page.locator('[data-action="send-prompt"]').click();
       await page.getByText('Waiting for cancellation.', {exact:true}).first().waitFor();
