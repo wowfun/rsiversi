@@ -126,15 +126,6 @@ impl ModelContext {
     }
 }
 
-#[derive(Debug, Default, PartialEq)]
-enum AccountingImpact {
-    #[default]
-    Turns,
-    GlobalOnly,
-    Usage,
-    Full,
-}
-
 /// Incremental fold over one immutable session header and its Facts.
 #[derive(Debug)]
 struct ContextFold {
@@ -143,9 +134,7 @@ struct ContextFold {
     credit: ContextCredit,
     header_weight: usize,
     metadata_bytes: usize,
-    global_metadata_bytes: usize,
     global_weights: [usize; 3],
-    accounting_impact: AccountingImpact,
     semantic: Option<compaction::SemanticState>,
     system_message: Option<Message>,
     system_message_bytes: usize,
@@ -348,9 +337,7 @@ impl ContextFold {
             credit,
             header_weight,
             metadata_bytes: 0,
-            global_metadata_bytes: 0,
             global_weights: [0; 3],
-            accounting_impact: AccountingImpact::Turns,
             semantic: Some(semantic),
             system_message,
             system_message_bytes,
@@ -395,7 +382,7 @@ impl ContextFold {
         let mut size = self
             .header_weight
             .checked_add(self.metadata_bytes)
-            .and_then(|n| n.checked_add(self.global_metadata_bytes))
+            .and_then(|n| n.checked_add(self.global_weight()))
             .ok_or(ContextError::Capacity)?
             .checked_add(self.system_message_bytes)
             .and_then(|n| n.checked_add(self.step_prompt_bytes))
@@ -411,10 +398,9 @@ impl ContextFold {
     fn reaccount(&mut self) -> Result<()> {
         self.metadata_bytes = 0;
         self.global_weights = self.semantic().global_weights()?;
-        self.global_metadata_bytes = self.global_weight()?;
         #[cfg(test)]
         assert_eq!(
-            self.global_metadata_bytes,
+            self.global_weight(),
             self.semantic().measured_global_weight()?
         );
         for index in 0..self.turns.len() {
@@ -427,11 +413,9 @@ impl ContextFold {
         }
         self.credit.resize(self.retained_weight()?)
     }
-    fn global_weight(&self) -> Result<usize> {
-        // JSON tuple framing: brackets plus two separators.
-        self.global_weights.iter().try_fold(4usize, |sum, weight| {
-            sum.checked_add(*weight).ok_or(ContextError::Capacity)
-        })
+    fn global_weight(&self) -> usize {
+        // Three bounded JSON values inside a tuple, with two separators.
+        self.global_weights.iter().sum::<usize>() + 4
     }
     fn turn_metadata_weight(&mut self, index: usize) -> Result<usize> {
         #[cfg(test)]
@@ -458,14 +442,12 @@ impl ContextFold {
             return Ok(());
         }
         let prev_w1 = self.global_weights[1];
-        let prev_global = self.global_metadata_bytes;
         let prev_latch = std::mem::replace(&mut self.semantic_mut().pruning_latch, next);
         let updated = (|| {
             self.global_weights[1] = self.semantic().usage_weight()?;
-            self.global_metadata_bytes = self.global_weight()?;
             #[cfg(test)]
             assert_eq!(
-                self.global_metadata_bytes,
+                self.global_weight(),
                 self.semantic().measured_global_weight()?
             );
             self.credit.resize(self.retained_weight()?)
@@ -473,53 +455,38 @@ impl ContextFold {
         if updated.is_err() {
             self.semantic_mut().pruning_latch = prev_latch;
             self.global_weights[1] = prev_w1;
-            self.global_metadata_bytes = prev_global;
         }
         updated
     }
-    fn reaccount_fact(&mut self, turn: Option<&TurnKey>) -> Result<()> {
-        if self.accounting_impact == AccountingImpact::Full {
-            return self.reaccount();
-        }
-        if self.accounting_impact == AccountingImpact::Usage {
-            self.global_weights[1] = self.semantic().usage_weight()?;
-            self.global_metadata_bytes = self.global_weight()?;
-        }
-        if self.accounting_impact != AccountingImpact::GlobalOnly
-            && let Some(turn) = turn
-        {
-            self.reaccount_turn(turn)?;
-        }
-        self.credit.resize(self.retained_weight()?)
-    }
     fn reaccount_turn(&mut self, id: &TurnKey) -> Result<()> {
-        if let Some(&index) = self.turn_index.get(id) {
-            let next = self.turn_metadata_weight(index)?;
-            let turn = &mut self.turns[index];
-            self.metadata_bytes = self
-                .metadata_bytes
-                .checked_sub(turn.metadata_bytes)
-                .and_then(|bytes| bytes.checked_add(next))
-                .ok_or(ContextError::Capacity)?;
-            turn.metadata_bytes = next;
-        }
+        self.reaccount_at(self.turn_position(id)?)
+    }
+
+    fn reaccount_at(&mut self, index: usize) -> Result<()> {
+        let next = self.turn_metadata_weight(index)?;
+        let turn = &mut self.turns[index];
+        self.metadata_bytes = (self.metadata_bytes - turn.metadata_bytes)
+            .checked_add(next)
+            .ok_or(ContextError::Capacity)?;
+        turn.metadata_bytes = next;
         Ok(())
     }
     fn admit_fact(&mut self, fact: &SessionFact) -> Result<()> {
-        // Summary installation may retain a replacement alongside the complete old view.
-        // Reserve policy headroom for projected/semantic copies and JSON quoting;
-        // this encoded-weight multiplier is not an allocator bound.
-        let growth = fact
-            .encoded_len()
-            .checked_mul(8)
-            .and_then(|n| n.checked_add(self.credit.bytes().checked_mul(2)?))
-            .ok_or(ContextError::Capacity)?;
-        self.credit.resize(
-            self.credit
-                .bytes()
-                .checked_add(growth)
+        let held = self.credit.bytes();
+        let extra = match fact.body() {
+            SessionFactBody::TurnTerminal { .. } => return Ok(()),
+            SessionFactBody::InputMessageClaimed { .. }
+            | SessionFactBody::ToolContextsClaimed { .. } => fact.encoded_len(),
+            // Summary installation can retain the complete old view beside a replacement.
+            // Allow space for projected copies and JSON quoting while applying the Fact.
+            _ => fact
+                .encoded_len()
+                .checked_mul(8)
+                .and_then(|n| n.checked_add(held.checked_mul(2)?))
                 .ok_or(ContextError::Capacity)?,
-        )
+        };
+        self.credit
+            .resize(held.checked_add(extra).ok_or(ContextError::Capacity)?)
     }
     fn semantic(&self) -> &compaction::SemanticState {
         self.semantic.as_ref().expect("usable semantic fold")
@@ -574,13 +541,16 @@ impl ContextFold {
         }
         self.admit_fact(fact)?;
         self.ingesting_source = Some(source.clone());
-        self.accounting_impact = AccountingImpact::Turns;
         let result = (|| {
-            let turn = self.apply_body(fact)?;
-            if let Some(key) = &turn {
-                self.semantic_mut().record(key, fact.seq())?;
+            let previous = self.turns.len();
+            if let Some(key) = self.apply_body(fact)? {
+                self.semantic_mut().record(&key, fact.seq())?;
             }
-            self.reaccount_fact(turn.as_ref())
+            // New Turns append. Their source must be present before the initial charge.
+            for index in previous..self.turns.len() {
+                self.reaccount_at(index)?;
+            }
+            self.credit.resize(self.retained_weight()?)
         })();
         self.ingesting_source = None;
         if result.is_err() {
@@ -597,7 +567,6 @@ impl ContextFold {
             self.step_prompt = StepPrompt::default();
             self.step_prompt_bytes = 0;
             self.metadata_bytes = 0;
-            self.global_metadata_bytes = 0;
             self.retained_messages = 0;
             self.retained_message_bytes = 0;
             self.credit
@@ -1127,11 +1096,9 @@ impl ContextFold {
                 ..
             } => {
                 self.set_step_prompt(prompt)?;
-                self.accounting_impact = AccountingImpact::GlobalOnly;
             }
             SessionFactBody::StepStarted { .. } | SessionFactBody::StepEnded { .. } => {
                 self.set_step_prompt(&StepPrompt::default())?;
-                self.accounting_impact = AccountingImpact::GlobalOnly;
             }
             SessionFactBody::ImportedExchange {
                 question, reply, ..
@@ -1173,7 +1140,6 @@ impl ContextFold {
                 ..
             } => {
                 self.start_model(Some(turn_id), effect_id, purpose.clone(), snapshot)?;
-                self.accounting_impact = AccountingImpact::GlobalOnly;
                 return Ok(owner);
             }
             SessionFactBody::ModelAttemptSettled {
@@ -1190,13 +1156,15 @@ impl ContextFold {
             | SessionFactBody::ToolIntent { .. }
             | SessionFactBody::ToolStarted { .. }
             | SessionFactBody::ToolRejected { .. }
-            | SessionFactBody::ToolResult { .. } => self.apply_tool_outcome(body)?,
+            | SessionFactBody::ToolResult { .. } => {
+                self.apply_tool_outcome(body)?;
+                self.reaccount_turn(owner.as_ref().expect("Tool outcome has a Turn"))?;
+            }
             SessionFactBody::ImageOutput { turn_id, media, .. } => {
                 let descriptor = media.descriptor();
                 let message = Message::assistant(vec![MessageContent::Image(descriptor)])
                     .map_err(|error| ContextError::Invalid(error.to_string()))?;
                 self.push_turn_message(turn_id, message)?;
-                self.accounting_impact = AccountingImpact::GlobalOnly;
             }
             SessionFactBody::TurnTerminal { turn_id, .. } => self.finish_turn(turn_id)?,
             SessionFactBody::PluginContextCompacted {
@@ -1227,8 +1195,10 @@ impl ContextFold {
             ));
         }
         turn.terminal = true;
-        turn.claimed.clear();
-        turn.claimed_bytes = 0;
+        turn.claimed = Vec::new();
+        let released = std::mem::take(&mut turn.claimed_bytes) + (b"false".len() - b"true".len());
+        turn.metadata_bytes -= released;
+        self.metadata_bytes -= released;
         // A terminal Turn cannot emit more events. Unfinished effects
         // remain visible as raw Facts but cannot poison the next cursor
         // boundary or install an uncompleted internal summary.
@@ -1396,6 +1366,7 @@ impl ContextFold {
                 let turn = self.append_message(position, message)?;
                 if let Some(batch) = batch {
                     turn.batches.insert_prepared(index, batch);
+                    self.reaccount_at(position)?;
                 }
                 Ok(())
             }
@@ -1800,7 +1771,7 @@ mod checkpoint_encoding_tests {
         let turn_id = TurnId::new("work").unwrap();
         fold.apply(&[SessionFact::new(1, 1, accounting_acceptance(&turn_id, "task")).unwrap()])
             .unwrap();
-        let held = budget.reserve(budget.maximum() - budget.used()).unwrap();
+        let mut held = budget.reserve(budget.maximum() - budget.used()).unwrap();
         fold.metadata_recounts = 0;
         for step in 1..=4 {
             let step_id = rsi_agent_session_protocol::StepId::new(format!("step-{step}")).unwrap();
@@ -1828,9 +1799,34 @@ mod checkpoint_encoding_tests {
         assert_eq!(fold.through_seq(), 13);
         assert_eq!(fold.metadata_recounts, 0);
         assert_eq!(budget.used(), budget.maximum());
+        let claim = SessionFact::new(
+            14,
+            14,
+            SessionFactBody::InputMessageClaimed {
+                turn_id: turn_id.clone(),
+                step_id: rsi_agent_session_protocol::StepId::new("last").unwrap(),
+                source: InputMessageSource::Human {
+                    message_id: rsi_agent_session_protocol::MessageId::new("next").unwrap(),
+                    attribution: None,
+                },
+                content: vec![AgentMessageContent::Text {
+                    text: "more".into(),
+                }],
+            },
+        )
+        .unwrap();
+        held.resize(held.bytes() - claim.encoded_len() + 1).unwrap();
+        assert!(matches!(
+            fold.apply(std::slice::from_ref(&claim)),
+            Err(ContextError::Capacity)
+        ));
+        assert_eq!(fold.through_seq(), 13);
+        held.resize(held.bytes() - 1).unwrap();
+        fold.apply(&[claim]).unwrap();
+        assert_eq!(budget.used(), budget.maximum());
         let end = SessionFact::new(
-            14,
-            14,
+            15,
+            15,
             SessionFactBody::TurnTerminal {
                 turn_id,
                 outcome: rsi_agent_session_protocol::TurnOutcome::Completed,
@@ -1838,11 +1834,10 @@ mod checkpoint_encoding_tests {
             },
         )
         .unwrap();
-        assert!(matches!(
-            fold.apply(std::slice::from_ref(&end)),
-            Err(ContextError::Capacity)
-        ));
-        assert_eq!(fold.through_seq(), 13);
+        fold.apply(&[end]).unwrap();
+        assert_eq!(fold.through_seq(), 15);
+        assert_eq!(fold.metadata_recounts, 0);
+        assert!(budget.used() < budget.maximum());
         drop(held);
         let current = fold.credit.bytes();
         fold.reaccount().unwrap();
@@ -1855,8 +1850,7 @@ mod checkpoint_encoding_tests {
             .values()
             .next()
             .unwrap();
-        assert_eq!(source["through_seq"], 13);
-        fold.apply(&[end]).unwrap();
+        assert_eq!(source["through_seq"], 15);
     }
 
     #[test]
@@ -2003,6 +1997,7 @@ mod checkpoint_encoding_tests {
                 fold.apply(&[fact]).unwrap();
                 assert_eq!(fold.turns[0].claimed_bytes, expected);
             }
+            assert_eq!(fold.metadata_recounts, 1, "only the initial source");
             let checkpoint = fold.checkpoint_bytes().unwrap();
             let mut restored = ContextFold::from_checkpoint(
                 header,
@@ -2107,7 +2102,7 @@ mod checkpoint_encoding_tests {
     }
 
     #[test]
-    fn conversation_settlement_recounts_one_turn_and_matches_the_full_oracle() {
+    fn text_settlement_updates_usage_without_recounting_turns() {
         use rsi_agent_session_protocol::{ModelAttemptLog, ModelEventPurpose, ModelPurpose};
         use rsi_ai_protocol::{
             AiCapability, FinishReason, LanguageEvent, PreparedCallSnapshot, RetryPolicy,
@@ -2191,7 +2186,7 @@ mod checkpoint_encoding_tests {
                 .unwrap(),
             },
         );
-        assert_eq!(fold.metadata_recounts, 1);
+        assert_eq!(fold.metadata_recounts, 0);
         let retained = fold.credit.bytes();
         fold.reaccount().unwrap();
         assert_eq!(fold.credit.bytes(), retained);

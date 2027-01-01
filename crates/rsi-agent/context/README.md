@@ -408,9 +408,12 @@ selecting it is an explicit Agent Profile choice. Direct whole-Turn omission is
 not a supported projection policy. A usable fold always has semantic state;
 poisoning releases that state along with its other retained allocations.
 
-During Fact ingestion the fold updates the metadata weight for the qualified
-Turn whose source advanced. Replacing instructions also updates prior Turns
-whose protected inputs changed. Whole-view changes recompute the retained total.
+The fold charges a Turn's source for its full sequence range on creation.
+Claims add their admitted Fact lengths. Closing a Turn releases pending
+claims and needs no further credit. A text reply updates message and usage
+charges independently of Turn metadata. Entering inputs, changing a Tool
+batch or replacing earlier instructions updates the affected Turns.
+Summary installation and checkpoint restore measure the whole retained view.
 
 Cursor preparation returns either a request or a compaction plan. The default
 builder projects once per unchanged preparation, sharing the view and credit

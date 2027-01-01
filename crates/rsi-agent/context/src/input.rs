@@ -37,11 +37,12 @@ impl ContextFold {
 
     pub(super) fn claim_input(&mut self, turn: &TurnId, fact: &SessionFact) -> Result<()> {
         let turn = self.turn_mut(turn)?;
-        turn.claimed_bytes = turn
-            .claimed_bytes
-            .checked_add(fact.encoded_len())
-            .ok_or(ContextError::Capacity)?;
+        // Admission already covers the complete Fact alongside all outstanding claims.
+        let bytes = fact.encoded_len();
         turn.claimed.push(fact.clone());
+        turn.claimed_bytes += bytes;
+        turn.metadata_bytes += bytes;
+        self.metadata_bytes += bytes;
         Ok(())
     }
     /// Borrows this Session's exact unprepared input Facts for a Turn.
@@ -112,7 +113,7 @@ impl ContextFold {
                 self.reaccount_turn(&affected)?;
             }
         }
-        Ok(())
+        self.reaccount_at(position)
     }
 }
 

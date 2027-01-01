@@ -1957,17 +1957,20 @@ fn shared_parked_folds_release_pressure_without_process_restart_or_cursor_rebuil
     let next = SessionFact::new(
         3,
         3,
-        SessionFactBody::TurnTerminal {
+        SessionFactBody::InputMessageClaimed {
             turn_id: TurnId::new("parked").unwrap(),
-            outcome: TurnOutcome::Completed,
-            result: None,
+            step_id: StepId::new("next").unwrap(),
+            source: InputMessageSource::Human {
+                message_id: MessageId::new("more").unwrap(),
+                attribution: None,
+            },
+            content: vec![AgentMessageContent::Text {
+                text: "later".into(),
+            }],
         },
     )
     .unwrap();
-    let headroom = 2 * (before / folds.len()) + 8 * next.encoded_len();
-    let pressure = budget
-        .reserve(budget.maximum() - before - headroom + 1)
-        .unwrap();
+    let pressure = budget.reserve(budget.maximum() - before).unwrap();
     assert!(matches!(
         folds[0].apply(std::slice::from_ref(&next)),
         Err(ContextError::Capacity)

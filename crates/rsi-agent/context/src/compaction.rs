@@ -1555,16 +1555,14 @@ impl ContextFold {
             let input_tokens = usage.input_tokens();
             let prev_peak = eligible_conversation_usage(self.semantic(), &model)
                 .map_or(0, |prev| prev.peak_input_tokens);
-            self.accounting_impact = crate::AccountingImpact::Usage;
-            if self
-                .semantic()
+            let state = self.semantic_mut();
+            if state
                 .pruning_latch
                 .as_ref()
                 .is_some_and(|latched| latched != &model)
             {
-                self.set_pruning_latch(None)?;
+                state.pruning_latch = None;
             }
-            let state = self.semantic_mut();
             state.usage = Some(ConversationUsage {
                 session,
                 model,
@@ -1572,6 +1570,7 @@ impl ContextFold {
                 input_tokens,
                 peak_input_tokens: prev_peak.max(input_tokens),
             });
+            self.global_weights[1] = state.usage_weight()?;
             Ok(())
         } else {
             self.sync_pruning_latch_at_durable_boundary(&model)
@@ -1849,8 +1848,7 @@ impl ContextFold {
         state.usage = None;
         state.pruning_latch = None;
         self.release_summarized_turns();
-        self.accounting_impact = crate::AccountingImpact::Full;
-        Ok(())
+        self.reaccount()
     }
 
     fn release_summarized_turns(&mut self) {
