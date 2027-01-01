@@ -251,8 +251,10 @@ The Session service refuses protected Session sources: read visibility alone
 does not grant authority to create another executable owner of private state.
 
 Session lifecycle admission distinguishes cancellable reads from hard source and
-mutation owners. Closing atomically refuses hard owners before cancelling any
-read. Read-to-source promotion uses the same gate lock, so either promotion wins
+mutation owners. Closing checks for hard owners across the entire selection,
+closes all admitted gates, then releases every gate lock before cancelling
+readers. A woken reader can release its own or a sibling's activity immediately.
+Read-to-source promotion uses the same gate lock, so either promotion wins
 and maintenance reports Busy, or closing wins and promotion fails. Closing waits
 for actual read guards to drain. Register before checking for remaining readers.
 Only the last reader of a closed gate wakes drain waiters. A failed

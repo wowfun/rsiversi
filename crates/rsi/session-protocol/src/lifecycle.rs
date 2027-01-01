@@ -19,7 +19,7 @@ struct State {
     header: Weak<SessionHeader>,
     reads: usize,
     hard: usize,
-    cancel: CancellationToken,
+    cancel: Option<CancellationToken>,
 }
 /// One shared lifecycle gate for an exact Session in a service generation.
 #[derive(Debug)]
@@ -36,7 +36,7 @@ impl Default for SessionLifecycle {
                 header: Weak::new(),
                 reads: 0,
                 hard: 0,
-                cancel: CancellationToken::new(),
+                cancel: None,
             }),
             changed: Notify::new(),
         }
@@ -51,8 +51,7 @@ pub struct SessionEpoch {
 /// An actual operation owner, retained until the work has really drained.
 #[derive(Debug)]
 pub struct SessionLifecycleActivity {
-    gate: Arc<SessionLifecycle>,
-    epoch: u64,
+    epoch: SessionEpoch,
     hard: bool,
     cancel: CancellationToken,
 }
@@ -60,7 +59,7 @@ pub struct SessionLifecycleActivity {
 #[derive(Debug)]
 pub struct SessionClosing {
     gate: Arc<SessionLifecycle>,
-    epoch: u64,
+    cancel: Option<CancellationToken>,
 }
 impl SessionLifecycle {
     // A poisoned partially transitioned gate cannot safely admit new ownership.
@@ -99,19 +98,19 @@ impl SessionLifecycle {
     /// Atomically closes distinct gates in caller-supplied stable identity order.
     /// No reader is cancelled unless every gate admits retirement.
     pub fn close_many(gates: &[Arc<Self>]) -> Result<Vec<SessionClosing>> {
-        if rsi_counters::observe!(Budgets, gates.len() > 256)
-            || gates
-                .iter()
-                .enumerate()
-                .any(|(i, g)| gates[..i].iter().any(|old| Arc::ptr_eq(old, g)))
-        {
-            return Err(SessionError::Invalid(
-                "duplicate or excessive lifecycle gates".into(),
-            ));
+        if rsi_counters::observe!(Budgets, gates.len() > 256) {
+            return Err(SessionError::Invalid("excessive lifecycle gates".into()));
         }
         let mut states = Vec::with_capacity(gates.len());
-        for gate in gates {
-            states.push(gate.state.try_lock().map_err(|_| SessionError::Capacity)?);
+        for (i, gate) in gates.iter().enumerate() {
+            // A duplicate cannot acquire the lock still held by the earlier slot.
+            states.push(gate.state.try_lock().map_err(|_| {
+                if gates[..i].iter().any(|old| Arc::ptr_eq(old, gate)) {
+                    SessionError::Invalid("duplicate lifecycle gates".into())
+                } else {
+                    SessionError::Capacity
+                }
+            })?);
         }
         if states
             .iter()
@@ -123,11 +122,16 @@ impl SessionLifecycle {
         for (gate, state) in gates.iter().zip(&mut states) {
             state.phase = Phase::Closing;
             state.header = Weak::new();
-            state.cancel.cancel();
             owners.push(SessionClosing {
                 gate: gate.clone(),
-                epoch: state.epoch,
+                cancel: state.cancel.take(),
             });
+        }
+        drop(states);
+        for owner in &mut owners {
+            if let Some(cancel) = owner.cancel.take() {
+                cancel.cancel();
+            }
         }
         Ok(owners)
     }
@@ -171,10 +175,12 @@ impl SessionEpoch {
         };
         *count = count.checked_add(1).ok_or(SessionError::Capacity)?;
         Ok(SessionLifecycleActivity {
-            gate: self.gate.clone(),
-            epoch: self.epoch,
+            epoch: self.clone(),
             hard,
-            cancel: state.cancel.clone(),
+            cancel: state
+                .cancel
+                .get_or_insert_with(CancellationToken::new)
+                .clone(),
         })
     }
 }
@@ -185,12 +191,8 @@ impl SessionLifecycleActivity {
     }
     /// Atomically promotes the exact read owner before it can authorize native work.
     pub fn promote(&mut self) -> Result<()> {
-        let mut state = self.gate.lock();
-        rsi_counters::observe!(Verification);
-        if state.phase != Phase::Open || state.epoch != self.epoch {
-            return Err(SessionError::ShuttingDown);
-        }
         if !self.hard {
+            let mut state = self.epoch.open_state()?;
             state.hard = state.hard.checked_add(1).ok_or(SessionError::Capacity)?;
             state.reads -= 1;
             self.hard = true;
@@ -200,7 +202,7 @@ impl SessionLifecycleActivity {
 }
 impl Drop for SessionLifecycleActivity {
     fn drop(&mut self) {
-        let mut state = self.gate.lock();
+        let mut state = self.epoch.gate.lock();
         if self.hard {
             state.hard -= 1;
             return;
@@ -208,7 +210,7 @@ impl Drop for SessionLifecycleActivity {
         state.reads -= 1;
         if state.reads == 0 && state.phase != Phase::Open {
             drop(state);
-            self.gate.changed.notify_waiters();
+            self.epoch.gate.changed.notify_waiters();
         }
     }
 }
@@ -228,8 +230,6 @@ impl SessionClosing {
     /// Records that Store acknowledged durable retirement. No subsequent error reopens it.
     pub fn retiring(&self) {
         let mut state = self.gate.lock();
-        // The move-only closing owner keeps this epoch closed until its Drop.
-        debug_assert_eq!(state.epoch, self.epoch);
         if state.phase != Phase::Purged {
             state.phase = Phase::Retiring;
         }
@@ -238,7 +238,7 @@ impl SessionClosing {
     pub fn purged(&self) -> Result<()> {
         let mut state = self.gate.lock();
         rsi_counters::observe!(Verification);
-        if state.epoch != self.epoch || state.phase != Phase::Retiring {
+        if state.phase != Phase::Retiring {
             return Err(SessionError::ShuttingDown);
         }
         state.phase = Phase::Purged;
@@ -249,13 +249,12 @@ impl Drop for SessionClosing {
     fn drop(&mut self) {
         let mut state = self.gate.lock();
         rsi_counters::observe!(Verification);
-        if state.epoch == self.epoch
-            && state.phase == Phase::Closing
+        // Only this owner can reopen the gate, and only before Store retirement.
+        if state.phase == Phase::Closing
             && let Some(epoch) = state.epoch.checked_add(1)
         {
             state.epoch = epoch;
             state.phase = Phase::Open;
-            state.cancel = CancellationToken::new();
         }
     }
 }
@@ -265,10 +264,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn cancellation_can_drop_sibling_reads_immediately_after_the_group_closes() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Wake, Waker};
+
+        struct Reader {
+            gates: [Arc<SessionLifecycle>; 2],
+            closed: AtomicBool,
+        }
+        impl Wake for Reader {
+            fn wake(self: Arc<Self>) {
+                // Dropping a read acquires its gate. Probe instead of blocking the test.
+                self.closed.store(
+                    self.gates.iter().all(|gate| {
+                        gate.state
+                            .try_lock()
+                            .is_ok_and(|state| state.phase == Phase::Closing)
+                    }),
+                    Ordering::Relaxed,
+                );
+            }
+        }
+        let reader = Arc::new(Reader {
+            gates: std::array::from_fn(|_| Arc::new(SessionLifecycle::default())),
+            closed: AtomicBool::new(false),
+        });
+        let read = reader.gates[0].attach().unwrap().read().unwrap();
+        let waker = Waker::from(reader.clone());
+        let mut cx = Context::from_waker(&waker);
+        let mut cancelled = std::pin::pin!(read.retiring().cancelled());
+        assert!(cancelled.as_mut().poll(&mut cx).is_pending());
+        let _owners = SessionLifecycle::close_many(&reader.gates).unwrap();
+        assert!(cancelled.as_mut().poll(&mut cx).is_ready());
+        assert!(reader.closed.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn group_close_never_cancels_an_earlier_reader_when_a_later_owner_is_busy() {
         let first = Arc::new(SessionLifecycle::default());
         let second = Arc::new(SessionLifecycle::default());
         let read = first.attach().unwrap().read().unwrap();
+        assert!(matches!(
+            SessionLifecycle::close_many(&[first.clone(), first.clone()]),
+            Err(SessionError::Invalid(_))
+        ));
         let hard = second.attach().unwrap().hard().unwrap();
         assert!(SessionLifecycle::close_many(&[first.clone(), second.clone()]).is_err());
         assert!(!read.retiring().is_cancelled());
