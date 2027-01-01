@@ -11,7 +11,7 @@ use rsi_process::{
 };
 use rsi_tools_protocol::{ToolDefinition, ToolResult};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Value, value::RawValue};
 use std::sync::{
     Arc, OnceLock,
     atomic::{AtomicBool, Ordering},
@@ -170,7 +170,7 @@ pub(crate) async fn wait_result(
     }
 }
 #[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Frame {
     Call {
         id: u64,
@@ -179,19 +179,17 @@ enum Frame {
     },
     Result {
         value: Value,
-        bindings: Option<Value>,
+        bindings: Option<Box<RawValue>>,
     },
-    Error {
-        message: String,
-    },
+    Error(String),
 }
 #[derive(serde::Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(rename_all = "snake_case")]
 enum HostFrame<'a> {
     Start {
         script: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
-        bindings: Option<Value>,
+        bindings: Option<&'a RawValue>,
         #[serde(serialize_with = "binding_names")]
         definitions: &'a [ToolDefinition],
         maximum_calls: usize,
@@ -218,7 +216,7 @@ type Spawn = BoxFuture<'static, Result<ManagedDuplexProcess, ProgramError>>;
 
 struct ProgramOutput {
     value: Value,
-    bindings: Option<(Scope, Value)>,
+    bindings: Option<(Scope, Box<RawValue>)>,
 }
 
 struct Completion(Option<CompletionSender>);
@@ -409,30 +407,26 @@ async fn run_exchange(
     cancel: &CancellationToken,
     calls: &mut Calls,
     rpc_cancel: &CancellationToken,
-) -> Result<(Value, Option<Value>), ProgramError> {
-    let mut start = HostFrame::Start {
+) -> Result<(Value, Option<Box<RawValue>>), ProgramError> {
+    let saved = request
+        .scope
+        .as_ref()
+        .and_then(|(scope, stamp)| scope.take(stamp));
+    let start = |bindings| HostFrame::Start {
         script: &request.script,
-        bindings: request
-            .scope
-            .as_ref()
-            .map(|(scope, stamp)| scope.take(stamp).unwrap_or_default()),
+        bindings: request.scope.as_ref().map(|_| bindings),
         definitions: &request.definitions,
         maximum_calls: MAXIMUM_PROGRAM_OUTSTANDING_CALLS,
     };
-    let mut bytes = Vec::with_capacity(128);
-    encode_frame(&mut bytes, &start)?;
-    if bytes.len() > MAXIMUM_FRAME + 4
-        && let HostFrame::Start {
-            bindings: Some(state @ Value::Object(_)),
-            ..
-        } = &mut start
-    {
+    let bindings = saved.as_deref().unwrap_or(RawValue::NULL);
+    let mut bytes = Vec::with_capacity(128 + request.script.len() + bindings.get().len());
+    encode_frame(&mut bytes, &start(bindings))?;
+    if bytes.len() > MAXIMUM_FRAME + 4 && saved.is_some() {
         // Scope is optional. Never let a larger script or changed catalog
         // turn the previous call's intermediates into a launch failure.
-        *state = Value::Null;
-        encode_frame(&mut bytes, &start)?;
+        encode_frame(&mut bytes, &start(RawValue::NULL))?;
     }
-    drop(start);
+    drop(saved);
     write_encoded(input.as_ref(), &mut bytes, cancel).await?;
     let mut last_id = 0;
     let mut remaining = request.maximum_subcalls;
@@ -477,9 +471,9 @@ async fn run_exchange(
                         }
                         rsi_api_protocol::measure_json(&value, MAXIMUM_RESULT)
                             .map_err(|_| "program result exceeds 256 KiB")?;
-                        return Ok((value, bindings.filter(Value::is_object)));
+                        return Ok((value, bindings.filter(|state| state.get().starts_with('{'))));
                     }
-                    Frame::Error { mut message } => {
+                    Frame::Error(mut message) => {
                         message.truncate(message.floor_char_boundary(4096));
                         return Err(ProgramError::Failed(message));
                     }

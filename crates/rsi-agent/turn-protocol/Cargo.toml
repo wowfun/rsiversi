@@ -13,7 +13,7 @@ rsi-api-protocol = { path = "../../rsi-api/protocol" }
 rsi-execution = { path = "../../rsi-execution/core" }
 base64.workspace = true
 serde.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 rsi-tools-protocol = { path = "../../rsi-tools/protocol" }
 async-trait.workspace = true
 futures-util.workspace = true

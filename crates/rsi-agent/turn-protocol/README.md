@@ -650,8 +650,9 @@ Tool. Its dispatcher shares one immutable slice of Callable definitions from
 the claim's pin with the program runtime. Each lookup returns the same slice.
 The program may inspect the catalog before admitting a Job.
 `ToolStartAuthorities` also supplies the resident Session's transient `ProgramScope`
-to the started coordinator. The scope carries JSON bindings across successful
-calls under the same confinement and workspace. It cannot authorize work.
+to the started coordinator. The scope transfers one opaque, validated
+[bindings object](../program/README.md#execution) between successful calls
+under the same confinement and workspace. It cannot authorize work.
 The executor assigns call ordinals and identities, bounds outstanding
 requests to 10 and owns settlement even if a request waiter disappears.
 The coordinator receives the same shared result as the accepted nested

@@ -1,6 +1,7 @@
 //! Exact-claim foreground program dispatch, independent of any script engine.
 use async_trait::async_trait;
 use rsi_tools_protocol::{ToolDefinition, ToolResult};
+use serde_json::value::RawValue;
 use std::{fmt, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
@@ -34,13 +35,11 @@ pub struct ToolStartAuthorities {
 
 /// Resident Agent's last successful foreground program bindings, never durable.
 #[derive(Debug, Default)]
-pub struct ProgramScope(
-    std::sync::Mutex<Option<(rsi_sandbox::EnforcementStamp, serde_json::Value)>>,
-);
+pub struct ProgramScope(std::sync::Mutex<Option<(rsi_sandbox::EnforcementStamp, Box<RawValue>)>>);
 
 impl ProgramScope {
     /// Transfers bindings only to an identically confined invocation.
-    pub fn take(&self, stamp: &rsi_sandbox::EnforcementStamp) -> Option<serde_json::Value> {
+    pub fn take(&self, stamp: &rsi_sandbox::EnforcementStamp) -> Option<Box<RawValue>> {
         self.0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -49,8 +48,8 @@ impl ProgramScope {
             .map(|(_, values)| values)
     }
 
-    /// Retains the settled JSON values until the next call or Session eviction.
-    pub fn store(&self, stamp: rsi_sandbox::EnforcementStamp, bindings: serde_json::Value) {
+    /// Retains the worker's settled bindings object until the next call or Session eviction.
+    pub fn store(&self, stamp: rsi_sandbox::EnforcementStamp, bindings: Box<RawValue>) {
         *self
             .0
             .lock()

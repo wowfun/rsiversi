@@ -140,7 +140,7 @@ fn request(rpc: Arc<dyn ProgramToolDispatcher>) -> Request {
 async fn multibyte_script_error_frames_stay_within_the_diagnostic_byte_bound() {
     let request = request(Arc::new(Rpc::default()));
     for message in ["x".repeat(16384), "界".repeat(4096)] {
-        let port = frames([json!({"type":"error","message":message})], false);
+        let port = frames([json!({"error":message})], false);
         let ProgramError::Failed(diagnostic) =
             exchange(port.clone(), port, &request, &CancellationToken::new())
                 .await
@@ -357,7 +357,7 @@ async fn repl_bindings_and_value_require_successful_uncancelled_settlement() {
         let control = guard.state.as_ref().unwrap().control.clone();
         let process = Arc::new(ControlledProcess {
             port: frames(
-                [json!({"type":"result","value":42,"bindings":{"answer":42}})],
+                [json!({"result":{"value":42,"bindings":{"answer":42}}})],
                 false,
             ),
             fail_settlement: status == JobStatus::Failed,
@@ -387,7 +387,7 @@ async fn repl_bindings_and_value_require_successful_uncancelled_settlement() {
         assert_eq!(control.wait().await.unwrap().status, status);
         if status == JobStatus::Completed {
             assert_eq!(result, Ok(json!(42)));
-            assert_eq!(scope.take(&stamp), Some(json!({"answer":42})));
+            assert_eq!(scope.take(&stamp).unwrap().get(), r#"{"answer":42}"#);
         } else {
             assert!(result.is_err());
             assert!(scope.take(&stamp).is_none());
@@ -622,9 +622,21 @@ async fn small_frame_is_one_write_and_short_writes_fill_across_the_prefix() {
     );
 }
 
+#[test]
+fn worker_frames_require_one_known_variant_and_valid_json() {
+    for body in [
+        r#"{"result":{"value":1,"bindings":{"a":}}}"#,
+        r#"{"result":{"value":1},"error":"late"}"#,
+        r#"{"result":{"value":1,"other":0}}"#,
+        r#"{"call":{"id":1,"arguments":{},"method":"x","other":0}}"#,
+    ] {
+        assert!(serde_json::from_str::<Frame>(body).is_err(), "{body}");
+    }
+}
+
 #[tokio::test]
 async fn rpc_ids_increase_even_after_the_first_reply_is_written() {
-    let call = json!({"type":"call","id":1,"method":"echo","arguments":null});
+    let call = json!({"call":{"id":1,"method":"echo","arguments":null}});
     let port = frames([call.clone(), call], false);
     let rpc = Arc::new(Rpc::default());
     let result = exchange(
@@ -641,7 +653,7 @@ async fn rpc_ids_increase_even_after_the_first_reply_is_written() {
     let reply: Value = serde_json::from_slice(&bytes[start + 4..]).unwrap();
     assert_eq!(
         reply,
-        json!({"type":"reply", "id":1, "value":{"value":null,"content":[],"is_error":false,"enforcement":[]}})
+        json!({"reply":{"id":1, "value":{"value":null,"content":[],"is_error":false,"enforcement":[]}}})
     );
 }
 
@@ -699,8 +711,8 @@ async fn fragmented_duplex_preserves_reply_and_exact_result_bound() {
         );
         let port = frames(
             [
-                json!({"type":"call","id":1,"method":"echo","arguments":{"text":"中\n\""}}),
-                json!({"type":"result","value":value}),
+                json!({"call":{"id":1,"method":"echo","arguments":{"text":"中\n\""}}}),
+                json!({"result":{"value":value}}),
             ],
             false,
         );
@@ -724,13 +736,13 @@ async fn fragmented_duplex_preserves_reply_and_exact_result_bound() {
         assert_eq!(
             output[0],
             json!({
-                "type":"start", "script":req.script, "definitions":["echo"],
-                "maximum_calls":MAXIMUM_PROGRAM_OUTSTANDING_CALLS,
+                "start":{"script":req.script, "definitions":["echo"],
+                "maximum_calls":MAXIMUM_PROGRAM_OUTSTANDING_CALLS}
             })
         );
         assert_eq!(
             output[1],
-            json!({"type":"reply","id":1,"value":{"value":{"text":"中\n\""},"content":[],"is_error":false,"enforcement":[]}})
+            json!({"reply":{"id":1,"value":{"value":{"text":"中\n\""},"content":[],"is_error":false,"enforcement":[]}}})
         );
     }
 }
@@ -739,7 +751,7 @@ async fn one_minute_allowance_rejects_the_next_call_before_dispatch() {
     let rpc = Arc::new(Rpc::default());
     let req = request(rpc.clone());
     let port = frames(
-        (1..=1025).map(|id| json!({"type":"call","id":id,"method":"echo","arguments":null})),
+        (1..=1025).map(|id| json!({"call":{"id":id,"method":"echo","arguments":null}})),
         true,
     );
     let result = exchange(port.clone(), port, &req, &CancellationToken::new())
@@ -758,7 +770,7 @@ async fn excessive_rpc_admission_cancels_and_joins_all_ten_handlers() {
     let req = request(rpc.clone());
     let port = frames(
         (1..=MAXIMUM_PROGRAM_OUTSTANDING_CALLS + 1)
-            .map(|id| json!({"type":"call","id":id,"method":"echo","arguments":null})),
+            .map(|id| json!({"call":{"id":id,"method":"echo","arguments":null}})),
         true,
     );
     let result = exchange(port.clone(), port, &req, &CancellationToken::new())
@@ -782,7 +794,7 @@ async fn cancellation_joins_admitted_rpc_before_returning() {
     });
     let req = request(rpc.clone());
     let port = frames(
-        [json!({"type":"call","id":1,"method":"echo","arguments":null})],
+        [json!({"call":{"id":1,"method":"echo","arguments":null}})],
         true,
     );
     let cancel = CancellationToken::new();
@@ -810,7 +822,7 @@ async fn uncertain_rpc_never_replies_to_script_and_survives_cancellation_drain()
         });
         let req = request(rpc.clone());
         let port = frames(
-            [json!({"type":"call","id":1,"method":"effect","arguments":null})],
+            [json!({"call":{"id":1,"method":"effect","arguments":null}})],
             true,
         );
         let cancel = CancellationToken::new();

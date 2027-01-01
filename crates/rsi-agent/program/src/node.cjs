@@ -25,7 +25,7 @@ function rpc(method, args = {}) {
   const id = next++;
   return new Promise((resolve, reject) => {
     pending.set(id, { resolve, reject });
-    try { send(JSON.stringify({type: 'call', id, method, arguments: args})); }
+    try { send(JSON.stringify({call: {id, method, arguments: args}})); }
     catch (error) { pending.delete(id); reject(error); }
   });
 }
@@ -55,7 +55,7 @@ async function snapshot(server, initial, result) {
     available -= bytes;
     entries.push(entry);
   }
-  return entries.length ? result.slice(0, -1) + prefix + entries.join(',') + '}}' : result;
+  return entries.length ? result.slice(0, -2) + prefix + entries.join(',') + '}}}' : result;
 }
 async function start(message) {
   if (started) throw new Error('duplicate program start');
@@ -94,12 +94,12 @@ async function start(message) {
     });
     if (pending.size) throw new Error('program returned with pending RPC calls');
     finished = true;
-    const result = JSON.stringify({type: 'result', value: value === undefined ? null : value});
+    const result = JSON.stringify({result: {value: value ?? null}});
     // Lexical introspection, including a user-defined getter, is best effort.
     send(initial ? await snapshot(server, initial, result).catch(() => result) : result);
   } catch (error) {
     finished = true;
-    send(JSON.stringify({type: 'error', message: String(error?.message ?? error).slice(0, 4096)}));
+    send(JSON.stringify({error: String(error?.message ?? error).slice(0, 4096)}));
   } finally {
     server.close();
     process.stdin.destroy();
@@ -120,12 +120,13 @@ process.stdin.on('readable', () => {
       if (body.length !== length) throw new Error('incomplete program frame');
       length = 0;
       const message = JSON.parse(body.toString('utf8'));
-      if (message.type === 'start') void start(message).catch(error => { console.error(error); process.exitCode = 1; process.stdin.destroy(); });
-      else if (message.type === 'reply') {
-        const waiter = pending.get(message.id);
+      if (message.start) void start(message.start).catch(error => { console.error(error); process.exitCode = 1; process.stdin.destroy(); });
+      else if (message.reply) {
+        const {id, error, value} = message.reply;
+        const waiter = pending.get(id);
         if (!waiter) throw new Error('unknown RPC reply');
-        pending.delete(message.id);
-        if (message.error !== undefined) waiter.reject(new Error(message.error)); else waiter.resolve(message.value);
+        pending.delete(id);
+        if (error !== undefined) waiter.reject(new Error(error)); else waiter.resolve(value);
       } else throw new Error('unknown program frame');
     }
   } catch (error) { console.error(error); process.exitCode = 1; process.stdin.destroy(); }

@@ -811,17 +811,32 @@ async fn typescript_repl_is_local_to_one_agent_and_workspace_with_no_idle_worker
         .await,
         1_048_000
     );
-    let larger = format!("/*{}*/ ({{answer:42,pid:process.pid}})", "y".repeat(4096));
-    assert_eq!(run(&fixture, &larger).await, 42);
+    let larger = format!(
+        "/*{}*/ ({{answer:typeof huge,pid:process.pid}})",
+        "y".repeat(4096)
+    );
+    assert_eq!(run(&fixture, &larger).await, "undefined");
+    assert_eq!(
+        run(&fixture, "const tree = Array.from({length:256}).reduce(acc => [acc], 7); const full = Array(470000).fill(9); ({answer:42,pid:process.pid})").await,
+        42
+    );
+    assert_eq!(
+        run(
+            &fixture,
+            "({answer:[tree.flat(Infinity)[0],full.length,full.at(-1)],pid:process.pid})"
+        )
+        .await,
+        json!([7, 470_000, 9])
+    );
     let other = Fixture::new().await;
     assert_eq!(
-        run(&other, "({answer:typeof item,pid:process.pid})").await,
+        run(&other, "({answer:typeof tree,pid:process.pid})").await,
         "undefined"
     );
     other.close().await;
     fixture.workspace = tempfile::tempdir().unwrap();
     assert_eq!(
-        run(&fixture, "({answer:typeof item,pid:process.pid})").await,
+        run(&fixture, "({answer:typeof tree,pid:process.pid})").await,
         "undefined"
     );
     fixture.close().await;
