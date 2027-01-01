@@ -3,7 +3,7 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {closePaired, paired} from './paired-env.mjs';
 import {reviewedToolReply,startService} from './service.mjs';
-import {connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, fixtureDefaultWorkspace, rsiApi} from './workbench-browser.mjs';
+import {connectWithDeviceReceipt, connectWithLocalLaunch, launchWorkbenchBrowser, writeBrowserResult, protocols, fixtureDefaultWorkspace, revealTool, rsiApi} from './workbench-browser.mjs';
 
 const report = process.env.RSI_WEB_REPORT;
 const owner = process.argv.includes('--stop');
@@ -21,10 +21,9 @@ try {
   if (foreground) {
     await page.locator('[data-composer-input]').fill('Observe the active command.');
     await page.locator('[data-action="send-prompt"]').click();
-    const running = page.locator('.rsi-tool-result[data-phase="running"]');
-    const step = page.locator('[data-action="toggle-step-fold"][aria-expanded="false"]');
-    await running.or(step).first().waitFor();
-    if (!await running.isVisible()) await step.click();
+    const shell = process.platform === 'win32' ? 'pwsh' : 'bash';
+    const running = await revealTool(page, shell);
+    assert.equal(await running.getAttribute('data-phase'), 'running');
     const header = running.locator(':scope > summary');
     await header.getByText('Check the build').waitFor();
     await header.press('Enter');
@@ -36,11 +35,10 @@ try {
     await header.press('Enter');
     await tail.getByText('phase-one').waitFor();
     await writeFile(join(service.workspace,'next-phase'),'release\n');
-    const settled = page.locator('.rsi-tool-result[data-phase="settled"]').filter({hasText:'Check the build'});
     await page.getByText(reviewedToolReply).first().waitFor();
-    const turn = page.locator('[data-action="toggle-turn-fold"][aria-expanded="false"]');
-    if (await turn.isVisible()) await turn.click();
-    if (await step.isVisible()) await step.click();
+    const settled = await revealTool(page, shell);
+    assert.equal(await settled.getAttribute('data-phase'), 'settled');
+    await settled.locator(':scope > summary').getByText('Check the build').waitFor();
     if (!await settled.evaluate(row=>row.open)) await settled.locator(':scope > summary').press('Enter');
     await settled.locator('[data-terminal-output]').filter({hasText:'phase-two'}).waitFor();
     assert.equal(await settled.locator('.rsi-exit-code').count(),0);

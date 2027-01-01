@@ -721,7 +721,7 @@ export async function readSessionHistory(page, sessionId, limit = 128) {
   return resp.body.body;
 }
 
-/** Reveal the single top-level tool in the requested turn. */
+/** Reveal the unique tool of this name in the requested turn, including a program subcall. */
 export async function revealTool(page, name, turnNumber) {
   const rows = turnNumber ? page.locator(`[data-turn-number="${turnNumber}"]`) : page;
   const tool = rows.locator(`.rsi-tool-result[data-tool-name="${name}"]`);
