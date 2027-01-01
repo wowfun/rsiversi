@@ -41,8 +41,9 @@ or snapshot at its publication or retention boundary. The form defaults must
 fit an action with a null value as well as each actual button payload. Check
 the encoded defaults once and use the remaining space for the payloads.
 
-`ModelSnapshot::write_json` validates identities, membership and nested action
-inputs, then writes the complete envelope once through a 128 KiB bound. The
-enclosing bound also covers its nested model and standard view. Callers reserve
-storage before writing and discard partial output on error. Standalone `validate`
-methods retain their complete semantic and encoded-size checks.
+`ModelSnapshot::encode` validates identities, membership and nested action
+inputs, then encodes the complete envelope once under the smaller of the
+caller's byte reservation and 128 KiB. This also bounds the nested model and
+standard view. The immutable output retains its backing allocation's charge.
+Failure releases the reservation without publishing partial bytes. Standalone
+`validate` methods check both semantics and encoded size.

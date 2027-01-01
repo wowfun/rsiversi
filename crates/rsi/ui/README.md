@@ -116,7 +116,9 @@ cancels their work and revokes their actions.
 
 Each source runs after reserving one of 32 snapshot slots and up to 128 KiB from the
 application's shared 4 MiB encoded snapshot pool. At most 16 presentations run.
-Current, candidate and escaped reader pins share these limits. A synchronous
+The reservation covers the largest allowed result. The encoder allocates
+according to the model it receives and returns unused capacity. Current,
+candidate and escaped reader pins share these limits. A synchronous
 snapshot lookup reads already materialized data and never calls domain code.
 Failed refresh preserves the current snapshot and publishes one bounded diagnostic.
 Before the first snapshot, `ready()` preserves Invalid, Retired and Capacity

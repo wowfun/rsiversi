@@ -2,6 +2,7 @@ use crate::{
     MAXIMUM_MODEL_REFERENCES, MAXIMUM_VIEW_BYTES, ProtocolError, Result, UiElement, UiReference,
     UiView, bounded, name_valid,
 };
+use rsi_api_protocol::{ByteReservation, RetainedBytes};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -154,11 +155,13 @@ impl ModelSnapshot {
         self.validate_semantics()?;
         bounded(self, MAXIMUM_VIEW_BYTES)
     }
-    /// Validates and writes one complete bounded envelope into caller-admitted storage.
-    /// Partial output must be discarded when validation or writing fails.
-    pub fn write_json(&self, writer: &mut impl std::io::Write) -> Result<()> {
+    /// Validates the snapshot and encodes it within both the reservation and the view limit.
+    pub fn encode(&self, mut storage: ByteReservation) -> Result<RetainedBytes> {
         self.validate_semantics()?;
-        crate::view::write_bounded(self, MAXIMUM_VIEW_BYTES, writer).map(drop)
+        storage
+            .shrink(storage.bytes().min(MAXIMUM_VIEW_BYTES))
+            .and_then(|()| storage.encode(self))
+            .map_err(|error| ProtocolError(format!("could not encode UI snapshot: {error}")))
     }
     fn validate_semantics(&self) -> Result<()> {
         let reference = &self.presentation.reference;
@@ -193,6 +196,8 @@ pub struct PresentationAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rsi_api_protocol::ByteBudget;
+
     fn snapshot(view: UiView) -> ModelSnapshot {
         ModelSnapshot {
             presentation: PresentationIdentity {
@@ -287,41 +292,46 @@ mod tests {
                 );
                 assert_eq!(candidate.model.validate().is_ok(), fits);
                 assert_eq!(candidate.validate().is_ok(), fits);
-                let mut output = vec![];
-                assert_eq!(candidate.write_json(&mut output).is_ok(), fits);
+                let pool = ByteBudget::default();
+                let output = candidate.encode(pool.reserve(MAXIMUM_VIEW_BYTES).unwrap());
+                assert_eq!(output.is_ok(), fits);
                 if fits {
-                    assert_eq!(output, serde_json::to_vec(&candidate).unwrap());
-                } else {
-                    assert!(output.is_empty());
+                    assert_eq!(&*output.unwrap(), serde_json::to_vec(&candidate).unwrap());
                 }
+                assert_eq!(pool.used(), 0);
             }
         }
     }
     #[test]
-    fn snapshot_writer_bounds_the_escaped_envelope_and_propagates_destination_failure() {
+    fn snapshot_encoding_bounds_escaped_bytes_and_releases_unused_capacity() {
         let mut snapshot = snapshot(UiView::default());
-        for size in [0, 100, MAXIMUM_VIEW_BYTES / 6 - 200, MAXIMUM_VIEW_BYTES / 6] {
-            snapshot.model.data = Value::String("\u{0001}".repeat(size));
-            let mut output = Vec::new();
-            let result = snapshot.write_json(&mut output);
-            assert_eq!(result.is_ok(), snapshot.validate().is_ok());
-            assert!(output.len() <= MAXIMUM_VIEW_BYTES);
-            if result.is_ok() {
-                assert_eq!(
-                    serde_json::from_slice::<ModelSnapshot>(&output)
-                        .unwrap()
-                        .model
-                        .data,
-                    snapshot.model.data
-                );
+        let pool = ByteBudget::default();
+        let encode =
+            |candidate: &ModelSnapshot, limit| candidate.encode(pool.reserve(limit).unwrap());
+        let expected = serde_json::to_vec(&snapshot).unwrap();
+        assert!(encode(&snapshot, expected.len() - 1).is_err());
+        for limit in [expected.len(), MAXIMUM_VIEW_BYTES] {
+            let bytes = encode(&snapshot, limit).unwrap();
+            assert_eq!(&*bytes, expected);
+            assert_eq!(pool.used(), expected.len());
+        }
+        snapshot.model.data = Value::String(String::new());
+        let available = MAXIMUM_VIEW_BYTES - serde_json::to_vec(&snapshot).unwrap().len();
+        for extra in [0, 1] {
+            snapshot.model.data =
+                Value::String("\u{1}".repeat(available / 6) + &"x".repeat(available % 6 + extra));
+            assert_eq!(snapshot.validate().is_ok(), extra == 0);
+            let result = encode(&snapshot, MAXIMUM_VIEW_BYTES + 1);
+            assert_eq!(result.is_ok(), extra == 0);
+            if let Ok(bytes) = result {
+                assert_eq!(bytes.len(), MAXIMUM_VIEW_BYTES);
+                assert_eq!(pool.used(), MAXIMUM_VIEW_BYTES);
             }
         }
         snapshot.model.data = Value::Null;
-        assert!(snapshot.write_json(&mut [0_u8; 16].as_mut_slice()).is_err());
         snapshot.revision = 0;
-        let mut output = Vec::new();
-        assert!(snapshot.write_json(&mut output).is_err());
-        assert!(output.is_empty(), "semantic rejection precedes writing");
+        assert!(encode(&snapshot, MAXIMUM_VIEW_BYTES).is_err());
+        assert_eq!(pool.used(), 0);
     }
     #[test]
     fn model_membership_and_full_escaped_envelope_are_bounded() {

@@ -72,11 +72,7 @@ impl Reservation {
             revision,
             model,
         };
-        let mut writer = self.bytes.receive();
-        snapshot.write_json(&mut writer)?;
-        let bytes = writer
-            .finish_compact()
-            .map_err(|_| UiError::Invalid("encoded snapshot exceeds admission".into()))?;
+        let bytes = snapshot.encode(self.bytes)?;
         if bytes.allocation_weight() < MAXIMUM_VIEW_BYTES {
             self.release.changed.notify_waiters();
         }
