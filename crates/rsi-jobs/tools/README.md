@@ -10,6 +10,9 @@ Jobs across Turns. Nested program calls use their existing execution scope. Wait
 bounded, waiting reads and killing settle promptly when their Tool call is
 cancelled, terminal reads report the Job exactly once, killing joins settlement,
 and provider failures are projected into the stable model-visible error codes.
+Each control borrows the admitted Job ID. A malformed call returns
+`invalid_arguments` with guidance for that control before touching a Job.
+The message does not include raw input.
 Model-facing output is a bounded tail of each raw retained stream. Its offsets
 and `truncated` flag describe that projected window, so a legal producer-sized
 capture cannot become an invalid Tool result after a terminal read has already

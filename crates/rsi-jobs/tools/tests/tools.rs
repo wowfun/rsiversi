@@ -424,6 +424,18 @@ async fn factory_publishes_only_generic_jobs_tools_and_preserves_control_semanti
         assert!(definition.freeform().is_none());
     }
 
+    for name in ["job_list", "job_output", "job_kill"] {
+        let invalid = fixture
+            .call(name, json!({"extra-field":42}), false)
+            .await
+            .unwrap();
+        assert!(invalid.is_error);
+        assert_eq!(invalid.value["code"], "invalid_arguments");
+        let guidance = invalid.value["message"].as_str().unwrap();
+        assert!(guidance.contains(name), "{guidance}");
+        assert!(!guidance.contains("extra-field"));
+    }
+
     let missing = fixture.call("job_list", json!({}), false).await.unwrap();
     assert!(missing.is_error);
     assert_eq!(missing.value["code"], "missing_job_scope");

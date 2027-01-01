@@ -24,6 +24,10 @@ producer can be published before a Tool catalog stage, and retiring a catalog
 does not retire already-owned Jobs. Both kinds share preparation, approval,
 foreground/background dispatch, timeout, cancellation, capture and settlement.
 The dialect owns command arguments, encoding and model instructions.
+The shell borrows the admitted command and description. Only native argv and
+the Job fields that outlive the call need owned strings. A schema mismatch
+returns an `invalid_arguments` result without echoing arbitrary input or
+launching a process.
 
 The factory owns the invocation path and environment. Construction applies
 the [Process bounds](../../rsi-process/core/README.md) to the path and

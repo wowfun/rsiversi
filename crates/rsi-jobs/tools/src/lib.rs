@@ -114,8 +114,8 @@ fn registrations(jobs: Arc<dyn Jobs>) -> rsi_tools_protocol::Result<Vec<ToolRegi
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct JobOutputArguments {
-    job_id: String,
+struct JobOutputArguments<'a> {
+    job_id: &'a str,
     #[serde(default)]
     wait: bool,
     timeout_ms: Option<u64>,
@@ -137,9 +137,11 @@ impl ToolExecutor for JobOutputTool {
         arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: JobOutputArguments = match parse_arguments(&arguments) {
-            Ok(arguments) => arguments,
-            Err(result) => return Ok(*result),
+        let Ok(arguments) = arguments.decode::<JobOutputArguments<'_>>() else {
+            return error_result(
+                "invalid_arguments",
+                "job_output expects a job_id string and optional wait and timeout_ms fields",
+            );
         };
         if arguments.timeout_ms.is_some() && !arguments.wait {
             return error_result(
@@ -169,7 +171,7 @@ impl ToolExecutor for JobOutputTool {
         if arguments.wait {
             let waiting = tokio::time::timeout(
                 Duration::from_millis(timeout),
-                self.jobs.wait(&scope, &arguments.job_id, 0, 0),
+                self.jobs.wait(&scope, arguments.job_id, 0, 0),
             );
             tokio::pin!(waiting);
             let outcome = tokio::select! {
@@ -183,7 +185,7 @@ impl ToolExecutor for JobOutputTool {
                 Err(_) => {}
             }
         }
-        match self.jobs.read(&scope, &arguments.job_id, 0, 0) {
+        match self.jobs.read(&scope, arguments.job_id, 0, 0) {
             Ok(read) => {
                 let wait_timed_out = arguments.wait && read.job.terminal.is_none();
                 job_read_result(read, wait_timed_out)
@@ -213,8 +215,8 @@ impl ToolExecutor for JobListTool {
         arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        if let Err(result) = parse_arguments::<EmptyArguments>(&arguments) {
-            return Ok(*result);
+        if arguments.decode::<EmptyArguments>().is_err() {
+            return error_result("invalid_arguments", "job_list expects an empty object");
         }
         let scope = match tool_job_scope(&execution, self.jobs.as_ref()) {
             Ok(Some(scope)) => scope,
@@ -244,8 +246,8 @@ impl ToolExecutor for JobListTool {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct JobIdentityArguments {
-    job_id: String,
+struct JobIdentityArguments<'a> {
+    job_id: &'a str,
 }
 
 #[derive(Debug)]
@@ -260,9 +262,8 @@ impl ToolExecutor for JobKillTool {
         arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: JobIdentityArguments = match parse_arguments(&arguments) {
-            Ok(arguments) => arguments,
-            Err(result) => return Ok(*result),
+        let Ok(arguments) = arguments.decode::<JobIdentityArguments<'_>>() else {
+            return error_result("invalid_arguments", "job_kill expects only a job_id string");
         };
         let scope = match tool_job_scope(&execution, self.jobs.as_ref()) {
             Ok(Some(scope)) => scope,
@@ -274,7 +275,7 @@ impl ToolExecutor for JobKillTool {
             }
             Err(error) => return jobs_error_result(&error),
         };
-        let killing = self.jobs.kill(&scope, &arguments.job_id);
+        let killing = self.jobs.kill(&scope, arguments.job_id);
         tokio::pin!(killing);
         let outcome = tokio::select! {
             biased;
@@ -297,21 +298,6 @@ fn tool_job_scope(
     } else {
         Ok(execution.job_scope().cloned())
     }
-}
-
-fn parse_arguments<T>(arguments: &ToolArguments) -> std::result::Result<T, Box<ToolResult>>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    arguments.decode().map_err(|error| {
-        Box::new(
-            error_result(
-                "invalid_arguments",
-                format!("arguments do not match the tool schema: {error}"),
-            )
-            .expect("bounded static error result is valid"),
-        )
-    })
 }
 
 fn job_read_result(read: JobRead, wait_timed_out: bool) -> rsi_tools_protocol::Result<ToolResult> {

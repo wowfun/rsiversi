@@ -2,7 +2,7 @@ use super::{
     ShellServices,
     jobs::ShellJobRequest,
     output::{
-        error_result, foreground_output, foreground_result, jobs_error_result, parse_arguments,
+        error_result, foreground_output, foreground_result, jobs_error_result,
         process_error_result, result_with_text,
     },
 };
@@ -52,57 +52,68 @@ pub(super) fn registration(
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ShellArguments {
-    command: String,
-    description: Option<String>,
+struct ShellArguments<'a> {
+    command: &'a str,
+    description: Option<&'a str>,
     foreground_wait_ms: Option<u64>,
     hard_execution_limit_ms: Option<u64>,
     #[serde(default)]
     run_in_background: bool,
 }
 
-impl ShellArguments {
-    fn invalid_reason(&self) -> Option<String> {
-        if self.command.is_empty()
-            || self.command.len() > MAXIMUM_SHELL_COMMAND_BYTES
-            || self.command.contains('\0')
+impl<'a> ShellArguments<'a> {
+    fn parse(value: &'a Value) -> Result<Self, String> {
+        let args = Self::deserialize(value).map_err(|_| {
+            "Provide command as a string. Optional fields are description (string), \
+             foreground_wait_ms and hard_execution_limit_ms (integers), and run_in_background (boolean)."
+        })?;
+        if args.command.is_empty()
+            || args.command.len() > MAXIMUM_SHELL_COMMAND_BYTES
+            || memchr::memchr(0, args.command.as_bytes()).is_some()
         {
-            Some(format!(
+            Err(format!(
                 "command must be nonempty, NUL-free UTF-8 within {MAXIMUM_SHELL_COMMAND_BYTES} bytes"
             ))
-        } else if self.description.as_ref().is_some_and(|text| {
+        } else if args.description.is_some_and(|text| {
             text.trim().is_empty() || rsi_jobs::validate_job_label(text).is_err()
         }) {
-            Some(format!(
+            Err(format!(
                 "description must be nonempty single-line text within {} bytes",
                 rsi_jobs::MAXIMUM_JOB_LABEL_BYTES
             ))
-        } else if [self.foreground_wait_ms, self.hard_execution_limit_ms]
+        } else if [args.foreground_wait_ms, args.hard_execution_limit_ms]
             .into_iter()
             .flatten()
             .any(|ms| !(1..=MAXIMUM_SHELL_TIMEOUT_MS).contains(&ms))
         {
-            Some(format!(
+            Err(format!(
                 "shell deadlines must be within 1..={MAXIMUM_SHELL_TIMEOUT_MS} ms"
             ))
-        } else if self.run_in_background && self.foreground_wait_ms.is_some() {
-            Some("background shell does not accept foreground_wait_ms".into())
+        } else if args.run_in_background && args.foreground_wait_ms.is_some() {
+            Err("background shell does not accept foreground_wait_ms".into())
         } else {
-            None
+            Ok(args)
         }
     }
 }
 
-fn job_label(mut command: String) -> String {
+fn job_label(command: &str) -> String {
     let maximum = rsi_jobs::MAXIMUM_JOB_LABEL_BYTES;
-    if command.len() > maximum {
-        let end = command.floor_char_boundary(maximum - '…'.len_utf8());
-        command = format!("{}…", &command[..end]);
+    let end = if command.len() > maximum {
+        command.floor_char_boundary(maximum - '…'.len_utf8())
+    } else {
+        command.len()
+    };
+    let mut label = String::with_capacity(command.len().min(maximum));
+    label.extend(
+        command[..end]
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch }),
+    );
+    if end < command.len() {
+        label.push('…');
     }
-    if command.contains(char::is_control) {
-        command = command.replace(char::is_control, " ");
-    }
-    command
+    label
 }
 
 #[derive(Debug)]
@@ -117,13 +128,10 @@ impl ToolExecutor for ShellTool {
         arguments: &Value,
         execution: &ToolExecution,
     ) -> rsi_tools_protocol::Result<rsi_tools_protocol::ToolPlan> {
-        let Ok(arguments) = ShellArguments::deserialize(arguments) else {
+        let Ok(arguments) = ShellArguments::parse(arguments) else {
             return Ok(rsi_tools_protocol::ToolPlan::default());
         };
         let session = execution.extension::<rsi_tools_protocol::ToolExecutionSession>();
-        if arguments.invalid_reason().is_some() {
-            return Ok(rsi_tools_protocol::ToolPlan::default());
-        }
         let (default_wait, output_bytes) = if let Some(settings) = &self.services.settings {
             let current = settings
                 .get()
@@ -185,14 +193,11 @@ impl ToolExecutor for ShellTool {
         arguments: ToolArguments,
         execution: ToolExecution,
     ) -> rsi_tools_protocol::Result<ToolResult> {
-        let arguments: ShellArguments = match parse_arguments(&arguments) {
+        let arguments = match ShellArguments::parse(&arguments) {
             Ok(arguments) => arguments,
-            Err(result) => return Ok(*result),
+            Err(reason) => return error_result("invalid_arguments", reason),
         };
         let session = execution.extension::<rsi_tools_protocol::ToolExecutionSession>();
-        if let Some(reason) = arguments.invalid_reason() {
-            return error_result("invalid_arguments", reason);
-        }
         let background = execution.extension::<rsi_jobs::BackgroundJobs>();
         let scope = if let Some(owner) = &background {
             match self.services.jobs.acquire_scope(owner.scope.clone()) {
@@ -251,7 +256,7 @@ impl ToolExecutor for ShellTool {
                             None
                         },
                         completion: owner.completion.clone(),
-                        description: arguments.description,
+                        description: arguments.description.map(str::to_owned),
                     }
                 }),
             };
@@ -359,5 +364,30 @@ impl ToolExecutor for ShellTool {
             Err(error) => return process_error_result(&error),
         };
         foreground_result(status, &managed, &outcome)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn command_and_description_borrow_the_invocation_and_the_label_fits_utf8() {
+        let value =
+            json!({"command":format!("echo\n{}", "界🦀".repeat(100)), "description":"Check sizes"});
+        let args = ShellArguments::parse(&value).unwrap();
+        assert!(std::ptr::eq(
+            args.command,
+            value["command"].as_str().unwrap()
+        ));
+        assert!(std::ptr::eq(
+            args.description.unwrap(),
+            value["description"].as_str().unwrap()
+        ));
+        let label = job_label(args.command);
+        rsi_jobs::validate_job_label(&label).unwrap();
+        assert!(label.starts_with("echo 界🦀"));
+        assert!(label.ends_with('…'));
+        let exact = "a".repeat(rsi_jobs::MAXIMUM_JOB_LABEL_BYTES);
+        assert_eq!(job_label(&exact), exact);
     }
 }

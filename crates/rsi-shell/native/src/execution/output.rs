@@ -1,25 +1,7 @@
 use rsi_jobs::JobsError;
 use rsi_process::{ManagedProcess, ProcessError, ProcessOutcome, ProcessRead};
-use rsi_tools_protocol::{ToolArguments, ToolContent, ToolError, ToolResult};
-use serde::Deserialize;
+use rsi_tools_protocol::{ToolContent, ToolError, ToolResult};
 use serde_json::{Value, json};
-
-pub(super) fn parse_arguments<T>(
-    arguments: &ToolArguments,
-) -> std::result::Result<T, Box<ToolResult>>
-where
-    T: for<'de> Deserialize<'de>,
-{
-    arguments.decode().map_err(|error| {
-        Box::new(
-            error_result(
-                "invalid_arguments",
-                format!("arguments do not match the tool schema: {error}"),
-            )
-            .expect("bounded static error result is valid"),
-        )
-    })
-}
 
 pub(super) fn foreground_result(
     status: &str,

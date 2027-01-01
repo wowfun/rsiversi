@@ -237,12 +237,22 @@ async fn factories_publish_only_bash_and_preserve_foreground_and_background_beha
         .unwrap();
     assert!(!accepted.is_error);
     for invalid in [
+        json!({"command":"true", "unknown-field":true}),
+        json!({"command":false}),
+        json!({"command":format!("{}\\0", "#".repeat(MAXIMUM_SHELL_COMMAND_BYTES-1))}),
+        json!({"command":"true", "description":42}),
         json!({"command":"#".repeat(MAXIMUM_SHELL_COMMAND_BYTES + 1)}),
         json!({"command":"true", "foreground_wait_ms":10, "run_in_background":true}),
     ] {
         let rejected = fixture.call(invalid).await.unwrap();
         assert!(rejected.is_error);
         assert_eq!(rejected.value["code"], "invalid_arguments");
+        assert!(
+            !rejected.value["message"]
+                .as_str()
+                .unwrap()
+                .contains("unknown-field")
+        );
         assert!(rejected.enforcement.is_empty());
     }
 

@@ -8334,6 +8334,7 @@ name = "rsi-shell-native"
 version = "0.0.1"
 dependencies = [
  "async-trait",
+ "memchr",
  "rsi-execution",
  "rsi-files",
  "rsi-files-protocol",

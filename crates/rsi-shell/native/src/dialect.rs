@@ -34,9 +34,14 @@ impl ShellKind {
         }
     }
     #[cfg(any(target_os = "linux", windows))]
-    pub(crate) fn arguments(self, command: String) -> Vec<String> {
+    pub(crate) fn arguments(self, command: &str) -> Vec<String> {
         match self {
-            Self::Bash => vec!["--noprofile".into(), "--norc".into(), "-c".into(), command],
+            Self::Bash => vec![
+                "--noprofile".into(),
+                "--norc".into(),
+                "-c".into(),
+                command.into(),
+            ],
             Self::PowerShell => vec![
                 "-NoLogo".into(),
                 "-NoProfile".into(),
