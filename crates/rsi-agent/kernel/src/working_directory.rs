@@ -169,16 +169,14 @@ impl AgentKernel {
             )
             .map_err(|error| TurnError::Invalid(error.to_string()))?,
         );
-        let has_room = if cut.is_blank() {
-            true
-        } else {
-            let (mailbox, reserved) = tokio::try_join!(
-                self.inner.store.read_agent_mailbox_summary(id),
-                self.inner.store.completion_reservation_count(id),
-            )
-            .map_err(turn_store_error)?;
-            mailbox.pending_count.saturating_add(reserved) < MAXIMUM_PENDING_AGENT_MESSAGES
-        };
+        let has_room = cut.is_blank()
+            || self
+                .inner
+                .store
+                .mailbox_occupancy(id)
+                .await
+                .map_err(turn_store_error)?
+                < MAXIMUM_PENDING_AGENT_MESSAGES;
         if has_room {
             let notice = directory_notice(previous.path(), directory.path(), path.is_none())?;
             controls.push(

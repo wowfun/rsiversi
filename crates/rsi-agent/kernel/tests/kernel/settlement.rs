@@ -345,6 +345,21 @@ async fn reserved_child_completion_settles_at_full_parent_mailbox_occupancy() {
             .await,
         Err(TurnError::Capacity)
     ));
+    let directory = tempfile::tempdir().unwrap();
+    let before = store.read_watermarks(&root_id).await.unwrap();
+    kernel
+        .working_directory(root_claim.header(), directory.path().to_str())
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .read_watermarks(&root_id)
+            .await
+            .unwrap()
+            .durable_control_seq,
+        before.durable_control_seq + 1,
+        "the directory changes without consuming the reserved slot for a notice"
+    );
     kernel
         .finish_turn(&root_claim, &TurnOutcome::Completed)
         .await

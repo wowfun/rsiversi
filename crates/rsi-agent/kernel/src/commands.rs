@@ -670,45 +670,22 @@ impl AgentKernel {
         controls.push(control);
         let mut command_execution = Vec::new();
         if !inputs.is_empty() {
-            let mailbox = self
-                .inner
-                .store
-                .read_agent_mailbox_summary(&session_id)
-                .await
-                .map_err(turn_store_error)?;
-            let reserved = self
-                .inner
-                .store
-                .completion_reservation_count(&session_id)
-                .await
-                .map_err(turn_store_error)?;
-            let active = if inputs
+            let steers = inputs
                 .iter()
-                .any(|input| input.delivery == MessageDelivery::Steer)
-            {
-                self.steer_target(&session_id)
+                .any(|input| input.delivery == MessageDelivery::Steer);
+            let starts_turn = inputs
+                .iter()
+                .any(|input| input.delivery == MessageDelivery::NextTurn);
+            let mailbox = if steers || starts_turn {
+                self.inner
+                    .store
+                    .read_agent_mailbox_summary(&session_id)
+                    .await
+                    .map_err(turn_store_error)?
             } else {
-                None
+                rsi_agent_store_protocol::StoreAgentMailboxSummary::default()
             };
-            let wakes = inputs.iter().any(|input| match input.delivery {
-                MessageDelivery::NextTurn => true,
-                MessageDelivery::Steer => active.is_none(),
-                MessageDelivery::NextStep => false,
-            });
-            let superseded = if wakes {
-                mailbox.pending_continuation_ids
-            } else {
-                Vec::new()
-            };
-            if mailbox
-                .pending_count
-                .saturating_sub(superseded.len())
-                .saturating_add(reserved)
-                .saturating_add(inputs.len())
-                > MAXIMUM_PENDING_AGENT_MESSAGES
-            {
-                return Err(TurnError::Capacity);
-            }
+            let active = steers.then(|| self.steer_target(&session_id)).flatten();
             command_execution = self.inner.execution_messages.reserve_batch(
                 &session_id,
                 inputs.iter().map(|input| &input.message.message_id),
@@ -741,26 +718,24 @@ impl AgentKernel {
                     .map_err(|error| TurnError::Invalid(error.to_string()))?,
                 );
             }
-            if mailbox.inbox_paused
-                && inputs
-                    .iter()
-                    .any(|input| input.delivery != MessageDelivery::NextStep)
-            {
+            if mailbox.inbox_paused {
                 inbox::append_resume(&mut controls, self.inner.clock.now_ms().max(1))?;
             }
-            for message_id in superseded {
-                controls.push(
-                    AgentControlRecord::new(
-                        seq.checked_add(controls.len() as u64)
-                            .ok_or(TurnError::Capacity)?,
-                        self.inner.clock.now_ms().max(1),
-                        AgentControlRecordBody::MessageDiscarded {
-                            message_id,
-                            reason: MessageDiscardReason::Superseded,
-                        },
-                    )
-                    .map_err(|error| TurnError::Invalid(error.to_string()))?,
-                );
+            if starts_turn || (steers && active.is_none()) {
+                for message_id in mailbox.pending_continuation_ids {
+                    controls.push(
+                        AgentControlRecord::new(
+                            seq.checked_add(controls.len() as u64)
+                                .ok_or(TurnError::Capacity)?,
+                            self.inner.clock.now_ms().max(1),
+                            AgentControlRecordBody::MessageDiscarded {
+                                message_id,
+                                reason: MessageDiscardReason::Superseded,
+                            },
+                        )
+                        .map_err(|error| TurnError::Invalid(error.to_string()))?,
+                    );
+                }
             }
         }
         let continuation = if let CommandAuthorization::Continuation {
@@ -902,7 +877,9 @@ impl AgentKernel {
             .await;
         if matches!(
             &result,
-            Ok(Err(StoreError::ValidationBusy | StoreError::ReadCapacity))
+            Ok(Err(StoreError::ValidationBusy
+                | StoreError::ReadCapacity
+                | StoreError::MailboxFull))
         ) {
             return Err(TurnError::Capacity);
         }

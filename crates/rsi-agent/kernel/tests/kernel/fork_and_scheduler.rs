@@ -433,10 +433,7 @@ async fn plugin_child_runs_and_settles_with_an_empty_idle_parent() {
         parent.settings().sandbox()
     );
     assert_eq!(
-        store
-            .completion_reservation_count(parent.session_id())
-            .await
-            .unwrap(),
+        store.mailbox_occupancy(parent.session_id()).await.unwrap(),
         0
     );
     kernel

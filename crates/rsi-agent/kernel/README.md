@@ -493,6 +493,12 @@ Only atomic message entry may supersede outstanding
 model calls. Generation history follows the retention rules in the
 [generation contract](../docs/subsystems/composition-generations.md).
 
+The [Store](../store-protocol/README.md) decides mailbox capacity at commit.
+A refused message, command batch or child reservation returns `Capacity`
+without attempting uncertain-outcome recovery. A command that injects
+only next-Step input needs no prior mailbox read. A directory change reads
+occupancy to omit its optional notice when full.
+
 Submission admission bounds active operations and pending operations separately,
 to 256 each. Excess pending work returns `Capacity` before registering Session
 keys. An operation locks its sorted, deduplicated Session keys (target, optional

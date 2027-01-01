@@ -11,7 +11,7 @@ Its validation boundary checks Session existence: every stored value is already
 typed and every mutation preserves the mechanical invariants under the same
 lock. It has no raw-file corruption or disk-reopen boundary to revalidate.
 An atomic Agent commit saves only the touched sessions and their mailbox and
-activation rows. A failed graph or quiescence check restores them before
+activation rows. A failed graph, capacity or quiescence check restores them before
 releasing the lock. Activity and recency indexes change only after acceptance.
 Unrelated sessions, read diagnostics and CAS allocations stay in place.
 Each session owns its mailbox, queue slots and ready positions. Cross-session

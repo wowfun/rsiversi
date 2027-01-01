@@ -1014,7 +1014,9 @@ pub(super) fn lock_state(inner: &KernelInner) -> std::sync::MutexGuard<'_, Kerne
 
 pub(super) fn turn_store_error(error: StoreError) -> TurnError {
     match error {
-        StoreError::ValidationBusy | StoreError::ReadCapacity => TurnError::Capacity,
+        StoreError::ValidationBusy | StoreError::ReadCapacity | StoreError::MailboxFull => {
+            TurnError::Capacity
+        }
         StoreError::Invalid(message) => TurnError::Invalid(bounded_diagnostic(&message)),
         error @ (StoreError::SchemaMismatch { .. } | StoreError::Corrupt(_)) => {
             TurnError::Invariant(bounded_diagnostic(&error.to_string()))

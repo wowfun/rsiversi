@@ -2169,3 +2169,64 @@ async fn continuation_retains_arming_execution_through_reservation_and_claim() {
     ));
     fixture.stop().await;
 }
+
+#[tokio::test]
+async fn a_full_mailbox_refuses_an_entire_waking_command_without_losing_the_pending_continuation() {
+    use super::inputs::text_input;
+    for sqlite in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let store: Arc<dyn SessionStore> = if sqlite {
+            Arc::new(rsi_agent_store_sqlite::SqliteStore::open(temp.path()).unwrap())
+        } else {
+            Arc::new(MemoryStore::new())
+        };
+        let fixture = Fixture::start(store.clone(), false).await;
+        let session = &fixture.session_id;
+        *fixture.callback.inputs.lock().unwrap() =
+            vec![
+                text_input(MessageDelivery::NextStep, "held");
+                rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES - 1
+            ];
+        SessionCommands::execute(
+            &fixture.kernel,
+            fixture.kernel.prepare_resume(session).await.unwrap(),
+            fixture.invocation("fill", true).await,
+        )
+        .await
+        .unwrap();
+        let lease = arm(&fixture).await;
+        reserve(&fixture, &lease).await;
+        let before = store.read_watermarks(session).await.unwrap();
+        *fixture.callback.inputs.lock().unwrap() =
+            vec![text_input(MessageDelivery::NextTurn, "wake")];
+        let command = fixture.invocation("overflow", false).await;
+        let result = SessionCommands::execute(
+            &fixture.kernel,
+            fixture.kernel.prepare_resume(session).await.unwrap(),
+            command.clone(),
+        )
+        .await;
+        assert!(matches!(&result, Err(TurnError::Capacity)), "{result:?}");
+        assert_eq!(store.read_watermarks(session).await.unwrap(), before);
+        assert!(
+            store
+                .read_domain_request(session, &command.request_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            fixture
+                .kernel
+                .message_status(session, &input().message_id)
+                .await
+                .unwrap()
+                .state,
+            MessageState::Pending
+        );
+        let replacement = fixture.queue_message("human").await;
+        assert_eq!(replacement, before.durable_control_seq + 2);
+        drop(lease);
+        fixture.stop().await;
+    }
+}

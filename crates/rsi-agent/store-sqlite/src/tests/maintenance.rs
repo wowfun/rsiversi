@@ -528,13 +528,11 @@ async fn record_pages_isolate_families_and_parent_reservations() {
                 ('aa:b', '{"p":"parent","ph":"running"}'),
                 ('aa:c', '{"p":"other","ph":"running","rb":1}'),
                 ('an:z', '{"p":"parent","t":"task","path":[1]}'),
+                ('pm:parent'||char(1)||'user', '{"src":"user"}'),
                 ('pm:q'||char(1)||'user', '{"src":"user"}')"#,
             )
             .unwrap();
-        assert_eq!(
-            append::mailbox_slots(connection, &parent, false).unwrap(),
-            1
-        );
+        assert_eq!(append::mailbox_slots(connection, &parent).unwrap(), 2);
         offline_maintenance::require_settled(connection).unwrap();
         connection
             .execute_batch(

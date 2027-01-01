@@ -13,7 +13,11 @@ use rsi_agent_turn_protocol::{SessionCommands, SessionProjections};
 
 #[tokio::test]
 async fn store_admission_command_refusal_preserves_known_prewrite_capacity() {
-    for refusal in [StoreError::ValidationBusy, StoreError::ReadCapacity] {
+    for refusal in [
+        StoreError::ValidationBusy,
+        StoreError::ReadCapacity,
+        StoreError::MailboxFull,
+    ] {
         let memory = Arc::new(MemoryStore::new());
         let store = Arc::new(FactReadRaceStore::new(memory.clone()));
         let fixture = Fixture::start(store.clone(), false).await;

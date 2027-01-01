@@ -1752,10 +1752,7 @@ async fn idle_child_admits_human_input_but_rejects_expired_agent_callers() {
     );
     assert!(store.read_controls(child.session_id(), 0, 128, rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES).await.unwrap().records.iter().any(|record| matches!(record.body(), AgentControlRecordBody::ActivationStarted { activation_id, root_session_id, path, .. } if activation_id == &activation.activation_id && root_session_id == parent.session_id() && path.segments() == [1])));
     assert_eq!(
-        store
-            .completion_reservation_count(parent.session_id())
-            .await
-            .unwrap(),
+        store.mailbox_occupancy(parent.session_id()).await.unwrap(),
         1
     );
     kernel.shutdown(worker).await.unwrap();
@@ -2403,10 +2400,7 @@ async fn concurrent_parent_child_claim_retries_preserve_one_durable_activation()
         .unwrap();
     assert_eq!(controls.records.iter().filter(|record| matches!(record.body(), AgentControlRecordBody::ActivationStarted { activation_id, .. } if activation_id.as_str() == "contended-activation")).count(), 1);
     assert_eq!(
-        store
-            .completion_reservation_count(parent.session_id())
-            .await
-            .unwrap(),
+        store.mailbox_occupancy(parent.session_id()).await.unwrap(),
         1
     );
     let workers = kernel.start_workers();

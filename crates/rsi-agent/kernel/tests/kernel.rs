@@ -79,6 +79,7 @@ enum WaitResumeFault {
 
 #[derive(Debug)]
 struct MailboxProbe {
+    summaries: AtomicUsize,
     reads: Mutex<std::collections::BTreeMap<SessionId, usize>>,
     selections: Mutex<std::collections::BTreeMap<SessionId, usize>>,
     claim_selections: AtomicUsize,
@@ -90,6 +91,7 @@ impl Default for MailboxProbe {
     fn default() -> Self {
         Self {
             reads: Mutex::default(),
+            summaries: AtomicUsize::new(0),
             selections: Mutex::default(),
             claim_selections: AtomicUsize::new(0),
             claim_references: AtomicBool::new(false),
@@ -1228,6 +1230,7 @@ impl SessionStore for FactReadRaceStore {
         &self,
         session_id: &SessionId,
     ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::StoreAgentMailboxSummary> {
+        self.mailbox.summaries.fetch_add(1, Ordering::Relaxed);
         self.inner.read_agent_mailbox_summary(session_id).await
     }
 
@@ -1338,13 +1341,11 @@ impl SessionStore for FactReadRaceStore {
         Ok(active)
     }
 
-    async fn completion_reservation_count(
+    async fn mailbox_occupancy(
         &self,
         parent_session_id: &SessionId,
     ) -> rsi_agent_store_protocol::Result<usize> {
-        self.inner
-            .completion_reservation_count(parent_session_id)
-            .await
+        self.inner.mailbox_occupancy(parent_session_id).await
     }
 
     async fn list_waiting_activations(

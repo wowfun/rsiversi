@@ -2018,12 +2018,12 @@ impl SessionStore for MemoryStore {
         Ok(state.active_activations.get(session_id).cloned())
     }
 
-    async fn completion_reservation_count(&self, parent_session_id: &SessionId) -> Result<usize> {
+    async fn mailbox_occupancy(&self, session_id: &SessionId) -> Result<usize> {
         let state = self
             .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(memory_completion_reservations(&state, parent_session_id))
+        Ok(mailbox_occupancy(&state, session_id))
     }
 
     async fn list_waiting_activations(
@@ -2575,18 +2575,7 @@ fn apply_atomic_memory_append(
             parent_session_id, ..
         } = record.body()
         {
-            let pending = state
-                .sessions
-                .get(parent_session_id)
-                .map_or(0, |s| s.pending().count());
-            let reservations = memory_completion_reservations(state, parent_session_id);
-            if pending.saturating_add(reservations)
-                >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-            {
-                return Err(StoreError::Invalid(
-                    "parent mailbox has no completion-reservation capacity".into(),
-                ));
-            }
+            require_mailbox_slot(state, parent_session_id)?;
         }
         rsi_agent_store_protocol::apply_activation_control(&mut active, record, || {
             Ok(&state.sessions[&session_id].header)
@@ -2772,15 +2761,7 @@ fn apply_message_update(
                     "Agent message root differs from its target Session root".into(),
                 ));
             }
-            let pending = state.sessions[session_id].pending().count();
-            let reservations = memory_completion_reservations(state, session_id);
-            if pending.saturating_add(reservations)
-                >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-            {
-                return Err(StoreError::Invalid(
-                    "mailbox exceeds its pending-message bound".into(),
-                ));
-            }
+            require_mailbox_slot(state, session_id)?;
             let queue_slot = state
                 .sessions
                 .get(session_id)
@@ -3138,15 +3119,28 @@ fn memory_agent_subtree(
     Ok(snapshot)
 }
 
-fn memory_completion_reservations(state: &MemoryState, parent: &SessionId) -> usize {
+fn require_mailbox_slot(state: &MemoryState, session: &SessionId) -> Result<()> {
+    if mailbox_occupancy(state, session)
+        >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+    {
+        return Err(StoreError::MailboxFull);
+    }
+    Ok(())
+}
+
+fn mailbox_occupancy(state: &MemoryState, parent: &SessionId) -> usize {
     state
-        .active_activations
-        .values()
-        .filter(|active| {
-            active.parent_session_id.as_ref() == Some(parent)
-                && active.completion_reserved_bytes.is_some()
-        })
-        .count()
+        .sessions
+        .get(parent)
+        .map_or(0, |s| s.pending().count())
+        + state
+            .active_activations
+            .values()
+            .filter(|active| {
+                active.parent_session_id.as_ref() == Some(parent)
+                    && active.completion_reserved_bytes.is_some()
+            })
+            .count()
 }
 
 fn index_activity(state: &mut MemoryState, session_id: &SessionId, previous: Option<u64>) {

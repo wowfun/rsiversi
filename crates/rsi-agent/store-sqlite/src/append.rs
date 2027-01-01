@@ -20,11 +20,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-pub(super) fn mailbox_slots(
-    connection: &Connection,
-    session: &SessionId,
-    include_pending: bool,
-) -> Result<usize> {
+pub(super) fn mailbox_slots(connection: &Connection, session: &SessionId) -> Result<usize> {
     let occupied: i64 = connection
         .prepare_cached(concat!(
             "SELECT (SELECT COUNT(*) FROM store_records INDEXED BY child_records
@@ -32,29 +28,14 @@ pub(super) fn mailbox_slots(
             child_record!(),
             " AND json_extract(payload,'$.p') = ?1
                    AND record_key > 'aa:' AND record_key < 'aa;')
-              + CASE WHEN ?2 THEN (SELECT COUNT(*) FROM store_records
+              + (SELECT COUNT(*) FROM store_records
                   WHERE record_key >= 'pm:' || ?1 || char(1)
-                  AND record_key < 'pm:' || ?1 || char(2)) ELSE 0 END"
+                  AND record_key < 'pm:' || ?1 || char(2))"
         ))
-        .and_then(|mut statement| {
-            statement.query_row(params![session.as_str(), include_pending], |row| row.get(0))
-        })
+        .and_then(|mut statement| statement.query_row([session.as_str()], |row| row.get(0)))
         .map_err(sql_error)?;
     usize::try_from(occupied)
         .map_err(|_| StoreError::Corrupt("mailbox occupancy exceeds usize".into()))
-}
-
-pub(super) fn require_mailbox_slot(
-    connection: &Connection,
-    session: &SessionId,
-    error: &str,
-) -> Result<()> {
-    if mailbox_slots(connection, session, true)?
-        >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
-    {
-        return Err(StoreError::Invalid(error.into()));
-    }
-    Ok(())
 }
 
 enum ActivationWrite {
@@ -609,11 +590,11 @@ impl ControlIndexer<'_, '_, '_> {
             AgentControlRecordBody::CompletionReserved {
                 parent_session_id, ..
             } => {
-                require_mailbox_slot(
-                    self.transaction,
-                    parent_session_id,
-                    "parent mailbox has no completion-reservation capacity",
-                )?;
+                if mailbox_slots(self.transaction, parent_session_id)?
+                    >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES
+                {
+                    return Err(StoreError::MailboxFull);
+                }
                 self.project_activation()
             }
             AgentControlRecordBody::ActivationStarted { .. }
@@ -1274,7 +1255,7 @@ fn admit_messages(
     if !correct_root {
         return Err(StoreError::Invalid(WRONG_ROOT.into()));
     }
-    let occupied = mailbox_slots(connection, session, true)?;
+    let occupied = mailbox_slots(connection, session)?;
     let batch = controls.iter().map_while(|record| match record.body() {
         AgentControlRecordBody::MessageAccepted {
             root_session_id,
@@ -1288,9 +1269,7 @@ fn admit_messages(
             return Err(StoreError::Invalid(WRONG_ROOT.into()));
         }
         if occupied + offset >= rsi_agent_session_protocol::MAXIMUM_PENDING_AGENT_MESSAGES {
-            return Err(StoreError::Invalid(
-                "mailbox exceeds its pending-message bound".into(),
-            ));
+            return Err(StoreError::MailboxFull);
         }
     }
     if super::session_index_pages::find_settled_message(connection, session, index, |id| {

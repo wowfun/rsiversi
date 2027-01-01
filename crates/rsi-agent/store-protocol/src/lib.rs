@@ -3035,11 +3035,11 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             "this Agent Store does not support active-activation indexing".into(),
         ))
     }
-    /// Counts active child activations reserving completion capacity in a parent mailbox.
-    async fn completion_reservation_count(&self, parent_session_id: &SessionId) -> Result<usize> {
-        let _ = parent_session_id;
+    /// Counts pending messages and slots reserved for child completions at one cut.
+    async fn mailbox_occupancy(&self, session_id: &SessionId) -> Result<usize> {
+        let _ = session_id;
         Err(StoreError::Invalid(
-            "this Agent Store does not support completion-reservation indexing".into(),
+            "this Agent Store does not support mailbox occupancy reads".into(),
         ))
     }
     /// Lists sessions whose terminal Turn still waits for descendants.
@@ -3121,6 +3121,9 @@ pub enum StoreError {
     /// has not been admitted or applied. This is not an uncertain write outcome.
     #[error("Agent Store validation capacity is busy")]
     ValidationBusy,
+    /// A message or completion reservation had no free slot. Nothing was committed.
+    #[error("Agent mailbox is full")]
+    MailboxFull,
     /// Read allocation refused its supplied byte admission before copying.
     /// Only an API Capacity refusal maps here; malformed admission is Invalid.
     #[error("Agent Store read byte capacity exhausted")]

@@ -1815,33 +1815,35 @@ pub async fn assert_mechanical_store_contract(
                     expected_control_seq: reserved_full_control_seq,
                     header: None,
                     facts: Vec::new(),
-                    controls: vec![AgentControlRecord::new(
-                        reserved_full_control_seq + 1,
-                        99,
-                        AgentControlRecordBody::MessageAccepted {
-                            message: AgentMessage {
-                                message_id: MessageId::new("message-blocked-by-reservation")
-                                    .unwrap(),
-                                source: AgentMessageSource::Human { attribution: None },
-                                content: vec![AgentMessageContent::Text {
-                                    text: "must preserve completion capacity".into(),
-                                }],
-                                options: MessageOptions::default(),
+                    controls: vec![
+                        AgentControlRecord::new(
+                            reserved_full_control_seq + 1,
+                            99,
+                            AgentControlRecordBody::MessageAccepted {
+                                message: AgentMessage {
+                                    message_id: MessageId::new("message-blocked-by-reservation")
+                                        .unwrap(),
+                                    source: AgentMessageSource::Human { attribution: None },
+                                    content: vec![AgentMessageContent::Text {
+                                        text: "must preserve completion capacity".into(),
+                                    }],
+                                    options: MessageOptions::default(),
+                                },
+                                root_session_id: session_id.clone(),
+                                delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
+                                bound_turn_id: None,
+                                target: MessageTarget::NextStep,
+                                wake_required: false,
                             },
-                            root_session_id: session_id.clone(),
-                            delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
-                            bound_turn_id: None,
-                            target: MessageTarget::NextStep,
-                            wake_required: false,
-                        },
-                    )
-                    .unwrap()],
+                        )
+                        .unwrap()
+                    ],
                 }],
                 required_active_activations: Vec::new(),
                 quiescent_descendants_of: None,
             })
             .await,
-        Err(StoreError::Invalid(message)) if message.contains("pending-message bound")
+        Err(StoreError::MailboxFull)
     ));
     store
         .commit_agent(AtomicAgentCommit {
@@ -1920,32 +1922,34 @@ pub async fn assert_mechanical_store_contract(
                     expected_control_seq: full_control_seq,
                     header: None,
                     facts: Vec::new(),
-                    controls: vec![AgentControlRecord::new(
-                        full_control_seq + 1,
-                        100,
-                        AgentControlRecordBody::MessageAccepted {
-                            message: AgentMessage {
-                                message_id: MessageId::new("message-beyond-bound").unwrap(),
-                                source: AgentMessageSource::Human { attribution: None },
-                                content: vec![AgentMessageContent::Text {
-                                    text: "must not enter the mailbox".into(),
-                                }],
-                                options: MessageOptions::default(),
+                    controls: vec![
+                        AgentControlRecord::new(
+                            full_control_seq + 1,
+                            100,
+                            AgentControlRecordBody::MessageAccepted {
+                                message: AgentMessage {
+                                    message_id: MessageId::new("message-beyond-bound").unwrap(),
+                                    source: AgentMessageSource::Human { attribution: None },
+                                    content: vec![AgentMessageContent::Text {
+                                        text: "must not enter the mailbox".into(),
+                                    }],
+                                    options: MessageOptions::default(),
+                                },
+                                root_session_id: session_id.clone(),
+                                delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
+                                bound_turn_id: None,
+                                target: MessageTarget::NextStep,
+                                wake_required: false,
                             },
-                            root_session_id: session_id.clone(),
-                            delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
-                            bound_turn_id: None,
-                            target: MessageTarget::NextStep,
-                            wake_required: false,
-                        },
-                    )
-                    .unwrap()],
+                        )
+                        .unwrap()
+                    ],
                 }],
                 required_active_activations: Vec::new(),
                 quiescent_descendants_of: None,
             })
             .await,
-        Err(StoreError::Invalid(message)) if message.contains("pending-message bound")
+        Err(StoreError::MailboxFull)
     ));
     let mailbox = store
         .read_agent_mailbox(&session_id, MailboxRead::All)

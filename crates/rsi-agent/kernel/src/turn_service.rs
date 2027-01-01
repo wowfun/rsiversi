@@ -1483,12 +1483,6 @@ impl AgentKernel {
                 "fresh message submission selected an existing session".into(),
             ));
         }
-        let completion_reservations = self
-            .inner
-            .store
-            .completion_reservation_count(&session_id)
-            .await
-            .map_err(turn_store_error)?;
         let expected_fact_seq = scan.durable_fact_seq;
         let bound_turn_id = if request.delivery == MessageDelivery::Steer {
             if (!request.message.source.is_direct() && source.is_none())
@@ -1519,7 +1513,6 @@ impl AgentKernel {
         {
             return Err(TurnError::ContinuationDisarmed);
         }
-        let pending_count = scan.pending.len();
         let superseded = if !automatic
             && !matches!(owner, MessageAdmission::BackgroundJob)
             && target == MessageTarget::NextTurn
@@ -1532,13 +1525,6 @@ impl AgentKernel {
         } else {
             Vec::new()
         };
-        if pending_count
-            .saturating_sub(superseded.len())
-            .saturating_add(completion_reservations)
-            >= MAXIMUM_PENDING_AGENT_MESSAGES
-        {
-            return Err(TurnError::Capacity);
-        }
         let baseline = match &request.session {
             SubmitSession::Fresh(prepared) => {
                 if auto_review::fresh(prepared)?.is_some() {
@@ -1893,22 +1879,6 @@ impl AgentKernel {
                 return Err(TurnError::Invalid(
                     "Agent-sourced child activation requires its parent activation to remain active".into(),
                 ));
-            }
-            let pending = self
-                .inner
-                .store
-                .read_agent_mailbox_summary(parent_session_id)
-                .await
-                .map_err(turn_store_error)?;
-            let reservations = self
-                .inner
-                .store
-                .completion_reservation_count(parent_session_id)
-                .await
-                .map_err(turn_store_error)?;
-            if pending.pending_count.saturating_add(reservations) >= MAXIMUM_PENDING_AGENT_MESSAGES
-            {
-                return Err(TurnError::Capacity);
             }
             active
         } else {

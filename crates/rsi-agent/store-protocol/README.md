@@ -521,7 +521,11 @@ next-Step inputs before waking inputs and claims them atomically.
 
 Within each Session append, capacity and reservation
 checks observe controls in sequence order, including slots released or consumed
-earlier in that append. The same activation transitions govern append
+earlier in that append. Admitting a message or reserving a child completion
+without a free slot returns `StoreError::MailboxFull` and rolls back the
+whole commit. The occupancy read counts pending messages and reserved
+child completions together for callers that can omit an optional message.
+The same activation transitions govern append
 and replay. A claim binds one Turn, further claims keep that binding,
 and Steer requires a matching Running or Parked Turn. Before settlement,
 a child with a completion parent must have reserved a mailbox slot.

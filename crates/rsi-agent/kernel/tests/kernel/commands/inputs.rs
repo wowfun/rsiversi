@@ -64,6 +64,7 @@ async fn inbox_pause_command_injection_preserves_pause_and_receipt_retry_cannot_
             let invocation = fixture.invocation(request, true).await;
             let prepared = fixture.kernel.prepare_resume(session).await.unwrap();
             counted.mailbox.reads.lock().unwrap().clear();
+            counted.mailbox.summaries.store(0, Ordering::Relaxed);
             let receipt = fixture
                 .kernel
                 .execute(prepared, invocation.clone())
@@ -72,6 +73,10 @@ async fn inbox_pause_command_injection_preserves_pause_and_receipt_retry_cannot_
             assert!(
                 counted.mailbox.reads.lock().unwrap().is_empty(),
                 "command admission read pending message bodies for {request}"
+            );
+            assert_eq!(
+                counted.mailbox.summaries.load(Ordering::Relaxed),
+                usize::from(!paused)
             );
             let mailbox = read_mailbox().await;
             assert_eq!(mailbox.inbox_paused, paused);

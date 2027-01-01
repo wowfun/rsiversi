@@ -2865,15 +2865,13 @@ impl SessionStore for SqliteStore {
         .await
     }
 
-    async fn completion_reservation_count(&self, parent_session_id: &SessionId) -> Result<usize> {
-        if !self.can_have_records(parent_session_id) {
+    async fn mailbox_occupancy(&self, session_id: &SessionId) -> Result<usize> {
+        if !self.can_have_records(session_id) {
             return Ok(0);
         }
-        let parent_session_id = parent_session_id.clone();
-        self.with_reader(move |connection| {
-            super::append::mailbox_slots(connection, &parent_session_id, false)
-        })
-        .await
+        let session_id = session_id.clone();
+        self.with_reader(move |connection| super::append::mailbox_slots(connection, &session_id))
+            .await
     }
 
     async fn list_waiting_activations(
