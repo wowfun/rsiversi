@@ -2433,11 +2433,7 @@ fn base_fragment(
             },
         ),
         ProfileEntry::new("rsi-spill", "rsi.spill.local", Value::Null),
-        ProfileEntry::new(
-            "rsi-process",
-            PROCESS_FACTORY,
-            json!({"capture_output":true}),
-        ),
+        ProfileEntry::new("rsi-process", PROCESS_FACTORY, Value::Null),
         ProfileEntry::new("rsi-pty", "rsi.pty", Value::Null),
         ProfileEntry::new("rsi-mcp", "rsi.mcp", Value::Null),
         ProfileEntry::new(

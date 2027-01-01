@@ -1158,8 +1158,11 @@ whose preparation failed; it never prints raw plugin diagnostics or configuratio
 Workspace interval review is composed through the ordinary
 [review owner](../workspace-review/README.md). Standard native Session execution
 awaits its baseline before effects and final comparison after controlled-work
-settlement. Git captures use Files, Process and Sandbox; the product summary
-Domain is separate from Agent history. Startup awaits its API before client
+settlement. Git captures use Files, Process and Sandbox. The standard Host
+does not keep a second copy of helper output in the Spill cache. The caller
+must supply a capture sink for an output stream that needs later retrieval,
+as the shell does for its Session. The product summary Domain is separate
+from Agent history. Startup awaits its API before client
 negotiation. Review has no staging, restore or rollback operation.
 
 The optional linked [language addon](../../rsi-lsp/core/README.md) exposes

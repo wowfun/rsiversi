@@ -274,6 +274,18 @@ async fn workspace_review_api_waits_for_real_shell_work_and_retains_only_the_cha
     assert_eq!(requests.load(Ordering::SeqCst), 3);
     drop((client, handle));
     daemon.shutdown().await;
+    // The shell only wrote to files and the control socket. Git helper
+    // output has no reader in the Session and must not leave cache objects.
+    for partition in std::fs::read_dir(fixture.paths.cache().join("spill")).unwrap() {
+        let files: Vec<_> = std::fs::read_dir(partition.unwrap().path())
+            .unwrap()
+            .map(Result::unwrap)
+            .filter(|entry| entry.file_type().unwrap().is_dir())
+            .flat_map(|scope| std::fs::read_dir(scope.path()).unwrap())
+            .map(|entry| entry.unwrap().metadata().unwrap().len())
+            .collect();
+        assert!(files.is_empty(), "unexpected helper output sizes {files:?}");
+    }
     let daemon = DaemonFixture::new(&fixture).await;
     let client = Client::new(daemon.connection.api_client());
     let Reply::Summaries { items, next: None } = client
