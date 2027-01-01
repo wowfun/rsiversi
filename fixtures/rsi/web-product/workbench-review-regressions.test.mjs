@@ -3388,7 +3388,7 @@ const mockMux = {
         {id:"standard",name:"Legacy",description:null,source:"system",visibility:"legacy"},
         {id:"minimal",name:"Minimal",description:null,source:"system",visibility:"hidden"},
         ...window.__E2E__.builtinOnly ? [] : [
-        {id:"notes",name:"Notebook",description:window.__E2E__.notesDescription ?? "For taking notes",source:"user",broken:null},
+        {id:"notes",name:window.__E2E__.notesName ?? "Notebook",description:window.__E2E__.notesDescription ?? "For taking notes",source:"user",broken:null},
         {id:"broken",name:null,description:null,source:"user",broken:"Invalid preset source",visibility:"offered"},
         ],
       ]};
@@ -18580,6 +18580,25 @@ async function checkQueuedPreset(context, origin, locale) {
       if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"preset-"+key+"-"+locale+".png")});
     };
     await shot("queued");
+    assert(await tip.evaluate(async el => {
+      const {localeStore, setLocale, ensureLocaleLoaded} = await import("/document/assets/kernel/i18n.js");
+      const original = localeStore.getSnapshot();
+      const next = original === "en" ? "zh-CN" : "en";
+      const before = el.textContent;
+      await ensureLocaleLoaded(next);
+      try {
+        setLocale(next);
+        return el.isConnected && el.textContent !== before;
+      } finally { setLocale(original); }
+    }), "the queued hint follows the workbench language in place");
+    await button.press("Enter");
+    await menu.locator('[data-preset="chat"]').focus();
+    await page.evaluate(() => window.__E2E__.controller.preferences.setChatEnabled(false));
+    assert(await menu.isHidden());
+    assert(await tip.isHidden());
+    assert(await button.evaluate(el => document.activeElement === el));
+    await page.evaluate(() => window.__E2E__.controller.preferences.setChatEnabled(true));
+    await tip.waitFor();
     await page.setViewportSize({width:390,height:844});
     await page.waitForFunction(() => window.__E2E__.app.dock.store.getSnapshot().isCompactViewport);
     await shot("phone");
@@ -18708,6 +18727,18 @@ async function checkSessionModes(context, origin, locale) {
     });
     const hero = page.locator(".rsi-preset-trigger");
     assert(await hero.isHidden());
+    const setChat = enabled => page.evaluate(enabled => window.__E2E__.controller.preferences.setChatEnabled(enabled), enabled);
+    await setChat(true);
+    await hero.press("Enter");
+    const stale = page.locator('.rsi-preset-menu [data-preset=chat]');
+    await stale.focus();
+    const retired = await stale.elementHandle();
+    await setChat(false);
+    await retired.evaluate(el => el.click());
+    assert.equal(await page.evaluate(() => window.__E2E__.controller.store.getSnapshot().draft.preset), null,
+      "hiding Chat retires its open action");
+    assert(await hero.isHidden());
+    assert(await page.locator(".rsi-composer-input").evaluate(el => el === document.activeElement));
     await openSidebarSettings(page);
     await page.locator('[data-settings-tab="agent-presets"]').click();
     const trigger = page.locator(".rsi-mode-heading button");
@@ -18900,6 +18931,16 @@ async function checkSessionPreset(context, origin, locale) {
     await picker.click();
     await choice.click();
     assert.equal((await log('select-published-preset')).length,1);
+    await picker.click();
+    await choice.focus();
+    await page.evaluate(async () => {
+      const f = window.__E2E__;
+      f.notesName = "Renamed";
+      await f.controller.setup.readAgentPresets(true);
+    });
+    assert(await choice.isHidden());
+    assert.equal(await picker.textContent(), "Renamed");
+    assert(await picker.evaluate(el => el === document.activeElement));
     await page.evaluate(() => { window.__E2E__.presetCommit = Promise.withResolvers(); });
     await picker.click();
     await page.locator('[data-preset="ptc"]').click();

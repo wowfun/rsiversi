@@ -975,7 +975,11 @@ to Advanced settings, keeping a saved or active choice intelligible.
 Each available description appears below its preset name and is available
 to assistive technologies. Touch targets are at least 44 px high. The up and
 down arrows, Home and End move between available choices and skip broken
-presets. Escape returns focus to the trigger.
+presets. Escape returns focus to the trigger. A new roster or change
+to Chat visibility retires open choices without changing the draft.
+Use the current roster name for the chosen ID even after a rename. Return
+focus within the picker to its trigger, or to the editor if the trigger
+disappears. Preserve focus elsewhere.
 A workspace draft keeps its staged choice across workspace switches. An
 ordinary new Session uses the saved default, including Chat or a custom mode,
 and otherwise starts in Agent Mode. Explicit authoring opens Agent Mode.
@@ -1006,7 +1010,10 @@ After a message is queued, the main composer offers the same picker while
 the [published preset remains selectable](../../../crates/rsi/session-api/README.md).
 Only a Host owner with configuration access can change it. A live revision
 updates the button and retires the previous menu choices. The first
-recorded Fact retires the control.
+recorded Fact retires the control. The [queued hint](persistence.md)
+appears only while both built-in Agent and Chat modes are selectable.
+Update its language in place.
+Changing their visibility does not count as a dismissal.
 
 Devices with configuration access can browse Session modes in Settings.
 The initial roster includes the current selection, revision and Legacy switch.

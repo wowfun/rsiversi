@@ -66,12 +66,11 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
   button.popoverTargetElement = menu;
   picker.append(button, menu);
 
-  let opened: AbortController | undefined;
-  type Binding = {target:string; read:AbortController; view?:SessionPreset; name?:string; pending?:Promise<unknown>};
+  type Binding = {target:string; read:AbortController; view?:SessionPreset; pending?:Promise<unknown>};
   let binding: Binding | undefined;
   let visible = false;
   let projected: {target:string; view:SessionPreset} | undefined;
-  let tip: HTMLElement | undefined;
+  let tip: {notice:HTMLElement; localize():void} | undefined;
   const {setup, preferences} = controller;
   let chat = preferences.store.getSnapshot().chat_enabled;
   let options: AgentPresetRow[] = [];
@@ -90,9 +89,17 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     options = roster ? visibleModes(roster, chat) : [];
     unavailable = false;
     if (visible || binding) label();
+    if (menu.matches(":popover-open")) {
+      if (roster && !button.hidden && menu.querySelector("[role=status]")) showChoices(roster);
+      else menu.hidePopover();
+    }
+    if (!composer.hidden) offerTip();
   }
   const stopCatalog = setup.presetRoster.subscribe(refreshOptions);
-  const stopLocale = localeStore.subscribe(refreshOptions);
+  const stopLocale = localeStore.subscribe(() => {
+    tip?.localize();
+    refreshOptions();
+  });
   const stopPreferences = preferences.store.subscribe(() => {
     const enabled = preferences.store.getSnapshot().chat_enabled;
     if (chat === enabled) return;
@@ -106,10 +113,13 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     const selected = binding?.view;
     const roster = setup.presetRoster.getSnapshot();
     const current = selected?.preset_id ?? draft.preset?.id ?? roster?.default;
-    button.hidden = !setup.store.getSnapshot().allowed || (!!activeSessionId && !selected?.revision)
+    const hidden = !setup.store.getSnapshot().allowed || (!!activeSessionId && !selected?.revision)
       || (visible && !roster && !unavailable) || (options.length === 1 && options[0]!.id === current);
-    title.textContent = binding?.name ?? options.find(row => row.id === current)?.name
-      ?? draft.preset?.name ?? (current ? presetName(current) : t("preset.default"));
+    if (hidden && picker.contains(doc.activeElement)) editor.focus();
+    button.hidden = hidden;
+    const mode = options.find(row => row.id === current)
+      ?? (draft.preset?.id === current && draft.preset?.source !== "system" ? draft.preset : null);
+    title.textContent = mode ? mode.name ?? mode.id : current ? presetName(current) : t("preset.default");
     button.title = title.textContent;
     button.setAttribute("aria-label", t("preset.choose") + " · " + title.textContent);
     menu.setAttribute("aria-label", t("preset.choose"));
@@ -136,30 +146,36 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       editor.removeEventListener("input", yieldTip);
       try { globalThis.localStorage?.setItem(tipKey,"1"); } catch { /* This window still remembers. */ }
     } else if (projected) yielded.add(controller.store.getSnapshot().draft);
-    tip?.remove();
+    hideTip();
+  }
+
+  function hideTip() {
+    if (tip?.notice.contains(doc.activeElement)) (button.hidden ? editor : button).focus();
+    tip?.notice.remove();
     tip = undefined;
   }
 
-  async function offerTip(signal:AbortSignal) {
-    const {draft} = controller.store.getSnapshot();
-    if (dismissed || yielded.has(draft) || editor.value) return;
-    try { dismissed = globalThis.localStorage?.getItem(tipKey) === "1"; } catch { /* Use memory. */ }
-    if (dismissed) return;
-    editor.addEventListener("input", yieldTip, {once:true,signal});
-    await setup.readAgentPresets().catch(() => {}); // Only the menu reports catalog errors.
-    if (signal.aborted || dismissed || yielded.has(draft) || editor.value ||
-        !["ptc","chat"].every(id => options.some(row => row.id === id && !row.broken))) return;
+  function offerTip() {
+    if (dismissed || yielded.has(controller.store.getSnapshot().draft) || editor.value) return;
+    if (!["ptc","chat"].every(id => options.some(row => row.id === id && row.source === "system" && !row.broken))) {
+      hideTip();
+      return;
+    }
+    if (tip) return;
     const notice = doc.createElement("div");
     notice.className = "rsi-preset-notice";
     notice.setAttribute("role","note");
     const title = doc.createElement("strong");
-    title.textContent = t("preset.tip");
     const body = doc.createElement("span");
-    body.textContent = t("preset.tipBody");
     const close = doc.createElement("button");
     close.type = "button";
     close.className = "rsi-btn-ghost";
-    close.setAttribute("aria-label",t("settings.close"));
+    function localize() {
+      title.textContent = t("preset.tip");
+      body.textContent = t("preset.tipBody");
+      close.setAttribute("aria-label",t("settings.close"));
+    }
+    localize();
     close.append(icon(doc,"close"));
     close.onclick = event => { event.stopPropagation(); closeTip(true); button.focus(); };
     notice.onclick = () => { yieldTip(); editor.focus(); };
@@ -170,7 +186,7 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       close.click();
     };
     notice.append(title,body,close);
-    tip = notice;
+    tip = {notice,localize};
     card.prepend(notice);
   }
 
@@ -191,9 +207,8 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     }
     if (menu.matches(":popover-open")) menu.hidePopover();
     if (!composer.hidden) {
+      hideTip();
       if (composer.contains(doc.activeElement)) editor.focus();
-      tip?.remove();
-      tip = undefined;
       composer.hidden = true;
       if (outlet) picker.remove(); else element.append(picker);
       bind(false);
@@ -209,7 +224,12 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       binding = {...queued,read};
       composer.append(picker);
       composer.hidden = false;
-      void offerTip(read.signal);
+      if (!dismissed) {
+        try { dismissed = globalThis.localStorage?.getItem(tipKey) === "1"; } catch { /* Use memory. */ }
+      }
+      if (!dismissed) editor.addEventListener("input", yieldTip, {once:true,signal:read.signal});
+      if (!setup.presetRoster.getSnapshot()) void setup.readAgentPresets().catch(() => {});
+      offerTip();
       button.disabled = false;
       label();
     } else bind(visible && picker.parentElement === element);
@@ -251,7 +271,6 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       if (current !== binding) return;
       current.view = {preset_id:row.id, revision};
       if (projected?.target === current.target) projected.view = current.view;
-      current.name = row.source === "system" ? undefined : row.name ?? undefined;
       label();
     } catch (error) {
       if (current !== binding) return;
@@ -291,13 +310,26 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
     if (doc.activeElement === doc.body || doc.activeElement === button) button.focus();
   }
 
-  menu.addEventListener("beforetoggle", async event => {
-    opened?.abort();
-    if (event.newState === "closed" && menu.contains(doc.activeElement)) button.focus();
+  menu.onbeforetoggle = event => {
+    if (event.newState === "closed") {
+      if (menu.contains(doc.activeElement)) button.focus();
+      menu.replaceChildren();
+      return;
+    }
+    if (!setup.store.getSnapshot().allowed) return event.preventDefault();
+    const roster = setup.presetRoster.getSnapshot();
+    if (roster) return showChoices(roster);
+    const status = doc.createElement("div");
+    status.setAttribute("role", "status");
+    status.textContent = t("preset.loading");
+    menu.append(status);
+    void setup.readAgentPresets().catch(error => {
+      status.textContent = error instanceof Error ? error.message : String(error);
+    });
+  };
+
+  function showChoices(roster: PresetRoster) {
     menu.replaceChildren();
-    if (event.newState === "closed") return;
-    const request = new AbortController();
-    opened = request;
     const selectedId = binding?.view?.preset_id ?? controller.store.getSnapshot().draft.preset?.id;
     function choice(row: AgentPresetRow | null) {
       const item = doc.createElement("button");
@@ -322,33 +354,20 @@ export function agentPresetPicker(doc: Document, controller: WorkbenchController
       return item;
     }
     const followDefault = binding ? null : choice(null);
-    if (followDefault) {
-      followDefault.autofocus = true;
-      menu.append(followDefault);
+    if (followDefault) menu.append(followDefault);
+    let selected: HTMLButtonElement | undefined;
+    for (const row of options) {
+      if (followDefault && row.id === roster.default) followDefault.append(" · " + (row.name ?? row.id));
+      const item = choice(row);
+      menu.append(item);
+      if (row.id === selectedId && !item.disabled) selected = item;
     }
-    if (!controller.setup.store.getSnapshot().allowed) return;
-    const status = doc.createElement("div");
-    status.setAttribute("role", "status");
-    status.textContent = t("preset.loading");
-    menu.append(status);
-    try {
-      const {default: current} = await setup.readAgentPresets();
-      if (request.signal.aborted) return;
-      let selected: HTMLButtonElement | undefined;
-      for (const row of options) {
-        if (followDefault && row.id === current) followDefault.append(" · " + (row.name ?? row.id));
-        const item = choice(row);
-        menu.append(item);
-        if (row.id === selectedId && !item.disabled) selected = item;
-      }
-      status.remove();
-      if (doc.activeElement === (followDefault ?? button)) {
-        (selected ?? followDefault ?? menu.querySelector("button:enabled"))?.focus();
-      }
-    } catch (error) {
-      if (!request.signal.aborted) status.textContent = error instanceof Error ? error.message : String(error);
+    const initial = selected ?? followDefault ?? menu.querySelector<HTMLButtonElement>("button:enabled");
+    if (initial) {
+      initial.autofocus = true;
+      if (doc.activeElement === button && menu.matches(":popover-open")) initial.focus();
     }
-  });
+  }
 
   return {element, composer, project, sync, captureBlankSelection, dispose() {
     stopCatalog();
