@@ -65,12 +65,13 @@ try {
   }
   browser = await launchWorkbenchBrowser();
   const first = await editor('en', 1440, 'light');
-  await first.open(/^standard/i);
+  await first.open(/^Agent Mode/);
   const original = await first.dialog.locator('pre').textContent();
   assert.match(original, /rsi\.agent\.todo/);
+  assert.match(original, /rsi\.agent\.program\.tools/);
   assert.equal(await first.remove.count(), 0);
   await first.capture('readonly');
-  const readonly = first.dialog.getByRole('region', {name:/Standard.*TOML/i});
+  const readonly = first.dialog.getByRole('region', {name:/Agent Mode.*TOML/i});
   const close = first.dialog.locator('header').getByRole('button', {name:'Close', exact:true});
   const done = first.dialog.locator('footer').getByRole('button', {name:'Close', exact:true});
   const copy = first.dialog.getByRole('button', {name:'Make a copy'});
@@ -146,6 +147,7 @@ try {
   await first.dialog.getByRole('button', {name:'Plugins'}).click();
   await first.toggle.press('Space');
   await toml.click();
+  await text.waitFor();
   const draft = await text.inputValue();
   assert.match(draft, /plugin = "rsi\.agent\.todo"\nenabled = false/);
   await text.fill('[invalid');
@@ -155,6 +157,7 @@ try {
   await text.fill('# Revision test\n' + draft);
   await first.capture('toml');
   await first.dialog.getByRole('button', {name:'Plugins'}).click();
+  await first.toggle.waitFor();
   assert.equal(await first.toggle.isChecked(), false);
   await first.save.click();
   await first.dialog.waitFor({state:'hidden'});
@@ -169,9 +172,12 @@ try {
   assert.equal(await readFile(path, 'utf8'), saved);
   await stale.capture('stale');
   await stale.dialog.getByRole('button', {name:'重新加载源文件'}).click();
+  await stale.toggle.waitFor();
   assert.equal(await stale.toggle.isChecked(), false);
   await stale.dialog.getByRole('button', {name:'TOML'}).click();
-  assert.equal(await stale.dialog.locator('textarea').inputValue(), saved);
+  const reloaded = stale.dialog.locator('textarea');
+  await reloaded.waitFor();
+  assert.equal(await reloaded.inputValue(), saved);
   await stale.capture('toml');
   await stale.page.keyboard.press('Escape');
   await chooseDefaultPreset(first.page, target);
@@ -202,10 +208,10 @@ try {
   await reopened.remove.click();
   await reopened.remove.click();
   await reopened.dialog.waitFor({state:'hidden'});
-  await reopened.page.locator('.rsi-preset-roster input[value="standard"]:checked:enabled').waitFor();
+  await reopened.page.locator('.rsi-preset-roster input[value="ptc"]:checked:enabled').waitFor();
   await assert.rejects(readFile(path), {code:'ENOENT'});
   await writeBrowserResult(join(report, 'result.json'), browser, {
-    platform:process.platform, live, source:'standard', target,
+    platform:process.platform, live, source:'ptc', target,
     invalid_rejected:true, stale_delete_rejected:true, restart_default:header.agent_preset_id,
     todo_enabled:false, turn:terminal.outcome.status, after_delete:await reopened.choice.inputValue(),
     authoring_provider_requests:0, fixture_requests:service.provider.requests.length,
