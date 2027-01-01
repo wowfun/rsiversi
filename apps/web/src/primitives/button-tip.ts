@@ -19,16 +19,19 @@ export function buttonTip(btn: HTMLButtonElement, className: string, hoverMs = 0
     clearTimeout(preview);
     if (event.newState === "closed") pinned = false;
   };
-  btn.onfocus = show;
-  btn.onblur = hide;
+  btn.onfocus = event => { if (event.relatedTarget !== tip) show(); };
+  // Scrollable content may take keyboard focus or receive the pointer.
+  btn.onblur = event => { if (event.relatedTarget !== tip) hide(); };
+  tip.onblur = event => { if (event.relatedTarget !== btn) hide(); };
   btn.onpointerenter = event => {
     if (event.pointerType !== "mouse" || tip.matches(":popover-open")) return;
     if (hoverMs) preview = window.setTimeout(hover, hoverMs);
     else hover();
   };
-  btn.onpointerleave = () => {
+  btn.onpointerleave = tip.onpointerleave = event => {
     clearTimeout(preview);
-    if (!pinned && !btn.matches(":focus-visible")) hide();
+    if (event.relatedTarget === tip || event.relatedTarget === btn) return;
+    if (!pinned && !btn.matches(":focus-visible") && tip.ownerDocument.activeElement !== tip) hide();
   };
   btn.onclick = event => {
     // The first activation keeps a preview open. Later activation uses the native toggle.

@@ -6474,8 +6474,22 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 .rsi-token-pill:is(:hover, :focus-within),
 .rsi-quote-chip { background: var(--rsi-surface-muted); }
 
+.rsi-quote-excerpt {
+  min-width: 24px;
+  align-self: stretch;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font: inherit;
+  color: var(--rsi-text-muted);
+  text-align: start;
+  cursor: pointer;
+}
+.rsi-quote-excerpt:is(:hover, :focus-visible), .rsi-quote-chip-remove:is(:hover, :focus-visible) {
+  color: var(--rsi-text);
+}
 .rsi-token-pill > span,
-.rsi-quote-chip > span {
+.rsi-quote-excerpt {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -8311,16 +8325,27 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
 }
 
 .rsi-models-help {
-  box-sizing: border-box;
   width: min(320px, calc(100vw - 24px));
   max-height: min(45dvh, 240px);
+  font-size: 13px;
+}
+.rsi-quote-preview {
+  width: max-content;
+  max-width: min(480px, 100vw - 24px);
+  max-height: 40dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-size: inherit;
+  white-space: pre-wrap;
+}
+.rsi-models-help, .rsi-quote-preview {
+  box-sizing: border-box;
   padding: 10px 12px;
   border: 1px solid var(--rsi-border);
   border-radius: var(--rsi-radius-md);
   background: var(--rsi-surface-layer-2);
   color: var(--rsi-text);
   box-shadow: var(--rsi-elevation-prominent);
-  font-size: 13px;
   line-height: 1.5;
   font-weight: 400;
   overflow-wrap: anywhere;
@@ -14667,6 +14692,7 @@ button.rsi-history-notice { cursor: pointer; }
 }
 @media (pointer: coarse), (max-width: 520px) {
   .rsi-token-remove,
+  .rsi-quote-excerpt,
   .rsi-quote-chip-remove,
   .rsi-input-attachments button { min-width: 44px; min-height: 44px; }
 }
@@ -15685,8 +15711,9 @@ button.rsi-history-notice { cursor: pointer; }
 .rsi-quote-chip {
   border-radius: var(--rsi-radius-sm);
   border-inline-start: 3px solid var(--rsi-accent);
+  margin-block: 2px;
+  max-width: min(100% - 5px, 240px);
 }
-.rsi-quote-chip > span { color: var(--rsi-text-muted); }
 .rsi-text-interaction {
   position: absolute;
   pointer-events: auto;

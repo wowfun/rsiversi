@@ -5350,8 +5350,13 @@ cells, retain the selected columns, their header and alignment, escape
 literal pipes and leave unselected body cells blank. Use only the selected
 part of a header when the range includes header text.
 
-Each occurrence has its own removal control, including repeated quotes. Only
-sending turns them into Markdown blockquotes.
+A draft chip displays a short single-line excerpt. Hover, focus or activate
+the excerpt to inspect the exact quote in a scrollable popover. The
+pointer can enter it. Tab moves focus into the preview for keyboard
+scrolling. Escape dismisses it. Closed previews keep the full text in the draft. Each
+occurrence has its own removal control described by the excerpt, including
+repeated quotes. Both actions have 44 px touch targets. Only sending turns
+them into Markdown blockquotes.
 The message limit applies to the combined input, with no separate chip count
 limit. One blank line separates quotes and precedes any body text. At this
 boundary typed line breaks survive, as does whitespace at the end of the body.

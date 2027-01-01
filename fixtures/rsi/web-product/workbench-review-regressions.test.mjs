@@ -16172,7 +16172,7 @@ async function checkSelectionActions(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.slots.discardGeneration("selection@1"));
     assert(await quote.evaluate(el=>el===document.activeElement));
     await quote.press("Enter");
-    assert.equal(await page.locator(".rsi-quote-chip").getAttribute("title"),
+    assert.equal(await page.locator("[data-action=preview-quote]").textContent(),
       locale === "en" ? "Check the **second** chart." : "请核对**第二张**图的读数。");
     await page.evaluate(()=>{
       const area = document.querySelector('[data-entry-id="select"] .rsi-entry-body');
@@ -16182,7 +16182,7 @@ async function checkSelectionActions(context, origin, locale) {
       area.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
     });
     await quote.click();
-    assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),
+    assert.equal(await page.locator("[data-action=preview-quote]").last().textContent(),
       locale === "en" ? "**econd** chart.\n\nThi" : "**二张**图的读数。\n\n这里是");
     const markdown = "Run `npm test`, open `http://127.0.0.1:3201/page?a=1&b=2` or [docs](https://example.org/guide).\n\n```ts\nconst tag = '``';\n```";
     await page.evaluate(text=>{
@@ -16203,8 +16203,12 @@ async function checkSelectionActions(context, origin, locale) {
       el.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
     });
     await quote.click();
-    assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),markdown,
+    const quoted = page.locator(".rsi-quote-chip").last();
+    const preview = quoted.locator("[data-action=preview-quote]");
+    await preview.focus();
+    assert.equal(await quoted.locator(":popover-open").textContent(),markdown,
       "copy the selected source with its language but no code controls");
+    await preview.press("Escape");
     assert(await page.evaluate(()=>{
       const env=window.__E2E__;
       env.installSelection("contextmenu");
@@ -16316,7 +16320,7 @@ async function checkQuoteLinks(context, origin) {
         element.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
       },[start,end]);
       await action.click();
-      return page.locator(".rsi-quote-chip").last().getAttribute("title");
+      return page.locator("[data-action=preview-quote]").last().textContent();
     };
     assert.equal(await quote("code a",9,15),"`"+url+"`");
     assert.equal(await quote("a strong",1,4),"[Open **this guide**](https://example.org/docs)");
@@ -16334,7 +16338,7 @@ async function checkQuoteLinks(context, origin) {
       el.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
     });
     await action.click();
-    assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),"and");
+    assert.equal(await page.locator("[data-action=preview-quote]").last().textContent(),"and");
     const label=area.locator("a strong");
     const box=await label.boundingBox();
     const y=box.y+box.height/2;
@@ -16346,9 +16350,59 @@ async function checkQuoteLinks(context, origin) {
     assert.match(await page.evaluate(()=>getSelection().toString()),/gui/);
     assert.equal(await page.locator(".rsi-browser-address").count(),0);
     await action.click();
-    assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),
+    assert.equal(await page.locator("[data-action=preview-quote]").last().textContent(),
       "[Open **this guide**](https://example.org/docs)");
+    await checkQuotePreviews(page);
   } finally { await page.close(); }
+}
+
+async function checkQuotePreviews(page) {
+  await page.setViewportSize({width:390,height:844});
+  const long="The exact excerpt\n\n" + "本行保留完整数据。\n".repeat(500) + "End of quote";
+  await page.evaluate(long=>{
+    const store=window.__E2E__.controller.store;
+    store.setState(s=>({...s,draft:{...s.draft,quotes:[long,"A","A"]}}));
+  },long);
+  const chips=page.locator("[data-quote-preview]");
+  const first=chips.first();
+  assert.equal(await chips.count(),3);
+  assert.equal(await first.getAttribute("title"),null);
+  assert((await first.textContent()).length<long.length);
+  const trigger=first.locator("[data-action=preview-quote]");
+  const popup=first.locator("[popover]");
+  await trigger.hover();
+  await popup.waitFor({timeout:2000});
+  assert.equal(await popup.textContent(),long);
+  assert(await popup.evaluate(el=>{
+    const box=el.getBoundingClientRect();
+    return box.x>=0&&box.right<=innerWidth&&box.y>=0&&box.bottom<=innerHeight&&
+      el.scrollHeight>el.clientHeight&&el.scrollWidth<=el.clientWidth;
+  }));
+  const box=await popup.boundingBox();
+  await page.mouse.move(box.x+40,box.y+box.height/2,{steps:8});
+  await page.mouse.wheel(0,260);
+  await page.waitForFunction(()=>document.querySelector(".rsi-quote-preview:popover-open")?.scrollTop>0,null,{timeout:2000});
+  await page.mouse.move(2,2);
+  await popup.waitFor({state:"hidden",timeout:2000});
+  await trigger.focus();
+  await popup.waitFor({timeout:2000});
+  await trigger.press("Tab");
+  assert(await popup.evaluate(el=>el===document.activeElement));
+  assert.equal(await popup.evaluate(el=>{el.scrollTop=0;return el.scrollTop;}),0);
+  await page.keyboard.press("PageDown");
+  await page.waitForFunction(()=>document.activeElement.scrollTop>0,null,{timeout:2000});
+  await page.keyboard.press("Escape");
+  await popup.waitFor({state:"hidden",timeout:2000});
+  assert.equal(await popup.textContent(),"");
+  assert(await trigger.evaluate(el=>el===document.activeElement));
+  const remove=chips.last().locator("[data-action=remove-quote]");
+  assert(await remove.evaluate(el=>el.ariaDescribedByElements[0].textContent==="A"));
+  assert(await chips.last().evaluate(el=>[...el.querySelectorAll("button")].every(btn=>
+    btn.offsetWidth>=44 && btn.offsetHeight>=44)));
+  await remove.press("Enter");
+  assert.equal(await chips.count(),2);
+  assert.deepEqual(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().draft.quotes),[long,"A"]);
+  assert(await page.locator("[data-composer-input]").evaluate(el=>el===document.activeElement));
 }
 
 async function checkReplyImages(context, origin, locale) {

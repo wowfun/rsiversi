@@ -1,6 +1,7 @@
 import {quoteExclusions, rangeToMarkdown} from "./range-to-markdown.ts";
 import type { SlotAuthorityHandle, SlotOutletController } from "../../kernel/slots.ts";
 import { t } from "../../kernel/i18n.ts";
+import { buttonTip } from "../../primitives/button-tip.ts";
 import { icon } from "../../primitives/icon.ts";
 
 export function splitLeadingBlockquotes(text: string): { quotes: string[]; body: string } {
@@ -106,7 +107,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
 
   function refreshLabels(): void {
     floatingAction.textContent = t("composer.quoteAction");
-    for (const button of quoteStrip.querySelectorAll("button")) {
+    for (const button of quoteStrip.querySelectorAll(".rsi-quote-chip-remove")) {
       button.setAttribute("aria-label", t("composer.removeQuote"));
     }
   }
@@ -132,14 +133,26 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     const chip = doc.createElement("span");
     chip.className = "rsi-quote-chip";
     chip.dataset.quotePreview = "true";
-    chip.title = full;
-    const text = doc.createElement("span");
-    text.textContent = full.replace(/\s+/g, " ");
+    const text = doc.createElement("button");
+    text.type = "button";
+    text.className = "rsi-quote-excerpt";
+    text.dataset.action = "preview-quote";
+    // Only shape a short line in the editor. Keep a UTF-16 pair together at the cut.
+    const end = full.length > 96 && full.codePointAt(95)! > 0xffff ? 97 : 96;
+    text.textContent = full.length > end ? full.slice(0, end) + "…" : full;
+    const tip = buttonTip(text, "rsi-quote-preview");
+    tip.tabIndex = 0;
+    tip.setAttribute("role", "region");
+    tip.ariaLabelledByElements = [text];
+    tip.addEventListener("beforetoggle", event => {
+      tip.textContent = event.newState === "open" ? full : "";
+    });
     const remove = doc.createElement("button");
     remove.type = "button";
     remove.className = "rsi-quote-chip-remove";
     remove.dataset.action = "remove-quote";
     remove.setAttribute("aria-label", t("composer.removeQuote"));
+    remove.ariaDescribedByElements = [text];
     remove.append(icon(doc, "close"));
     remove.onclick = () => {
       const index = Array.prototype.indexOf.call(quoteStrip.children, chip);
@@ -150,7 +163,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
       onQuotesChange?.();
       input.focus();
     };
-    chip.append(text, remove);
+    chip.append(text, tip, remove);
     quoteStrip.append(chip);
   }
 

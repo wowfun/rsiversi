@@ -23,7 +23,14 @@ export async function verifyConversationDrafts(page) {
       el.dispatchEvent(new PointerEvent('pointerup', {bubbles:true}));
     });
     await page.locator('[data-action=quote-selection]').click();
-    const quoted = await quotes.getAttribute('title');
+    const readQuote = async () => {
+      const preview = quotes.locator('[data-action=preview-quote]');
+      await preview.focus();
+      const text = await quotes.locator(':popover-open').textContent();
+      await preview.press('Escape');
+      return text;
+    };
+    const quoted = await readQuote();
     assert(quoted);
     await prompt.fill('Draft for the original conversation');
     const started = page.waitForRequest(uploadUrl);
@@ -50,8 +57,8 @@ export async function verifyConversationDrafts(page) {
     await page.locator(`[data-session-id="${original}"]`).click();
     await chip.waitFor();
     assert.equal(await prompt.evaluate(field => field.value), 'Draft for the original conversation');
-    assert.equal(await quotes.getAttribute('title'), quoted);
-    await quotes.locator('button').click();
+    assert.equal(await readQuote(), quoted);
+    await quotes.locator('[data-action=remove-quote]').click();
     assert.equal(await quotes.count(), 0);
     // Non-current blank rows stay hidden in the sidebar; New Session returns to the same blank and its draft.
     assert.equal(await page.locator(`[data-session-id="${other}"]`).count(), 0);
