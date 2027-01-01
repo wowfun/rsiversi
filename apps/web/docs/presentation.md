@@ -1396,8 +1396,9 @@ Pointer hover stays distinct from the option selected by the keyboard.
 When the two groups
 would overlap, the trailing controls wrap together and remain aligned to
 the end of the composer. The running main and side composers show Stop
-as a square in a round button. Keep its localized accessible name and
-explain the owner restriction when disabled. Hide the disabled Send
+as a square in a round button. Send and Stop use the control accent
+with at least 3 to 1 icon contrast in both themes. Keep Stop’s localized
+accessible name and explain the owner restriction when disabled. Hide the disabled Send
 arrow while Stop is present. Keep Stop available alongside a sendable
 draft. In the main composer expose the alternate queue or steering
 action only when the delivery choice applies. Keep the primary arrow at

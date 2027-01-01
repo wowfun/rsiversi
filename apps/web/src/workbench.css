@@ -5886,7 +5886,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   color: var(--rsi-text);
   cursor: pointer;
 }
-.rsi-send, .rsi-stop { background: light-dark(rgb(65, 118, 230), rgb(122, 170, 255)); box-shadow: none; color: #fff; }
+.rsi-send, .rsi-stop { background: var(--rsi-accent); box-shadow: none; color: #fff; }
 .rsi-stop .rsi-icon { width: 20px; height: 20px; }
 .rsi-stop:not([hidden]) ~ .rsi-send:disabled { display: none; }
 .rsi-send:disabled, .rsi-stop:disabled { opacity: 0.4; cursor: default; }

@@ -20973,6 +20973,18 @@ async function checkComposerSubmission(context, origin, locale) {
     assert.equal(await primary.getAttribute("aria-label"),locale === "en" ? "Send" : "发送");
     await input.fill('busy');
     assert(await stop.isVisible() && await primary.isVisible() && await alternate.isVisible());
+    for (const theme of ["dark","light"]) {
+      await emulateTheme(page, theme);
+      for (const action of [stop,primary]) {
+        const colors = await action.evaluate(button => [
+          getComputedStyle(button.querySelector("svg")).color, getComputedStyle(button).backgroundColor,
+        ]);
+        assert(colorContrast(...colors) >= 3, colors.join(" on "));
+      }
+      if (theme === "dark" && process.env.RSI_WEB_REPORT) {
+        await page.screenshot({path:join(process.env.RSI_WEB_REPORT, "busy-composer-dark-" + locale + ".png")});
+      }
+    }
     await input.evaluate(el => {
       const data = "\u3000".repeat(5);
       el.dispatchEvent(new CompositionEvent("compositionstart", {bubbles:true}));
