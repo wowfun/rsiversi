@@ -1407,15 +1407,20 @@ impl AgentKernel {
         if let SubmitSession::Resume(prepared) = &request.session {
             self.inner.resume_issuer.inspect(prepared)?;
         }
-        if let Some(error) = lock_state(&self.inner)
-            .sessions
-            .get(&session_id)
-            .and_then(|session| session.permanent_flush_error.clone())
-        {
-            return Err(TurnError::Flush(error));
+        // Submission admission prevents this suffix growing before the commit.
+        let pending_tail = {
+            let state = lock_state(&self.inner);
+            let session = state.sessions.get(&session_id);
+            if let Some(error) = session.and_then(|s| s.permanent_flush_error.as_ref()) {
+                return Err(TurnError::Flush(error.clone()));
+            }
+            session
+                .and_then(|s| s.pending.back())
+                .map_or(0, |fact| fact.seq())
+        };
+        if pending_tail != 0 {
+            self.fence_pending_terminal(&session_id).await?;
         }
-
-        self.fence_pending_terminal(&session_id).await?;
         let observed_execution = self.inner.execution_messages.snapshot(&session_id);
         let durable_header = match read_validated_header_bounded(&self.inner, &session_id).await {
             Ok(header) => Some(header),
@@ -1559,11 +1564,12 @@ impl AgentKernel {
                 .map_err(|error| TurnError::Invalid(error.to_string()))?,
             );
         }
+        let message_id = request.message.message_id.clone();
         let control = AgentControlRecord::new(
             control_seq,
             self.inner.clock.now_ms().max(1),
             AgentControlRecordBody::MessageAccepted {
-                message: request.message.clone(),
+                message: request.message,
                 delivery: request.delivery,
                 bound_turn_id,
                 root_session_id: root_session_id.clone(),
@@ -1589,32 +1595,34 @@ impl AgentKernel {
         let source_lease = source
             .map(|(caller, cancellation)| self.admit_agent_mutation(caller, cancellation))
             .transpose()?;
-        let execution_reservation = self.inner.execution_messages.reserve(
-            &session_id,
-            &request.message.message_id,
-            execution.as_ref(),
-        )?;
+        let execution_reservation =
+            self.inner
+                .execution_messages
+                .reserve(&session_id, &message_id, execution.as_ref())?;
         let kernel = self.clone();
         self.owned_commit(async move {
             let _admission = admission;
             let _baseline_resources = baseline_resources;
             let _execution_admission = execution_admission;
             let _source_lease = source_lease;
-            let commit = kernel
-                .commit_agent_with_flush_conflict_retry(AtomicAgentCommit {
-                    sessions: vec![AtomicSessionAppend {
-                        session_id: session_id.clone(),
-                        expected_fact_seq,
-                        expected_control_seq: scan.durable_control_seq,
-                        header,
-                        facts: Vec::new(),
-                        controls,
-                    }],
-                    required_active_activations: Vec::new(),
-                    quiescent_descendants_of: None,
-                })
-                .await?
-                .map_err(turn_store_error)?;
+            let batch = AtomicAgentCommit {
+                sessions: vec![AtomicSessionAppend {
+                    session_id: session_id.clone(),
+                    expected_fact_seq,
+                    expected_control_seq: scan.durable_control_seq,
+                    header,
+                    facts: Vec::new(),
+                    controls,
+                }],
+                required_active_activations: Vec::new(),
+                quiescent_descendants_of: None,
+            };
+            let commit = if pending_tail > expected_fact_seq {
+                kernel.commit_agent_with_flush_conflict_retry(batch).await?
+            } else {
+                kernel.inner.commit_agent(batch).await
+            }
+            .map_err(turn_store_error)?;
             let observed_fact_seq = commit
                 .sessions
                 .first()
@@ -1631,7 +1639,7 @@ impl AgentKernel {
             kernel.request_ready_scan();
             Ok(MessageReceipt {
                 session_id,
-                message_id: request.message.message_id,
+                message_id,
                 accepted_control_seq: control_seq,
                 observed_fact_seq,
                 state: MessageState::Pending,

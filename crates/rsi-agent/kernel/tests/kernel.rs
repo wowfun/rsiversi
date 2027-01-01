@@ -80,6 +80,7 @@ enum WaitResumeFault {
 #[derive(Debug)]
 struct MailboxProbe {
     summaries: AtomicUsize,
+    accepted_content: AtomicUsize,
     reads: Mutex<std::collections::BTreeMap<SessionId, usize>>,
     selections: Mutex<std::collections::BTreeMap<SessionId, usize>>,
     claim_selections: AtomicUsize,
@@ -92,6 +93,7 @@ impl Default for MailboxProbe {
         Self {
             reads: Mutex::default(),
             summaries: AtomicUsize::new(0),
+            accepted_content: AtomicUsize::new(0),
             selections: Mutex::default(),
             claim_selections: AtomicUsize::new(0),
             claim_references: AtomicBool::new(false),
@@ -689,6 +691,17 @@ impl SessionStore for FactReadRaceStore {
         &self,
         commit: rsi_agent_store_protocol::AtomicAgentCommit,
     ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::AtomicAgentCommitResult> {
+        for record in commit.sessions.iter().flat_map(|append| &append.controls) {
+            if let rsi_agent_session_protocol::AgentControlRecordBody::MessageAccepted {
+                message,
+                ..
+            } = record.body()
+            {
+                self.mailbox
+                    .accepted_content
+                    .store(message.content.as_ptr().addr(), Ordering::Relaxed);
+            }
+        }
         if self.mailbox.claim_references.load(Ordering::Relaxed) {
             assert!(
                 commit

@@ -853,6 +853,9 @@ acquired. A controls-only Agent commit that loses its Fact-tail compare to that
 exact resident suffix waits for the suffix to become durable, refreshes only
 the affected Fact-less append cursor, and retries once. Other Store conflicts
 retain their ordinary failure meaning.
+A submitted message moves into its acceptance. With admission held, only
+Facts already pending can race that acceptance. When the observed Store cursor
+covers them, the Kernel hands off the batch without retaining a retry copy.
 Dropping a reservation releases its capacity. A cancelled hydration leader
 settles all followers before removing the shared load. Installing a hydrated
 Session releases its load reservation under the same state lock. Joined

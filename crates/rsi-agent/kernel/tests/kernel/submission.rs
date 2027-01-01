@@ -1,6 +1,40 @@
 use super::*;
 use rsi_agent_store_protocol::MailboxRead;
 
+#[tokio::test]
+async fn uncontended_acceptance_moves_the_submitted_content_into_the_store() {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let worker = kernel.start_workers();
+    let header = header("submission-ownership");
+    for id in ["first", "resumed"] {
+        let session = if id == "first" {
+            fresh(header.clone())
+        } else {
+            resume(&kernel, header.session_id().clone()).await
+        };
+        let message = mailbox_message(id);
+        let content = message.content.as_ptr().addr();
+        let receipt = kernel
+            .submit_message(SubmitMessage {
+                session,
+                message,
+                delivery: rsi_agent_session_protocol::MessageDelivery::NextStep,
+            })
+            .await
+            .unwrap();
+        assert_eq!(receipt.message_id.as_str(), id);
+        assert_eq!(
+            store.mailbox.accepted_content.load(Ordering::Relaxed),
+            content
+        );
+    }
+    kernel.shutdown(worker).await.unwrap();
+}
+
 #[tokio::test(start_paused = true)]
 async fn fresh_submission_returns_only_after_its_acceptance_is_durable() {
     let store = Arc::new(MemoryStore::new());
