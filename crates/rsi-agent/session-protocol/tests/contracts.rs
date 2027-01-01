@@ -398,6 +398,39 @@ fn redirected_plugin_children_keep_the_creation_directory_across_nested_delegati
     }
 }
 
+fn assert_retry_source(parent: &SessionHeader, child: &SessionHeader) {
+    let selection = ModelSelection::baseline(parent.settings());
+    let preset = parent.agent_preset_id();
+    let matches = |header: &SessionHeader| header.matches_spawn_source(parent, preset, &selection);
+    assert!(matches(child));
+    assert!(matches(
+        &child
+            .clone()
+            .with_delegated_policy(SandboxMode::ReadOnly, false, true)
+            .unwrap()
+    ));
+    assert!(!child.matches_spawn_source(parent, &AgentPresetId::new("other").unwrap(), &selection));
+    let mut other = selection.clone();
+    other.model = ModelRef::new("route", "different").unwrap();
+    assert!(!child.matches_spawn_source(parent, preset, &other));
+    for (path, replacement) in [
+        ("/settings/settings_id", json!("other")),
+        ("/settings/system_prompt", json!("Different instructions")),
+        (
+            "/settings/sandbox",
+            serde_json::to_value(SessionPermission::standard("workspace-write").unwrap()).unwrap(),
+        ),
+        ("/protection/key", json!("different")),
+    ] {
+        let mut changed = serde_json::to_value(child).unwrap();
+        *changed.pointer_mut(path).unwrap() = replacement;
+        assert!(
+            !matches(&serde_json::from_value(changed).unwrap()),
+            "{path}"
+        );
+    }
+}
+
 #[test]
 fn protection_is_bounded_immutable_and_part_of_header_identity() {
     let ordinary = SessionHeader::new_local(
@@ -471,6 +504,7 @@ fn protection_is_bounded_immutable_and_part_of_header_identity() {
         )
         .unwrap();
     assert_eq!(child.protection(), Some(&scope));
+    assert_retry_source(&protected, &child);
     assert!(protected.with_protection(scope).is_err());
     for value in [
         json!({"namespace":"","key":"rule"}),

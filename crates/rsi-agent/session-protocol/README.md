@@ -926,6 +926,11 @@ role seed, source digest and immutable original-request digest. This seed is
 separate from the effective DelegationPolicy, which intersects ancestor Tool
 restrictions. A child never inherits its parent's spawn receipt or rereads the
 definition during restore. Kernel owns fresh resolution versus exact retry.
+A retry compares the saved Turn owner, parent fingerprint, creation workspace,
+protection, preset, model selection and inherited settings by reference.
+The working directory and delegated file-access ceiling remain those of the
+original admission. The caller checks lineage, role, initial output and input
+against the request.
 Headers without a named spawn omit this optional field, preserving their canonical
 encoding and existing fingerprint.
 

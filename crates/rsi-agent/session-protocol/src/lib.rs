@@ -2282,6 +2282,47 @@ impl SessionHeader {
         Self::checked(child)
     }
 
+    /// Checks the inherited fields of a Turn-owned spawn against its original source.
+    /// The caller checks request lineage, role, output binding and initial message.
+    pub fn matches_spawn_source(
+        &self,
+        parent: &Self,
+        preset: &AgentPresetId,
+        selection: &ModelSelection,
+    ) -> bool {
+        // The original working directory, sandbox and approval ceiling survive later changes.
+        let FrozenAgentSettings {
+            settings_id,
+            system_prompt,
+            default_model,
+            default_reasoning_effort,
+            sandbox,
+            require_approval: _,
+            pricing,
+            output_budgets,
+        } = self.settings();
+        let source = parent.settings();
+        self.completion_parent() == Some(parent.session_id())
+            && self
+                .history_origin()
+                .is_some_and(|history| history.parent_header_fingerprint == parent.fingerprint())
+            && self.creation_coordinates() == parent.creation_coordinates()
+            && self.protection() == parent.protection()
+            && self.agent_preset_id() == preset
+            && default_model == &selection.model
+            && default_reasoning_effort == &selection.reasoning_effort
+            && settings_id == &source.settings_id
+            && system_prompt == &source.system_prompt
+            && pricing == &source.pricing
+            && output_budgets == &source.output_budgets
+            && match sandbox {
+                FrozenFilePolicy::Sandbox(_) => true,
+                FrozenFilePolicy::Preset(permission) => {
+                    permission.is_auto() && permission.approval == ApprovalPromptPolicy::Never
+                }
+            }
+    }
+
     /// Derives an unseeded plugin-owned child at the captured parent's settings and authority.
     pub fn plugin_child(
         &self,

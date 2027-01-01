@@ -2387,7 +2387,6 @@ impl AgentKernel {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
     async fn existing_spawn(
         &self,
         request: &SpawnAgentRequest,
@@ -2437,40 +2436,21 @@ impl AgentKernel {
                 "spawn retry disagrees with frozen role or request".into(),
             ));
         }
-        let parent = request.caller.header();
-        let expected = parent
-            .forked_child(
-                request.child_session_id.clone(),
-                header.created_at_ms(),
-                origin.clone(),
-                role_selection(request, saved).unwrap_or(selection).clone(),
-                Some(header.coordinates()),
+        let initial = header
+            .initial_output()
+            .map(|binding| (&binding.message_id, &binding.contract));
+        let expected = request
+            .output_contract
+            .as_ref()
+            .map(|contract| (&request.message_id, contract));
+        if header.session_id() != &request.child_session_id
+            || initial != expected
+            || !header.matches_spawn_source(
+                request.caller.header(),
+                preset,
+                role_selection(request, saved).unwrap_or(selection),
             )
-            .and_then(|expected| expected.with_agent_preset_id(preset.clone()))
-            .and_then(|expected| {
-                expected.with_delegated_policy(
-                    header.settings().sandbox(),
-                    header.settings().require_approval(),
-                    header
-                        .settings()
-                        .permission()
-                        .is_some_and(SessionPermission::is_auto),
-                )
-            })
-            .and_then(|header| {
-                header.with_spawn_bindings(
-                    Some(policy.clone()),
-                    saved.cloned(),
-                    request.output_contract.clone().map(|contract| {
-                        rsi_agent_session_protocol::InitialOutputContract {
-                            message_id: request.message_id.clone(),
-                            contract,
-                        }
-                    }),
-                )
-            })
-            .map_err(|error| TurnError::Invalid(error.to_string()))?;
-        if expected != header || origin.parent.fingerprint() != parent.fingerprint() {
+        {
             return Err(TurnError::Invalid(
                 "spawn retry disagrees with existing child Header".into(),
             ));
