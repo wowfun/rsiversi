@@ -100,7 +100,7 @@ pub type SessionObservationStream = std::pin::Pin<
 >;
 
 /// Maximum aggregate canonical media bytes referenced by one Session message.
-pub const MAXIMUM_SESSION_INPUT_MEDIA_BYTES: usize = 64 * 1024 * 1024;
+pub const MAXIMUM_SESSION_INPUT_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Current validated Agent defaults for newly created drafts.
 pub trait AgentSettingsSource: fmt::Debug + Send + Sync + 'static {
@@ -557,8 +557,9 @@ pub fn validate_session_input(content: &[SessionInput]) -> Result<()> {
             "Session input must contain 1..={MAXIMUM_AGENT_MESSAGE_CONTENT_BLOCKS} blocks"
         )));
     }
+    // At most 64 blocks, each bounded by its own text, preview or image limit.
     let mut text_bytes = 0_usize;
-    let mut image_bytes = 0_usize;
+    let mut image_bytes = 0_u64;
     let mut references = 0_usize;
     for block in content {
         match block {
@@ -568,36 +569,14 @@ pub fn validate_session_input(content: &[SessionInput]) -> Result<()> {
                     .validate()
                     .map_err(|error| SessionError::Invalid(error.to_string()))?;
                 references += 1;
-                text_bytes = text_bytes
-                    .checked_add(reference.preview.len())
-                    .ok_or_else(|| {
-                        SessionError::Invalid("reference preview bytes overflowed".into())
-                    })?;
+                text_bytes += reference.preview.len();
             }
             SessionInput::Text { text } => {
-                if text.is_empty()
-                    || text.len() > rsi_agent_session_protocol::MAXIMUM_TURN_TEXT_BYTES
-                    || text
-                        .chars()
-                        .any(|character| character == '\0' || character == '\u{7f}')
-                {
-                    return Err(SessionError::Invalid(format!(
-                        "Session message text must contain 1..={} safe UTF-8 bytes",
-                        rsi_agent_session_protocol::MAXIMUM_TURN_TEXT_BYTES
-                    )));
-                }
-                text_bytes = text_bytes.checked_add(text.len()).ok_or_else(|| {
-                    SessionError::Invalid("Session input text byte total overflowed".into())
-                })?;
+                rsi_agent_session_protocol::validate_turn_text(text)
+                    .map_err(|error| SessionError::Invalid(error.to_string()))?;
+                text_bytes += text.len();
             }
-            SessionInput::Image { media, .. } => {
-                let bytes = usize::try_from(media.bytes()).map_err(|_| {
-                    SessionError::Invalid("Session media byte length is unsupported".into())
-                })?;
-                image_bytes = image_bytes.checked_add(bytes).ok_or_else(|| {
-                    SessionError::Invalid("Session media bytes overflowed".into())
-                })?;
-            }
+            SessionInput::Image { media, .. } => image_bytes += media.bytes(),
         }
     }
     if references > rsi_agent_session_protocol::MAXIMUM_MESSAGE_REFERENCES {

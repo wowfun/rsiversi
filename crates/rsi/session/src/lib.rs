@@ -1618,22 +1618,6 @@ impl LocalSessionHandle {
         Option<rsi_execution::ExecutionLease>,
         Vec<rsi_agent_store_protocol::PreparedCasObject>,
     )> {
-        let mut media_bytes: usize = 0;
-        for block in content {
-            if let AgentMessageContent::Image { media, .. } = block {
-                let bytes = usize::try_from(media.bytes()).map_err(|_| {
-                    SessionError::Invalid("Session media input is too large".into())
-                })?;
-                media_bytes = media_bytes
-                    .checked_add(bytes)
-                    .filter(|&total| {
-                        total <= rsi_session_protocol::MAXIMUM_SESSION_INPUT_MEDIA_BYTES
-                    })
-                    .ok_or_else(|| {
-                        SessionError::Invalid("Session media input exceeds its byte limit".into())
-                    })?;
-            }
-        }
         let execution = self.prepare_workspace(header).await?;
         let mut publications = Vec::new();
         for block in content {
@@ -2554,43 +2538,32 @@ impl SessionHandle for LocalSessionHandle {
             self.validate_model_selection(&selected)?;
         }
         let mut state = rsi_counters::observe!(Locking, self.state.lock().await);
-        if let HandleState::Attached(header) = &*state {
+        let (session, input, draft) = if let HandleState::Attached(header) = &*state {
             let header = Arc::clone(header);
             drop(state);
             let session = self.resume_for_input().await?;
-            // These publication guards are GC roots until the awaited admission returns.
-            let (message, execution, _publications) =
-                self.prepare_message(request, &header).await?;
-            let result = self
-                .services
-                .turns
-                .submit_message(SubmitAgentMessage {
-                    session: Self::bind_submission(session, execution)?,
-                    message,
-                    delivery,
-                })
-                .await
-                .map_err(map_turn_error);
-            if result.is_ok()
-                && let Some(owner) = &self.services.references
-            {
-                for snapshot in &pending {
-                    owner.release_pending(self.session_id(), snapshot);
-                }
+            let input = self.prepare_message(request, &header).await?;
+            (session, input, None)
+        } else {
+            let header = state.header()?;
+            let input = self.prepare_message(request, header).await?;
+            // Directory recovery can publish a redirected child during preparation.
+            if header.is_redirected() {
+                self.reconcile_fresh_submission(&mut state, false).await?;
             }
-            return result;
-        }
-        let header = state.header()?;
-        let (message, execution, _publications) = self.prepare_message(request, header).await?;
-        // Directory recovery may have published the otherwise blank child during preparation.
-        if header.is_redirected() {
-            self.reconcile_fresh_submission(&mut state, false).await?;
-        }
-        let session = match &*state {
-            HandleState::Fresh(draft) => SubmitSession::Fresh(draft.freeze()),
-            HandleState::Attached(_) => self.resume_for_input().await?,
-            HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
+            match &*state {
+                HandleState::Fresh(draft) => {
+                    (SubmitSession::Fresh(draft.freeze()), input, Some(state))
+                }
+                HandleState::Attached(_) => {
+                    drop(state);
+                    (self.resume_for_input().await?, input, None)
+                }
+                HandleState::Expired => return Err(SessionError::NotFound("draft lease".into())),
+            }
         };
+        // These publication guards are GC roots until the awaited admission returns.
+        let (message, execution, _publications) = input;
         let result = self
             .services
             .turns
@@ -2600,8 +2573,8 @@ impl SessionHandle for LocalSessionHandle {
                 delivery,
             })
             .await;
-        let enrollment = if matches!(*state, HandleState::Fresh(_)) {
-            self.reconcile_fresh_submission(&mut state, result.is_ok())
+        let enrollment = if let Some(mut draft) = draft {
+            self.reconcile_fresh_submission(&mut draft, result.is_ok())
                 .await
         } else {
             Ok(())
@@ -2668,6 +2641,18 @@ impl SessionHandle for LocalSessionHandle {
                 (None, Vec::new())
             }
             QueueMutation::Replace { content, .. } => {
+                let bytes = content
+                    .iter()
+                    .map(|block| match block {
+                        AgentMessageContent::Image { media, .. } => media.bytes(),
+                        _ => 0,
+                    })
+                    .sum::<u64>();
+                if bytes > rsi_session_protocol::MAXIMUM_SESSION_INPUT_MEDIA_BYTES {
+                    return Err(SessionError::Invalid(
+                        "Session media input exceeds its byte limit".into(),
+                    ));
+                }
                 let header = self.header_snapshot().await?;
                 self.verify_message_content(content, &header).await?
             }

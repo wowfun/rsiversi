@@ -275,7 +275,8 @@ disappears.
 
 `SubmitInput.content` is an immutable `ValidatedSessionInput`. Construction and
 external decoding apply the same complete-input bounds before any provider,
-Media or Store work. In-process consumers borrow the validated slice or consume
+Media or Store work. Direct text uses the Agent Turn text grammar. The sum
+of image descriptors in one submission cannot exceed 64 MiB of image data. In-process consumers borrow the validated slice or consume
 its blocks without repeating content validation. Its wire representation remains
 the ordered input array. Media existence, captured-reference binding, execution
 authority and durable admission are independently validated by their owners.

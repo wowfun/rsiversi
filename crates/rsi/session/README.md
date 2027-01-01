@@ -566,9 +566,14 @@ Running requires both an open durable Turn and a sampled current owner.
 The [summary read](../session-protocol/README.md) authorizes the Header returned
 by the Store's single metadata snapshot before returning its activity and cuts.
 
-A new queue replacement validates and verifies its replacement content in place
-under normal Session input admission, including aggregate image media bounds,
-before Kernel submission. Validation neither clones the replacement payload nor
+A direct submission consumes the [validated input](../session-protocol/README.md)
+with its aggregate image limit already enforced. Queue replacement arrives
+as a frozen Agent edit, so Session applies its image limit to the new content
+before any media reads. Both paths verify the referenced objects in place
+and hold their publication guards through Kernel submission. Published
+Sessions release handle state before preparing a new input. A draft keeps
+its lock until the first acceptance has been reconciled. In either case a
+successful acceptance releases the same pending reference reservations. Validation neither clones the replacement payload nor
 converts it through an intermediate wire representation. Replacement and
 conversion resolve committed retries before reading media or workspace
 state. Withdrawal needs neither and relies on the Kernel's receipt lookup
