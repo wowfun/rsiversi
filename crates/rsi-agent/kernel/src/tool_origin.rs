@@ -3,6 +3,7 @@
 use super::*;
 use rsi_agent_session_protocol::{ModelAttemptLog, ModelSelection, StepToolName};
 use rsi_ai_protocol::{ModelRef, ToolCallKind};
+use rsi_tools_protocol::{ToolArgumentProof, ToolArguments};
 use sha2::Sha256;
 use std::hash::{Hash as _, Hasher};
 
@@ -55,8 +56,25 @@ const CALL_WORDS: usize = rsi_ai_protocol::MAX_CONTENT_BLOCKS.div_ceil(64);
 struct Call {
     id: Box<str>,
     name: Box<str>,
+    arguments: SourceArguments,
+}
+
+enum SourceArguments {
+    Live(ToolArgumentProof),
     // Malformed model JSON can be superseded but cannot authorize any call.
-    arguments: Option<[u8; 32]>,
+    Recorded(Option<[u8; 32]>),
+}
+
+impl SourceArguments {
+    fn matches(&self, arguments: &ToolArguments) -> bool {
+        rsi_counters::observe!(Verification);
+        match self {
+            Self::Live(proof) => proof.matches(arguments),
+            Self::Recorded(expected) => {
+                expected.is_some_and(|value| value == argument_proof(arguments))
+            }
+        }
+    }
 }
 
 fn invalid(message: &str) -> TurnError {
@@ -106,16 +124,22 @@ impl ToolSource {
         let mut calls = Vec::with_capacity(requested.len());
         let mut pending = [0; CALL_WORDS];
         for (index, call) in requested.enumerate() {
-            let arguments = match call.kind {
-                ToolCallKind::Function => rsi_tools_protocol::parse_tool_arguments(&call.arguments)
-                    .ok()
-                    .as_ref()
-                    .map(argument_proof),
-                ToolCallKind::Freeform => Some(proof(Arguments::Text(&call.arguments))),
+            let arguments = if let Some(proof) = call.live_proof() {
+                SourceArguments::Live(proof)
+            } else {
+                SourceArguments::Recorded(match call.kind() {
+                    ToolCallKind::Function => {
+                        rsi_tools_protocol::parse_tool_arguments(&call.arguments())
+                            .ok()
+                            .as_ref()
+                            .map(argument_proof)
+                    }
+                    ToolCallKind::Freeform => Some(proof(Arguments::Text(&call.arguments()))),
+                })
             };
             calls.push(Call {
-                id: call.id.into(),
-                name: call.name.into(),
+                id: call.id().into(),
+                name: call.name().into(),
                 arguments,
             });
             pending[index / 64] |= 1 << (index % 64);
@@ -159,7 +183,7 @@ impl ToolSource {
         source: &EffectId,
         id: &str,
         name: &str,
-        arguments: &serde_json::Value,
+        arguments: &ToolArguments,
     ) -> TurnResult<()> {
         self.consume_call(source, id, name, arguments)
     }
@@ -169,7 +193,7 @@ impl ToolSource {
         source: &EffectId,
         id: &str,
         name: &str,
-        arguments: &serde_json::Value,
+        arguments: &ToolArguments,
     ) -> TurnResult<Arc<ModelSelection>> {
         let selection = self
             .selection
@@ -184,7 +208,7 @@ impl ToolSource {
         source: &EffectId,
         id: &str,
         name: &str,
-        arguments: &serde_json::Value,
+        arguments: &ToolArguments,
     ) -> TurnResult<()> {
         if !self.completed_from(source) {
             return Err(invalid("source is not the completed Conversation"));
@@ -200,11 +224,7 @@ impl ToolSource {
             return Err(absent());
         }
         let call = &self.calls[index];
-        if call.name.as_ref() != name
-            || call
-                .arguments
-                .is_none_or(|expected| expected != argument_proof(arguments))
-        {
+        if call.name.as_ref() != name || !call.arguments.matches(arguments) {
             return Err(invalid("call name or arguments disagree"));
         }
         *word &= !bit;
@@ -236,6 +256,10 @@ pub(super) mod tests {
     use super::*;
 
     use rsi_ai_protocol::{ContentDelta, ContentStart, FinishReason, LanguageEvent};
+
+    fn args(value: serde_json::Value) -> ToolArguments {
+        value.try_into().unwrap()
+    }
 
     fn prepared_source() -> ToolSource {
         let high = rsi_ai_protocol::ReasoningEffortId::new("high").unwrap();
@@ -336,7 +360,7 @@ pub(super) mod tests {
         let calls: Vec<_> = ids.iter().map(|id| (id.as_str(), "read")).collect();
         let live = Arc::new(source(&calls));
         let effect = &live.effect_id;
-        let args = serde_json::json!({});
+        let args = args(serde_json::json!({}));
         let mut staged = live.clone();
         for (i, id) in ids.iter().enumerate() {
             let selected = Arc::make_mut(&mut staged)
@@ -366,7 +390,7 @@ pub(super) mod tests {
     fn source_checks_exact_completed_request_and_consumes_each_call_once() {
         let original = source(&[("call-first", "tool_first"), ("call-second", "tool_second")]);
         let effect = EffectId::new("source-model").unwrap();
-        let args = serde_json::json!({});
+        let args = args(serde_json::json!({}));
         for (source_id, id, name, arguments) in [
             (
                 EffectId::new("other").unwrap(),
@@ -380,7 +404,7 @@ pub(super) mod tests {
                 effect.clone(),
                 "call-first",
                 "tool_first",
-                serde_json::json!({"extra":1}),
+                serde_json::json!({"extra":1}).try_into().unwrap(),
             ),
         ] {
             assert!(
@@ -432,7 +456,7 @@ pub(super) mod tests {
                 &EffectId::new("source-model").unwrap(),
                 "first",
                 "read",
-                &serde_json::json!({}),
+                &args(serde_json::json!({})),
             )
             .unwrap();
         rejected
@@ -440,7 +464,7 @@ pub(super) mod tests {
                 &EffectId::new("source-model").unwrap(),
                 "second",
                 "read",
-                &serde_json::json!({}),
+                &args(serde_json::json!({})),
             )
             .unwrap();
         assert!(rejected.pending_source().is_none());
@@ -455,7 +479,7 @@ pub(super) mod tests {
         ])
         .unwrap();
         remaining
-            .consume(&effect, "first", "read", &serde_json::json!({}))
+            .consume(&effect, "first", "read", &args(serde_json::json!({})))
             .unwrap();
         // Invalid model arguments can be superseded without preparing a Tool.
         assert!(
@@ -464,7 +488,7 @@ pub(super) mod tests {
                     &EffectId::new("source-model").unwrap(),
                     "second",
                     "read",
-                    &serde_json::json!({})
+                    &args(serde_json::json!({}))
                 )
                 .is_err(),
             "invalid JSON cannot establish a different typed rejection identity"
@@ -475,7 +499,7 @@ pub(super) mod tests {
         assert!(remaining.supersede(&effect).is_err());
         assert!(
             remaining
-                .consume(&effect, "second", "read", &serde_json::json!({}))
+                .consume(&effect, "second", "read", &args(serde_json::json!({})))
                 .is_err()
         );
     }
@@ -490,7 +514,7 @@ pub(super) mod tests {
                     &EffectId::new("source-model").unwrap(),
                     "call",
                     "read",
-                    &serde_json::json!({})
+                    &args(serde_json::json!({}))
                 )
                 .is_err()
         );
@@ -499,7 +523,7 @@ pub(super) mod tests {
                 &EffectId::new("source-model").unwrap(),
                 "call",
                 "read",
-                &serde_json::json!({}),
+                &args(serde_json::json!({})),
             )
             .unwrap();
         assert!(source.pending_source().is_none());
@@ -509,10 +533,114 @@ pub(super) mod tests {
                     &EffectId::new("source-model").unwrap(),
                     "call",
                     "read",
-                    &serde_json::json!({})
+                    &args(serde_json::json!({}))
                 )
                 .is_err()
         );
+    }
+
+    fn execution_attempt() -> ModelAttemptLog {
+        let mut builder = rsi_agent_session_protocol::ModelAttemptBuilder::new();
+        for event in [
+            tool(0, "z", "read", ToolCallKind::Function),
+            tool(1, "a", "read", ToolCallKind::Function),
+            delta(0, "{"),
+            delta(1, "{}"),
+            delta(0, "}"),
+            LanguageEvent::ContentFinished { index: 0 },
+            LanguageEvent::ContentFinished { index: 1 },
+            tool(2, "patch", "edit", ToolCallKind::Freeform),
+            delta(2, "水\n"),
+            LanguageEvent::ContentFinished { index: 2 },
+            tool(3, "bad", "read", ToolCallKind::Function),
+            delta(3, r#"{"a":0,"a":1}"#),
+            LanguageEvent::ContentFinished { index: 3 },
+            LanguageEvent::Finished {
+                reason: FinishReason::ToolCalls,
+                replay: None,
+            },
+        ] {
+            builder.push(1, event).unwrap();
+        }
+        builder.finish_for_execution(true, None).unwrap()
+    }
+
+    #[test]
+    fn live_calls_require_the_exact_response_and_slot_even_for_equal_inputs() {
+        let log = execution_attempt();
+        let mut src = prepared_source();
+        let effect = src.effect_id.clone();
+        src.settle(&log.clone(), 2).unwrap();
+        let mut calls = log
+            .tool_calls()
+            .unwrap()
+            .map(|c| c.into_invocation("effect"));
+        let first = calls.next().unwrap().unwrap().into_call();
+        let second = calls.next().unwrap().unwrap().into_call();
+        let patch = calls.next().unwrap().unwrap().into_call();
+        assert!(calls.next().unwrap().is_err());
+        assert_eq!(*patch.arguments, "水\n");
+        let other = execution_attempt()
+            .tool_calls()
+            .unwrap()
+            .next()
+            .unwrap()
+            .into_invocation("effect")
+            .unwrap()
+            .into_call();
+        for same_value in [
+            &other.arguments,
+            &second.arguments,
+            &args(serde_json::json!({})),
+        ] {
+            assert_eq!(*same_value, first.arguments);
+            assert!(src.consume(&effect, "z", "read", same_value).is_err());
+        }
+        assert!(src.reject(&effect, "z", "edit", &first.arguments).is_err());
+        assert_eq!(src.pending_count(), 4);
+        src.consume(&effect, "z", "read", &first.clone().arguments)
+            .unwrap();
+        assert!(src.reject(&effect, "z", "read", &first.arguments).is_err());
+        src.reject(&effect, "a", "read", &second.arguments).unwrap();
+        src.consume(&effect, "patch", "edit", &patch.arguments)
+            .unwrap();
+        assert!(
+            src.consume(&effect, "bad", "read", &args(serde_json::json!({"a":1})))
+                .is_err()
+        );
+        assert_eq!(src.pending_count(), 1);
+        src.supersede(&effect).unwrap();
+        assert_eq!(src.pending_count(), 0);
+    }
+
+    #[test]
+    fn restored_response_matches_independently_decoded_arguments_by_contents() {
+        let live = execution_attempt();
+        let encoded = serde_json::to_vec(&live).unwrap();
+        let log: ModelAttemptLog = serde_json::from_slice(&encoded).unwrap();
+        assert_eq!(live, log);
+        assert!(log.tool_calls().unwrap().all(|c| c.live_proof().is_none()));
+        let mut src = prepared_source();
+        src.settle(&log, 2).unwrap();
+        let effect = src.effect_id.clone();
+        let empty = args(serde_json::json!({}));
+        assert!(
+            src.reject(&effect, "a", "read", &args(serde_json::json!({"q":1})))
+                .is_err()
+        );
+        src.consume(&effect, "z", "read", &empty).unwrap();
+        src.reject(&effect, "a", "read", &empty).unwrap();
+        assert!(
+            src.consume(&effect, "patch", "edit", &args(serde_json::json!("水")))
+                .is_err()
+        );
+        src.consume(&effect, "patch", "edit", &args(serde_json::json!("水\n")))
+            .unwrap();
+        assert!(
+            src.reject(&effect, "bad", "read", &args(serde_json::json!({"a":1})))
+                .is_err()
+        );
+        src.supersede(&effect).unwrap();
     }
 
     #[test]
@@ -541,14 +669,14 @@ pub(super) mod tests {
         let effect = source.effect_id.clone();
         let mut left = source.clone();
         let mut right = source.clone();
-        left.consume(&effect, "first", "read", &serde_json::json!({"v":1}))
+        left.consume(&effect, "first", "read", &args(serde_json::json!({"v":1})))
             .unwrap();
         right
             .reject(
                 &effect,
                 "second",
                 "plan",
-                &serde_json::Value::String(big + "end"),
+                &args(serde_json::Value::String(big + "end")),
             )
             .unwrap();
         assert!(Arc::ptr_eq(&source.calls, &left.calls));
@@ -557,12 +685,12 @@ pub(super) mod tests {
         assert_eq!(left.pending_count(), 1);
         assert_eq!(right.pending_count(), 1);
         assert!(
-            left.reject(&effect, "first", "read", &serde_json::json!({"v":1}))
+            left.reject(&effect, "first", "read", &args(serde_json::json!({"v":1})))
                 .is_err()
         );
         right
             .clone()
-            .consume(&effect, "first", "read", &serde_json::json!({"v":1}))
+            .consume(&effect, "first", "read", &args(serde_json::json!({"v":1})))
             .unwrap();
         right.supersede(&effect).unwrap();
         assert!(right.calls.is_empty());
@@ -602,7 +730,7 @@ pub(super) mod tests {
         let effect = source.effect_id.clone();
         assert!(
             source
-                .reject(&effect, "call", "read", &serde_json::json!({"a":1}))
+                .reject(&effect, "call", "read", &args(serde_json::json!({"a":1})))
                 .is_err()
         );
         source.supersede(&effect).unwrap();
@@ -618,10 +746,14 @@ pub(super) mod tests {
         .unwrap();
         let effect = EffectId::new("source-model").unwrap();
         for value in [serde_json::json!({}), serde_json::json!("[]")] {
-            assert!(batch.consume(&effect, "call", "patch", &value).is_err());
+            assert!(
+                batch
+                    .consume(&effect, "call", "patch", &args(value))
+                    .is_err()
+            );
         }
         batch
-            .consume(&effect, "call", "patch", &serde_json::json!("{}"))
+            .consume(&effect, "call", "patch", &args(serde_json::json!("{}")))
             .unwrap();
     }
 

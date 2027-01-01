@@ -110,6 +110,11 @@ requirement, match an exact remembered scope or request a human decision.
 The [Host model policy](../turn-protocol/README.md) receives the first
 admitted human input for asynchronous titling. A missing title is harmless.
 
+Seal live model proposals with the [settlement owner](../session-protocol/README.md).
+Classifiers borrow their unmodified input. Preparation consumes the selected
+proposal and carries its exact admitted arguments through intent or rejection.
+Superseding a response before preparation needs no argument decoding.
+
 After steering has settled, an Auto response prepares every proposed Tool
 before any sibling can start. The [response gate](../auto-review/README.md)
 binds the verdict to that preparation. The scheduler consumes the prepared

@@ -126,7 +126,9 @@ The bounded sink enforces one byte budget across chunks. Encoding solely to
 measure size adds one counting pass. The source length check and the streaming
 depth and node admission are separate budgets. Observe each attempted
 identifier admission, execution authority check, caller-to-provider identity
-match and catalog ownership check. A shared identity copy does no digest work.
+match and catalog ownership check. At the model origin check count one
+comparison of the live issuance or replayed argument proof. Only replay
+constructs a private digest. A shared identity copy does no digest work.
 Observe catalog and invocation reservations including refusals. Transferring
 a permit from preparation to execution is free. Count each explicit provider,
 staging, process and enforcement lock. Portable frame admission precedes the

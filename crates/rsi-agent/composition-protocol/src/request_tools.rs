@@ -422,7 +422,7 @@ impl AgentCompositionPin {
         if registered == ToolScheduling::Exclusive
             && let Some(app) = &self.binding.application
             && let Some(callbacks) = &app.callbacks
-            && let Some(binding) = ApplicationToolBinding::find(app.view.bindings(), call.name)
+            && let Some(binding) = ApplicationToolBinding::find(app.view.bindings(), call.name())
             && callbacks
                 .parallel_safe(&binding.registration, call, stop)
                 .await

@@ -638,24 +638,24 @@ impl Driver {
             let catalog = &prepared.catalog;
             for (index, call) in calls.enumerate() {
                 if catalog.sdk_only
-                    && tools.program_role(call.name)
+                    && tools.program_role(call.name())
                         == Some(rsi_tools_protocol::ToolProgramRole::Callable)
                 {
                     return Err(failed(
                         "UNKNOWN_TOOL",
-                        format!("Use tools.{} inside run_code", call.name),
+                        format!("Use tools.{} inside run_code", call.name()),
                     ));
                 }
-                if !catalog.admits(call.name) {
+                if !catalog.admits(call.name()) {
                     return Err(failed(
                         "tool.not_admitted",
-                        format!("Tool '{}' was not selected for this Step", call.name),
+                        format!("Tool '{}' was not selected for this Step", call.name()),
                     ));
                 }
-                let scheduling = tools.scheduling(call.name).ok_or_else(|| {
+                let scheduling = tools.scheduling(call.name()).ok_or_else(|| {
                     failed(
                         "tool.not_found",
-                        format!("Tool '{}' is absent from the sealed catalog", call.name),
+                        format!("Tool '{}' is absent from the sealed catalog", call.name()),
                     )
                 })?;
                 if scheduling == ToolScheduling::ExclusiveFinal && index + 1 != total_calls {
@@ -663,7 +663,7 @@ impl Driver {
                         "tool.exclusive_final_not_last",
                         format!(
                             "Tool '{}' must be the last call in provider source order",
-                            call.name
+                            call.name()
                         ),
                     ));
                 }
@@ -1125,7 +1125,7 @@ impl Driver {
             _ => None,
         };
         let attempt = evidence
-            .finish_with_retry(retry.is_none(), retry.clone())
+            .finish_for_execution(retry.is_none(), retry.clone())
             .map_err(fatal)?;
         let facts = self
             .publish_durable(
@@ -1225,21 +1225,16 @@ impl Driver {
                 name,
                 arguments,
             } => admit(id, name, arguments).map_err(|error| tool_failure(&error))?,
-            ToolInput::Model(call) => match call.kind {
-                ToolCallKind::Function => ToolInvocation::from_json(
-                    effect_id.as_str(),
-                    call.id.to_owned(),
-                    call.name.to_owned(),
-                    &call.arguments,
-                )
-                .map_err(|error| failed("tool.invalid_arguments", error.to_string()))?,
-                ToolCallKind::Freeform => admit(
-                    call.id.to_owned(),
-                    call.name.to_owned(),
-                    Value::String(call.arguments.into_owned()),
-                )
-                .map_err(|error| tool_failure(&error))?,
-            },
+            ToolInput::Model(call) => {
+                let kind = call.kind();
+                call.into_invocation(effect_id.as_str())
+                    .map_err(|error| match kind {
+                        ToolCallKind::Function => {
+                            failed("tool.invalid_arguments", error.to_string())
+                        }
+                        ToolCallKind::Freeform => tool_failure(&error),
+                    })?
+            }
         };
         let name = &invocation.call().name;
         let program_role = composition

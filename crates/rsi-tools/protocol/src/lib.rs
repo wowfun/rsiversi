@@ -1251,18 +1251,69 @@ impl fmt::Debug for ToolRegistration {
 }
 
 /// The admitted argument value shared by the invocation, Tool and publication.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
 #[cfg_attr(any(test, feature = "schema"), schemars(inline, with = "Value"))]
 #[serde(try_from = "Value")]
-pub struct ToolArguments(Arc<Value>);
+pub struct ToolArguments(Arc<AdmittedArguments>);
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(transparent)]
+struct AdmittedArguments {
+    value: Value,
+    #[serde(skip)]
+    proof: Option<ToolArgumentProof>,
+}
+
+impl PartialEq for ToolArguments {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.value == other.0.value
+    }
+}
+
+/// Private issuance authority for one immutable batch of proposals.
+#[derive(Debug, Default)]
+pub struct ToolArgumentIssuer(Arc<()>);
+
+/// A check-only identity for the admitted arguments of a particular proposal.
+#[derive(Clone, Debug)]
+pub struct ToolArgumentProof {
+    issuer: Arc<()>,
+    block: u32,
+}
+
+impl ToolArgumentIssuer {
+    /// Identifies the source block without retaining its text or decoded value.
+    #[must_use]
+    pub fn proof(&self, block: u32) -> ToolArgumentProof {
+        ToolArgumentProof {
+            issuer: self.0.clone(),
+            block,
+        }
+    }
+
+    /// Binds the owner's admitted invocation to the block it decoded.
+    pub fn bind(&self, block: u32, invocation: &mut ToolInvocation) {
+        Arc::make_mut(&mut invocation.call.arguments.0).proof = Some(self.proof(block));
+    }
+}
+
+impl ToolArgumentProof {
+    /// Checks the exact issuance, independently of value equality.
+    #[must_use]
+    pub fn matches(&self, arguments: &ToolArguments) -> bool {
+        arguments.0.proof.as_ref().is_some_and(|other| {
+            self.block == other.block && Arc::ptr_eq(&self.issuer, &other.issuer)
+        })
+    }
+}
 
 impl TryFrom<Value> for ToolArguments {
     type Error = ToolError;
 
     fn try_from(value: Value) -> Result<Self> {
         validate_json("tool arguments", &value)?;
-        Ok(Self(Arc::new(value)))
+        Ok(Self::admitted(value))
     }
 }
 
@@ -1270,20 +1321,24 @@ impl std::ops::Deref for ToolArguments {
     type Target = Value;
 
     fn deref(&self) -> &Value {
-        &self.0
+        &self.0.value
     }
 }
 
 impl ToolArguments {
+    fn admitted(value: Value) -> Self {
+        Self(Arc::new(AdmittedArguments { value, proof: None }))
+    }
+
     /// Decodes a Tool's input directly from the shared argument tree.
     pub fn decode<'a, T: Deserialize<'a>>(&'a self) -> serde_json::Result<T> {
-        T::deserialize(&*self.0)
+        T::deserialize(&self.0.value)
     }
 
     /// Takes an independent JSON value when another owner needs it.
     #[must_use]
     pub fn into_value(self) -> Value {
-        Arc::unwrap_or_clone(self.0)
+        Arc::unwrap_or_clone(self.0).value
     }
 }
 
@@ -1369,7 +1424,7 @@ impl ToolInvocation {
 
     /// Admits strict JSON arguments directly from their source text.
     pub fn from_json(invocation_id: &str, id: String, name: String, text: &str) -> Result<Self> {
-        let arguments = ToolArguments(Arc::new(parse_tool_arguments(text)?));
+        let arguments = ToolArguments::admitted(parse_tool_arguments(text)?);
         Self::new(
             invocation_id,
             ToolCall {

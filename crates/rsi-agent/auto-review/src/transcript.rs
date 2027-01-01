@@ -113,10 +113,13 @@ impl Transcript {
             writeln!(
                 text,
                 "\n<tool-call name=\"{}\" index=\"{}\">",
-                call.name, self.calls
+                call.name(),
+                self.calls
             )
             .ok()?;
-            escape(&mut text, &call.arguments);
+            for fragment in call.fragments() {
+                escape(&mut text, fragment);
+            }
             text.push_str("\n</tool-call>");
         }
         if text.len() != start {

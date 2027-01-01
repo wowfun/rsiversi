@@ -629,3 +629,30 @@ fn tool_deserialization_revalidates_calls_and_execution_policy() {
         .is_err()
     );
 }
+
+#[test]
+fn only_the_issuer_can_bind_a_slot_to_one_admitted_input() {
+    use rsi_tools_protocol::ToolArgumentIssuer;
+    let owner = ToolArgumentIssuer::default();
+    let peer = ToolArgumentIssuer::default();
+    let slot = owner.proof(2);
+    let mut call =
+        ToolInvocation::from_json("job", "c".into(), "echo".into(), r#"{"x":1}"#).unwrap();
+    let original = call.clone();
+    assert!(!slot.matches(&call.call().arguments));
+    owner.bind(2, &mut call);
+    assert!(slot.matches(&call.call().arguments));
+    assert!(!owner.proof(0).matches(&call.call().arguments));
+    assert!(!peer.proof(2).matches(&call.call().arguments));
+    assert!(!slot.matches(&original.call().arguments));
+    assert_eq!(call.call(), original.call());
+    assert_eq!(call.request_sha256(), original.request_sha256());
+    let wire = serde_json::to_string(call.call()).unwrap();
+    assert_eq!(wire, serde_json::to_string(original.call()).unwrap());
+    let restored: ToolCall = serde_json::from_str(&wire).unwrap();
+    assert_eq!(restored, *call.call());
+    assert!(!slot.matches(&restored.arguments));
+    let (bound, _) = call.bind("owner").unwrap();
+    assert!(slot.matches(&bound.arguments));
+    assert_eq!(bound.arguments.into_value(), json!({"x":1}));
+}

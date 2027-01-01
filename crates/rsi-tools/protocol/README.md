@@ -144,6 +144,11 @@ it from JSON checks the argument limits. Preparation, policy, publication,
 middleware and the executor share the admitted value. A Tool can borrow its
 fields or deserialize its input directly. It needs a separate JSON tree only
 when another owner needs to change or retain that tree independently.
+A source owner may bind an invocation to one slot of its private
+`ToolArgumentIssuer`. A proof checks only whether the owner issued those
+arguments for that slot. Possessing a proof does not grant issuance. The
+binding shares the argument allocation across clones, has no wire form and
+does not participate in JSON equality, policy or approval identity.
 The invocation owns the canonical request digest. Catalogs forward it unchanged. The selected
 provider consumes it to bind the registration owner and obtain the call and
 retained identity. Middleware borrows the same admitted request, including

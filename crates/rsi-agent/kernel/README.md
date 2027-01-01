@@ -542,13 +542,14 @@ ToolCalls response supplies these proofs. Staged updates share the response's
 immutable proofs by call ID. Each stage owns its outstanding slots, so
 failure or cancellation cannot spend a live call. It admits at most 256 calls, 32 MiB aggregate
 output and 4 MiB of arguments per call. The
-[settled projection](../session-protocol/README.md) lends the source fields
-until the Kernel has the proof. Only a SHA-256 fingerprint of the typed
-JSON arguments remains beside each name and call ID. The input to SHA-256
-is the local Rust `Hash` representation of either borrowed text or a
-non-string JSON value. It can vary across builds, so
-recovery rebuilds the proofs from the same settlement. Neither proofs nor partial arguments have
-a separate durable record. Each slot can be consumed once. Final consumption
+[settled projection](../session-protocol/README.md) supplies a live
+response and block proof without decoding or fingerprinting arguments in
+the Kernel. A plain or restored settlement instead rebuilds a SHA-256
+fingerprint of the typed JSON arguments per call and checks it against
+the independently supplied value. Both sides use the current build's Rust
+`Hash` representation of borrowed text or non-string JSON. Neither path
+retains the model output or parsed trees. Neither has a separate durable
+record. Each slot can be consumed once. Final consumption
 or supersession releases the whole table.
 Model effect IDs cannot be reused within a Turn. Their bounded set is charged
 by the existing maximum-provider-attempt count and rebuilt during recovery.
@@ -561,8 +562,8 @@ when that Local Tool is callable from a program. Approval evidence follows the
 execution policy; membership in an application catalog does not independently
 require an approval receipt.
 Pre-start rejection consumes the same exact call proof without requiring
-execution settings and grants no caller authority. Invalid JSON has no typed argument digest and cannot be
-replaced with an invented value to record a rejection; executor preparation fails
+execution settings and grants no caller authority. Invalid JSON cannot produce bound arguments or a typed digest and
+cannot be replaced with an invented value to record a rejection; executor preparation fails
 before approval or Tool start. Such an unstarted call can still be superseded.
 Recovery applies these same
 proof checks. A bare rejection with no producing Conversation is invalid history,

@@ -6,7 +6,9 @@ use rsi_ai_protocol::{
     LanguageOutput, LanguageStreamValidator, TokenUsage, json_escaped_char_len,
     json_escaped_str_len,
 };
+use rsi_tools_protocol::{ToolArgumentIssuer, ToolArgumentProof, ToolCall, ToolInvocation};
 use serde::{Deserialize, Serialize};
+use smallvec::SmallVec;
 use smol_str::SmolStr;
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -435,6 +437,7 @@ struct SettledStream {
     data: StreamData,
     events: u64,
     live_prefix_bytes: usize,
+    issuer: Option<ToolArgumentIssuer>,
 }
 
 impl SettledStream {
@@ -480,17 +483,84 @@ impl<'de> Deserialize<'de> for ModelAttemptLog {
 /// A complete Tool proposal in a settled model response.
 #[derive(Debug)]
 pub struct RequestedToolCall<'a> {
-    /// Provider's call identity.
-    pub id: &'a str,
-    /// Tool name from the opening event.
-    pub name: &'a str,
-    /// Argument syntax.
-    pub kind: rsi_ai_protocol::ToolCallKind,
-    /// Unmodified argument text, borrowed when the stream supplied a single fragment.
-    pub arguments: Cow<'a, str>,
+    id: &'a str,
+    name: &'a str,
+    kind: rsi_ai_protocol::ToolCallKind,
+    runs: SmallVec<[&'a [SmolStr]; 1]>,
+    bytes: usize,
+    issuer: Option<&'a ToolArgumentIssuer>,
+    block: u32,
 }
 
 impl<'a> RequestedToolCall<'a> {
+    /// Provider's call identity.
+    #[must_use]
+    pub fn id(&self) -> &'a str {
+        self.id
+    }
+
+    /// Tool name from the opening event.
+    #[must_use]
+    pub fn name(&self) -> &'a str {
+        self.name
+    }
+
+    /// Argument syntax.
+    #[must_use]
+    pub fn kind(&self) -> rsi_ai_protocol::ToolCallKind {
+        self.kind
+    }
+
+    /// Original argument fragments in order, excluding intervening sibling events.
+    pub fn fragments(&self) -> impl Iterator<Item = &'a str> + '_ {
+        self.runs
+            .iter()
+            .flat_map(|&run| run.iter().map(SmolStr::as_str))
+    }
+
+    /// Borrows a single fragment, joining only when contiguous text is required.
+    #[must_use]
+    pub fn arguments(&self) -> Cow<'a, str> {
+        if let [run] = self.runs.as_slice()
+            && let [one] = *run
+        {
+            return Cow::Borrowed(one.as_str());
+        }
+        let mut text = String::with_capacity(self.bytes);
+        text.extend(self.fragments());
+        Cow::Owned(text)
+    }
+
+    /// Only a locally sealed execution has an issuer. A proof cannot be used to issue a call.
+    #[must_use]
+    pub fn live_proof(&self) -> Option<ToolArgumentProof> {
+        self.issuer.map(|issuer| issuer.proof(self.block))
+    }
+
+    /// Admits exactly the proposed arguments. No caller can replace the input under its binding.
+    pub fn into_invocation(self, effect: &str) -> rsi_tools_protocol::Result<ToolInvocation> {
+        let id = self.id.to_owned();
+        let name = self.name.to_owned();
+        let mut invocation = match self.kind {
+            rsi_ai_protocol::ToolCallKind::Function => {
+                ToolInvocation::from_json(effect, id, name, &self.arguments())?
+            }
+            rsi_ai_protocol::ToolCallKind::Freeform => ToolInvocation::new(
+                effect,
+                ToolCall {
+                    id,
+                    name,
+                    arguments: serde_json::Value::String(self.arguments().into_owned())
+                        .try_into()?,
+                },
+            )?,
+        };
+        if let Some(issuer) = self.issuer {
+            issuer.bind(self.block, &mut invocation);
+        }
+        Ok(invocation)
+    }
+
     fn append_arguments(&mut self, run: &'a [SmolStr]) -> Result<()> {
         use rsi_tools_protocol::MAXIMUM_TOOL_JSON_BYTES;
 
@@ -499,7 +569,7 @@ impl<'a> RequestedToolCall<'a> {
         } else {
             rsi_counters::observe!(Counting, run.iter().map(SmolStr::len).sum())
         };
-        let actual = self.arguments.len() + bytes;
+        let actual = self.bytes + bytes;
         if rsi_counters::observe!(Budgets, actual > MAXIMUM_TOOL_JSON_BYTES) {
             return Err(SessionError::TooLarge {
                 kind: "model Tool arguments",
@@ -507,22 +577,8 @@ impl<'a> RequestedToolCall<'a> {
                 maximum: MAXIMUM_TOOL_JSON_BYTES,
             });
         }
-        if let [one] = run {
-            self.arguments += one.as_str();
-            return Ok(());
-        }
-        match &mut self.arguments {
-            Cow::Owned(text) => text.reserve(bytes),
-            Cow::Borrowed(prefix) => {
-                let mut text = String::with_capacity(actual);
-                text.push_str(prefix);
-                self.arguments = Cow::Owned(text);
-            }
-        }
-        let text = self.arguments.to_mut();
-        for fragment in run {
-            text.push_str(fragment);
-        }
+        self.bytes = actual;
+        self.runs.push(run);
         Ok(())
     }
 }
@@ -572,7 +628,7 @@ impl ModelAttemptLog {
             event_total += record.event_count() as u64;
         }
         Self::check_encoded_size(&data, event_total, validator.assembled_bytes())?;
-        Self::from_validated_stream(data, event_total, 0)
+        Self::from_validated_stream(data, event_total, 0, false)
     }
 
     pub(super) fn body_budget(&self) -> BodyBudget {
@@ -650,6 +706,7 @@ impl ModelAttemptLog {
     /// Projects requested calls in source order. Interrupted attempts yield no calls.
     pub fn tool_calls(&self) -> Result<impl ExactSizeIterator<Item = RequestedToolCall<'_>>> {
         use rsi_ai_protocol::ContentStart;
+        let mut calls = SmallVec::<[_; 1]>::new();
         if !matches!(
             self.terminal(),
             LanguageEvent::Finished {
@@ -657,9 +714,8 @@ impl ModelAttemptLog {
                 ..
             }
         ) {
-            return Ok(Vec::new().into_iter());
+            return Ok(calls.into_iter());
         }
-        let mut calls = Vec::with_capacity(2);
         // Admission bounds the block index and routes arguments only to open calls.
         let mut positions = [0; rsi_ai_protocol::MAX_CONTENT_BLOCKS];
         for record in self.records() {
@@ -677,7 +733,10 @@ impl ModelAttemptLog {
                         id,
                         name,
                         kind: *kind,
-                        arguments: Cow::Borrowed(""),
+                        runs: SmallVec::new(),
+                        bytes: 0,
+                        issuer: self.0.issuer.as_ref(),
+                        block: *index,
                     });
                 }
                 ModelStreamRecord::ToolArgs { i, s, .. } => {
@@ -760,6 +819,7 @@ impl ModelAttemptLog {
         data: StreamData,
         events: u64,
         live_prefix_bytes: usize,
+        for_execution: bool,
     ) -> Result<Self> {
         let Some(ModelStreamRecord::Event {
             e: terminal @ (LanguageEvent::Failed { .. } | LanguageEvent::Finished { .. }),
@@ -776,10 +836,20 @@ impl ModelAttemptLog {
         {
             return Err(invalid("invalid scheduled retry for this settlement"));
         }
+        let issuer = (for_execution
+            && matches!(
+                terminal,
+                LanguageEvent::Finished {
+                    reason: rsi_ai_protocol::FinishReason::ToolCalls,
+                    ..
+                }
+            ))
+        .then(ToolArgumentIssuer::default);
         Ok(Self(Arc::new(SettledStream {
             data,
             events,
             live_prefix_bytes,
+            issuer,
         })))
     }
 
@@ -1581,12 +1651,29 @@ impl ModelAttemptBuilder {
         self.finish_with_retry(retain_context, None)
     }
 
-    /// Seals the terminal event and the executor's retry decision atomically,
-    /// coalescing adjacent same-`(kind, index)` delta runs for compact durable storage.
+    /// Seals a response for execution. The private issuer never leaves this settlement.
+    pub fn finish_for_execution(
+        self,
+        retain_context: bool,
+        scheduled_retry: Option<ScheduledModelRetry>,
+    ) -> Result<ModelAttemptLog> {
+        self.seal(retain_context, scheduled_retry, true)
+    }
+
+    /// Seals the terminal event and retry decision without live execution authority.
     pub fn finish_with_retry(
+        self,
+        retain_context: bool,
+        scheduled_retry: Option<ScheduledModelRetry>,
+    ) -> Result<ModelAttemptLog> {
+        self.seal(retain_context, scheduled_retry, false)
+    }
+
+    fn seal(
         mut self,
         retain_context: bool,
         scheduled_retry: Option<ScheduledModelRetry>,
+        for_execution: bool,
     ) -> Result<ModelAttemptLog> {
         self.seal_open();
         let live_prefix_bytes = self.encoded_len();
@@ -1604,6 +1691,7 @@ impl ModelAttemptBuilder {
             },
             self.events,
             live_prefix_bytes,
+            for_execution,
         )
     }
 }
@@ -1927,11 +2015,15 @@ mod tests {
                 assert_eq!(calls.len(), 2);
                 let first = calls.next().unwrap();
                 assert_eq!(first.id, "z");
-                assert_eq!(first.arguments, r#"{"x":"水" }"#);
-                assert!(matches!(first.arguments, Cow::Owned(_)));
+                assert_eq!(
+                    first.fragments().collect::<Vec<_>>(),
+                    ["{", r#""x":"#, r#""水""#, " ", "}"]
+                );
+                assert_eq!(first.arguments(), r#"{"x":"水" }"#);
+                assert!(matches!(first.arguments(), Cow::Owned(_)));
                 let single = calls.next().unwrap();
                 assert_eq!(single.id, "a");
-                assert!(matches!(single.arguments, Cow::Borrowed("{}")));
+                assert!(matches!(single.arguments(), Cow::Borrowed("{}")));
                 assert_eq!(single.name, "read");
             } else {
                 assert_eq!(calls.len(), 0);
@@ -1969,8 +2061,8 @@ mod tests {
                 }) if actual == LIMIT + 1));
             } else {
                 let mut calls = log.tool_calls().unwrap();
-                assert_eq!(calls.next().unwrap().arguments, "{}");
-                let joined = calls.next().unwrap().arguments;
+                assert_eq!(calls.next().unwrap().arguments(), "{}");
+                let joined = calls.next().unwrap().arguments();
                 assert_eq!(joined.len(), LIMIT);
                 assert!(joined.ends_with("界!"));
             }

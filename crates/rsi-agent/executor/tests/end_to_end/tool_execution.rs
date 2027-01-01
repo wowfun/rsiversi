@@ -390,7 +390,7 @@ async fn application_classifies_actual_arguments_again_after_an_exclusive_barrie
             _: &CancellationToken,
         ) -> bool {
             assert_eq!(registration, "first-registration");
-            let args: Value = serde_json::from_str(&call.arguments).unwrap();
+            let args: Value = serde_json::from_str(&call.arguments()).unwrap();
             args["mode"] == "read"
                 || (args["mode"] == "later" && self.0.load(Ordering::Acquire) >= 3)
         }
