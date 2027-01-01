@@ -431,7 +431,8 @@ writes to the default or shared blank samples.
 
 Use `--session-storage-populated` to exercise the same prompt corpus followed
 by a Team task, a changed file, review in a saved dock, search and a delivered
-schedule. Check the visible results before sampling both products. The native
+schedule. Check the visible results and the exercised Session's saved
+[dock layout](../../../apps/web/docs/persistence.md) before sampling each product. The native
 catalog must be the sole managed database except for the rebuildable
 `cache/rsiversi/history/v1/history.sqlite3` in this workload. Count both
 products' search columns including shadow tables, as well as their allocation.

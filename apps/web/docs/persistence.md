@@ -208,9 +208,14 @@ Device layout and Files search choices live in browser-local
 Column widths last for the current window. Neither resizing a column nor
 adapting to viewport changes writes a preference.
 
-`rsi.sidebar-right.v1` holds optional inspector layout preferences in
-localStorage. Keep the 32 most recently used Session layouts, each at most
-4 KiB of JSON. Save completed user edits to the panel order, split, pinned
+`rsi.sidebar-right.v2` holds optional inspector layout preferences in
+localStorage. Keep the 32 most recently used Session layouts in one
+atomic write. Each line is a compact ASCII JSON array of at most 4 KiB.
+Its first element is the [Session ID](../../../crates/rsi-agent/session-protocol/README.md).
+Read only that prefix when locating a layout. Decode the selected line
+on demand, leaving unrelated lines encoded. A malformed line cannot
+prevent the restoration of another Session.
+Save completed user edits to the panel order, split, pinned
 Start tab, selection and floating rectangles. A line jump or label change
 within an open tab updates the view without serializing a layout. Showing
 or hiding an unpinned Start page by itself, opening a fresh session,

@@ -132,8 +132,9 @@ async function populate(page, editor, id, provider) {
   const added = native ? page.locator('#rsi-inspector .rsi-diff-add').filter({hasText:/^\+storage report$/})
     : page.getByText('storage report', {exact:true});
   await added.last().waitFor();
-  await page.waitForFunction(() => Object.keys(localStorage).some(key =>
-    key.includes('.sidebar-right.v1') && localStorage.getItem(key)?.length > 2));
+  await page.waitForFunction(({native, id}) => native
+    ? localStorage.getItem('rsi.sidebar-right.v2')?.split('\n').some(row => JSON.parse(row)[0] === id)
+    : localStorage.getItem('dsh.sidebar-right.v1.' + id)?.length > 2, { native, id });
   await openHistorySearch(page, native, false, prompts[0]);
   await page.keyboard.press('Escape');
   const scheduled = provider.requests.length;

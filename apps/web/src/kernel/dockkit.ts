@@ -308,7 +308,7 @@ function dismissInspector(state: DockLayoutState, leftOpen: boolean): DockLayout
   return {...state, leftOpen, rightOpen:false, fullscreen:false, rightAutoOpenedByPlugin:false};
 }
 
-const CHECKPOINT = "rsi.sidebar-right.v1";
+const CHECKPOINT = "rsi.sidebar-right.v2";
 const MAX_LAYOUTS = 32;
 const MAX_LAYOUT_BYTES = 4096;
 type Saved = [id:string, open:boolean, pinned:boolean, keys:string[], primary:number, secondary:number,
@@ -345,7 +345,10 @@ function checkpoint(id:string, s:SessionLayout):Saved | undefined {
   return [id,open,s.guidePinned,keys,primary,secondary,s.splitRatio,floats];
 }
 
-function restore(saved: Saved, width: number, height: number): SessionLayout | undefined {
+function restore(line: string, width: number, height: number): SessionLayout | undefined {
+  let saved: Saved;
+  try { saved = JSON.parse(line); } catch { return; }
+  if (!Array.isArray(saved) || saved.length !== 8) return;
   const [,rightOpen,guidePinned,keys,primary,secondary,splitRatio,rectangles] = saved;
   if (!Array.isArray(keys) || !keys.length || !Array.isArray(rectangles) ||
       typeof rightOpen !== "boolean" || typeof guidePinned !== "boolean" || !Number.isFinite(splitRatio)) return;
@@ -384,20 +387,20 @@ function readLayouts() {
   const entries = new Map<string,string>();
   try {
     const raw = localStorage.getItem(CHECKPOINT);
-    if (!raw || raw.length > (MAX_LAYOUT_BYTES+1)*MAX_LAYOUTS+1) return entries;
-    const layouts:unknown = JSON.parse(raw);
-    if (!Array.isArray(layouts) || layouts.length > MAX_LAYOUTS) return entries;
+    if (!raw || raw.length > (MAX_LAYOUT_BYTES + 1) * MAX_LAYOUTS - 1) return entries;
+    const lines = raw.split("\n", MAX_LAYOUTS + 1);
+    if (lines.length > MAX_LAYOUTS) return entries;
     const seen = new Set<string>();
-    for (const entry of layouts) {
-      if (!Array.isArray(entry) || entry.length !== 8 || typeof entry[0] !== "string") continue;
-      const id = entry[0];
+    for (const line of lines) {
+      // Session IDs need no JSON escapes. Leave the rest for the selected Session.
+      const id = /^\["([\w.:-]+)",/.exec(line)?.[1];
+      if (!id) continue;
       if (seen.has(id)) {
         entries.delete(id);
         continue;
       }
       seen.add(id);
-      const encoded = JSON.stringify(entry);
-      if (encoded.length <= MAX_LAYOUT_BYTES && !/[^ -~]/.test(encoded)) entries.set(id,encoded);
+      if (line.length <= MAX_LAYOUT_BYTES && !/[^ -~]/.test(line)) entries.set(id,line);
     }
   } catch { /* Storage is optional. */ }
   return entries;
@@ -433,7 +436,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
       if (saved.size > MAX_LAYOUTS) saved.delete(saved.keys().next().value!);
     } else if (!removed) return;
     try {
-      if (saved.size) localStorage.setItem(CHECKPOINT,"[" + [...saved.values()].join(",") + "]");
+      if (saved.size) localStorage.setItem(CHECKPOINT,[...saved.values()].join("\n"));
       else localStorage.removeItem(CHECKPOINT);
     } catch { /* Workbench remains usable without storage. */ }
   }
@@ -575,7 +578,7 @@ export function createDockStore(initialViewportWidth = 1440, windowMenu = false)
         if (checkpoint) {
           saved.delete(next);
           saved.set(next,checkpoint);
-          prior ??= restore(JSON.parse(checkpoint),width,height);
+          prior ??= restore(checkpoint,width,height);
         }
       }
       const closed = !prior?.rightOpen || s.isCompactViewport;

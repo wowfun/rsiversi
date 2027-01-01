@@ -20,7 +20,7 @@ function storage(t) {
     if (before) Object.defineProperty(globalThis,"localStorage",before);
     else delete globalThis.localStorage;
   });
-  return {writes,values,read:() => JSON.parse(values.get("rsi.sidebar-right.v1") ?? "[]")};
+  return {writes,values,read:() => values.get("rsi.sidebar-right.v2")?.split("\n").map(row => JSON.parse(row)) ?? []};
 }
 
 test("dockkit_undo_redo_is_geometry_only",t => {
@@ -348,7 +348,7 @@ test("floating-only checkpoints keep their rectangles behind a collapsed Start t
 
 test("floating and split Start return to one place when their pane changes", t => {
   const saved = storage(t);
-  const key = "rsi.sidebar-right.v1";
+  const key = "rsi.sidebar-right.v2";
   for (const restored of [false,true]) for (const action of ["float","close","replaceFloat","replaceSplit"]) {
     saved.values.delete(key);
     let dock = createDockStore();
@@ -410,7 +410,7 @@ test("a peer layout change invalidates only the saved list until the next edit o
   first.selectSession("first");
   second.selectSession("second");
   first.selectRightTab(files);
-  const changed = {key:"rsi.sidebar-right.v1"};
+  const changed = {key:"rsi.sidebar-right.v2"};
   const live = second.store.getSnapshot();
   second.onStorage(changed);
   second.onStorage(changed);
@@ -433,10 +433,50 @@ test("a peer layout change invalidates only the saved list until the next edit o
   assert.deepEqual(saved.read().map(row=>row[0]),["second"]);
 });
 
+test("restore reads only the selected layout and keeps a malformed neighbor isolated", t => {
+  const saved = storage(t);
+  const first = JSON.stringify(["root-1",true,false,["files"],0,-1,0.5,[]]);
+  const second = JSON.stringify(["other:2",true,false,["review"],0,-1,0.5,[]]);
+  const broken = '["bad",';
+  saved.values.set("rsi.sidebar-right.v2",[broken,first,second].join("\n"));
+  const dock = createDockStore();
+  const parse = t.mock.method(JSON,"parse");
+  const encode = t.mock.method(JSON,"stringify");
+  dock.selectSession("none");
+  dock.selectSession("root-1");
+  assert.equal(encode.mock.callCount(),0);
+  assert.deepEqual(parse.mock.calls.map(call=>call.arguments[0]),[first]);
+  assert.deepEqual(dock.store.getSnapshot().rightTab,files);
+  dock.selectSession("bad");
+  assert.deepEqual(dock.store.getSnapshot().rightTab,guide);
+  dock.selectSession("other:2");
+  assert.deepEqual(dock.store.getSnapshot().rightTab,review);
+  assert.deepEqual(parse.mock.calls.map(call=>call.arguments[0]),[first,broken,second]);
+  assert.equal(saved.writes.length,0);
+});
+
+test("the layout limit counts raw bytes per row and bounds the entire list", t => {
+  const saved = storage(t);
+  const baseline = JSON.stringify(["root",true,false,["files"],0,-1,0.5,[]]);
+  const peer = JSON.stringify(["peer",true,false,["review"],0,-1,0.5,[]]);
+  for (const [row,valid] of [
+    [baseline.padEnd(4096),true],
+    [baseline.padEnd(4097),false],
+    [baseline + "\n".repeat(31),false],
+  ]) {
+    saved.values.set("rsi.sidebar-right.v2",row + "\n" + peer);
+    const dock = createDockStore();
+    dock.selectSession("root");
+    assert.deepEqual(dock.store.getSnapshot().rightTab, valid ? files : guide);
+    dock.selectSession("peer");
+    assert.deepEqual(dock.store.getSnapshot().rightTab, row.includes("\n") ? guide : review);
+  }
+});
+
 test("duplicate Session rows cannot select a layout or discard a neighboring Session", t => {
   const saved = storage(t);
   const row = ["root",true,false,["files"],0,-1,0.5,[]];
-  saved.values.set("rsi.sidebar-right.v1",JSON.stringify([row,["peer",...row.slice(1)],row,row]));
+  saved.values.set("rsi.sidebar-right.v2",[row,["peer",...row.slice(1)],row,row].map(line => JSON.stringify(line)).join("\n"));
   const dock = createDockStore();
   dock.selectSession("root");
   assert.deepEqual(dock.store.getSnapshot().openTabs,[guide]);
@@ -492,7 +532,7 @@ test("inspector checkpoints contain only bounded, non-authorizing layout keys",t
     ["root",true,false,["files"],-1,-1,0.5,[]],
     ["root",true,false,["files"],0,-1,0.5,[["9".repeat(5000)]]],
   ]) {
-    saved.values.set("rsi.sidebar-right.v1",JSON.stringify([entry]));
+    saved.values.set("rsi.sidebar-right.v2",JSON.stringify(entry));
     const clean = createDockStore();
     clean.selectSession("root");
     assert.deepEqual(clean.store.getSnapshot().openTabs,[guide]);

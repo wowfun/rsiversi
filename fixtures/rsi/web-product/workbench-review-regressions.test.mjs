@@ -2864,8 +2864,8 @@ import { WorkbenchController } from "/document/assets/models/session-store.js";
 import { mountWorkbenchApp } from "/document/assets/plugins/workbench-view.js";
 
 // Each fresh navigation starts an independent fixture. Reload exercises the stored geometry.
-if (performance.getEntriesByType("navigation")[0]?.type === "navigate" && localStorage.getItem("rsi.sidebar-right.v1") !== null) {
-  localStorage.removeItem("rsi.sidebar-right.v1");
+if (performance.getEntriesByType("navigation")[0]?.type === "navigate" && localStorage.getItem("rsi.sidebar-right.v2") !== null) {
+  localStorage.removeItem("rsi.sidebar-right.v2");
 }
 const wsA = "1".repeat(64);
 const wsB = "2".repeat(64);
@@ -14290,7 +14290,7 @@ async function checkInspectorLayoutReload(context, origin) {
     await page.locator("[data-guide=files]").click();
     const search = page.locator("[data-dock-host=files] input[type=search]");
     await search.fill("private query");
-    const saved = await page.evaluate(() => localStorage.getItem("rsi.sidebar-right.v1"));
+    const saved = await page.evaluate(() => localStorage.getItem("rsi.sidebar-right.v2"));
     assert(saved && saved.includes("guide") && !saved.includes("private query"));
     await page.reload();
     await search.waitFor();
@@ -25189,7 +25189,7 @@ async function checkClosedReview(page, locale) {
   assert.equal(await preview.locator("em").count(),0);
   if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"plan-review-"+locale+".png")});
   await page.locator('[data-close-document-tab^="pending-plan-"]').click();
-  assert.equal(await page.evaluate(() => localStorage.getItem("rsi.sidebar-right.v1")?.includes("Release notes") ?? false),false);
+  assert.equal(await page.evaluate(() => localStorage.getItem("rsi.sidebar-right.v2")?.includes("Release notes") ?? false),false);
   const paragraphs = card.locator('.rsi-review-document p');
   assert.equal(await paragraphs.first().locator('strong').textContent(), 'Release notes');
   assert.deepEqual(await paragraphs.allTextContents(), ['Release notes', plan.split('\n\n')[1]]);
