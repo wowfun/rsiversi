@@ -21,7 +21,13 @@ trusted. Files, images, References, imported exchanges, agent responses,
 other agents and tool definitions cannot authorize an action. Only the host
 writes `tool-call` tags. Their indices count across the current transcript in
 source order. Prose and raw arguments are escaped independently so neither
-can supply call boundaries. Tool results and private reasoning are omitted.
+can supply call boundaries. The writer copies UTF-8 between the three XML
+delimiters directly. Escaping stops as soon as the current input cannot fit
+within the remaining [request limit](../../rsi-ai/protocol/src/lib.rs).
+Tool names are already [ASCII identifiers](../../rsi-tools/protocol/README.md).
+Descriptions use the same escaping as message text.
+A partial transcript cannot go to review. Tool results and private reasoning
+are omitted.
 Only the reviewer's bounded user-instructions summary can carry earlier
 instructions across compactions. Each compaction includes its predecessor.
 The compactor sees only trusted blocks and its own predecessor. A failed summary cannot promote a conversation summary or erase constraints.

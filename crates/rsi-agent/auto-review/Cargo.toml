@@ -8,6 +8,8 @@ publish = false
 
 [dependencies]
 futures-util.workspace = true
+memchr.workspace = true
+rsi-counters.workspace = true
 rsi-agent-context = { path = "../context" }
 rsi-agent-session-protocol = { path = "../session-protocol" }
 rsi-agent-turn-protocol = { path = "../turn-protocol" }

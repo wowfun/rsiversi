@@ -263,7 +263,8 @@ fn correct(
             "context",
             round,
             reason,
-        ))
+            rsi_ai_protocol::MAX_REQUEST_BYTES,
+        )?)
         .ok()?,
     );
     LanguageRequest::new_with_options(messages, options).ok()

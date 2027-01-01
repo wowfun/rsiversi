@@ -2740,10 +2740,12 @@ name = "rsi-agent-auto-review"
 version = "0.0.1"
 dependencies = [
  "futures-util",
+ "memchr",
  "rsi-agent-context",
  "rsi-agent-session-protocol",
  "rsi-agent-turn-protocol",
  "rsi-ai-protocol",
+ "rsi-counters",
  "serde",
  "serde_json",
  "tokio",
