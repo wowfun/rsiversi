@@ -10,8 +10,9 @@ until membership or order changes. It snapshots answerer `Arc`s before await, sh
 the first valid answer, and fails closed to a stable default deny when all
 answerers abstain.
 
-Cancellation stops before invoking the next answerer. An already-running
-trusted answerer owns its cooperative cancellation behavior. Answerer failures
-remain errors and can never become an allow decision; the effect site owns any
-wall-clock deadline because the core cannot detach a non-cooperative answerer
-while claiming quiescence.
+A cancelled request returns `Cancelled` even when the registry is empty.
+An in-flight answerer receives the cancellation token and settles its own
+work. The resolver checks cancellation at settlement, discards any late
+answer and stops before invoking another answerer. Answerer failures cannot
+grant permission. The effect site owns any wall-clock deadline. The resolver
+does not detach an answerer or claim its work has stopped before it returns.

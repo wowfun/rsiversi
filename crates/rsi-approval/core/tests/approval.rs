@@ -24,7 +24,7 @@ impl ApprovalAnswerer for Abstain {
 }
 
 #[derive(Debug)]
-struct Allow;
+struct Allow(&'static str);
 
 #[async_trait]
 impl ApprovalAnswerer for Allow {
@@ -35,10 +35,24 @@ impl ApprovalAnswerer for Allow {
     ) -> Result<Option<ApprovalOutcome>> {
         Ok(Some(ApprovalOutcome {
             decision: ApprovalDecision::AllowOnce,
-            answerer: "test.allow".into(),
+            answerer: self.0.into(),
             reason: None,
         }))
     }
+}
+
+async fn activate(root: &rsi_meta::Context) -> rsi_meta::FiberHandle {
+    root.apply(
+        ResolvedFactory::linked(
+            "rsi.approval",
+            "test",
+            UpdateMode::Replayable,
+            Arc::new(ApprovalFactory),
+        ),
+        Value::Null,
+    )
+    .await
+    .unwrap()
 }
 
 fn request() -> ApprovalRequest {
@@ -58,18 +72,7 @@ async fn a_full_registry_cannot_leave_half_an_approval_service() {
     limits.topology.maximum_services = 1;
     let runtime = Runtime::new(limits).unwrap();
     let root = runtime.root();
-    let fiber = root
-        .apply(
-            ResolvedFactory::linked(
-                "rsi.approval",
-                "test",
-                UpdateMode::Replayable,
-                Arc::new(ApprovalFactory),
-            ),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let fiber = activate(&root).await;
     assert!(matches!(
         fiber.snapshot().state,
         rsi_meta::FiberState::Failed(_)
@@ -80,22 +83,57 @@ async fn a_full_registry_cannot_leave_half_an_approval_service() {
     assert!(runtime.shutdown().await.is_clean());
 }
 
+#[derive(Debug)]
+struct LateAnswer;
+
+#[async_trait]
+impl ApprovalAnswerer for LateAnswer {
+    async fn answer(
+        &self,
+        request: ApprovalRequest,
+        cancellation: CancellationToken,
+    ) -> Result<Option<ApprovalOutcome>> {
+        cancellation.cancelled().await;
+        Allow("test.allow").answer(request, cancellation).await
+    }
+}
+
+#[tokio::test]
+async fn cancellation_discards_an_in_flight_allow_even_when_it_is_the_only_answer() {
+    let runtime = Runtime::default();
+    let root = runtime.root();
+    activate(&root).await;
+    let approval = root.lookup_local::<ApprovalContract>().unwrap();
+    let answerers = root.lookup_local::<ApprovalAnswerersContract>().unwrap();
+    let (_owner, caller) = owner(&root).await;
+    let lease = answerers
+        .register(
+            &caller.registration_context().unwrap(),
+            Arc::new(LateAnswer),
+        )
+        .unwrap();
+    let token = CancellationToken::new();
+    let (answer, ()) = tokio::join!(
+        biased;
+        approval.ask(request(), token.clone()),
+        async { token.cancel() }
+    );
+    assert!(
+        matches!(answer, Err(rsi_approval_protocol::ApprovalError::Cancelled)),
+        "{answer:?}"
+    );
+    drop(lease);
+    assert!(matches!(
+        approval.ask(request(), token).await,
+        Err(rsi_approval_protocol::ApprovalError::Cancelled)
+    ));
+    assert!(runtime.shutdown().await.is_clean());
+}
+
 #[tokio::test]
 async fn waterfall_short_circuits_and_missing_answerer_denies() {
     let runtime = Runtime::default();
-    let fiber = runtime
-        .root()
-        .apply(
-            ResolvedFactory::linked(
-                "rsi.approval",
-                "test",
-                UpdateMode::Replayable,
-                Arc::new(ApprovalFactory),
-            ),
-            Value::Null,
-        )
-        .await
-        .unwrap();
+    let fiber = activate(&runtime.root()).await;
     let approval = runtime.root().lookup_local::<ApprovalContract>().unwrap();
     let answerers = runtime
         .root()
@@ -104,7 +142,9 @@ async fn waterfall_short_circuits_and_missing_answerer_denies() {
     let (_owner, caller) = owner(&runtime.root()).await;
     let credential = caller.registration_context().unwrap();
     let first = answerers.register(&credential, Arc::new(Abstain)).unwrap();
-    let second = answerers.register(&credential, Arc::new(Allow)).unwrap();
+    let second = answerers
+        .register(&credential, Arc::new(Allow("test.allow")))
+        .unwrap();
     let allowed = approval
         .ask(request(), CancellationToken::new())
         .await
@@ -153,22 +193,6 @@ async fn owner(parent: &rsi_meta::Context) -> (rsi_meta::FiberHandle, rsi_meta::
     let context = captured.lock().unwrap().take().unwrap();
     (fiber, context)
 }
-#[derive(Debug)]
-struct Answer(&'static str);
-#[async_trait]
-impl ApprovalAnswerer for Answer {
-    async fn answer(
-        &self,
-        _: ApprovalRequest,
-        _: CancellationToken,
-    ) -> Result<Option<ApprovalOutcome>> {
-        Ok(Some(ApprovalOutcome {
-            decision: ApprovalDecision::AllowOnce,
-            answerer: self.0.into(),
-            reason: None,
-        }))
-    }
-}
 async fn winner(approval: &dyn rsi_approval_protocol::Approval) -> String {
     approval
         .ask(request(), CancellationToken::new())
@@ -181,17 +205,7 @@ async fn winner(approval: &dyn rsi_approval_protocol::Approval) -> String {
 async fn approval_precedence_follows_declaration_reorder_and_selective_owner_rebuild() {
     let runtime = Runtime::default();
     let root = runtime.root();
-    root.apply(
-        ResolvedFactory::linked(
-            "rsi.approval",
-            "1",
-            UpdateMode::Replayable,
-            Arc::new(ApprovalFactory),
-        ),
-        Value::Null,
-    )
-    .await
-    .unwrap();
+    activate(&root).await;
     let a = root.child_position().unwrap();
     let b = root.child_position().unwrap();
     let (first, ac) = owner(&root.with_child_position(&a).unwrap()).await;
@@ -199,10 +213,10 @@ async fn approval_precedence_follows_declaration_reorder_and_selective_owner_reb
     let answerers = root.lookup_local::<ApprovalAnswerersContract>().unwrap();
     let approval = root.lookup_local::<ApprovalContract>().unwrap();
     let _b = answerers
-        .register(&bc.registration_context().unwrap(), Arc::new(Answer("b")))
+        .register(&bc.registration_context().unwrap(), Arc::new(Allow("b")))
         .unwrap();
     let _a = answerers
-        .register(&ac.registration_context().unwrap(), Arc::new(Answer("a")))
+        .register(&ac.registration_context().unwrap(), Arc::new(Allow("a")))
         .unwrap();
     assert_eq!(winner(approval.as_ref()).await, "a");
     let original = second.snapshot().generation;
@@ -214,7 +228,7 @@ async fn approval_precedence_follows_declaration_reorder_and_selective_owner_reb
     let _replacement = answerers
         .register(
             &replacement.registration_context().unwrap(),
-            Arc::new(Answer("a2")),
+            Arc::new(Allow("a2")),
         )
         .unwrap();
     assert_eq!(winner(approval.as_ref()).await, "a2");
@@ -228,23 +242,16 @@ async fn approval_rejects_foreign_runtime_and_capacity_before_publication() {
     let runtime = Runtime::default();
     let other = Runtime::default();
     let root = runtime.root();
-    root.apply(
-        ResolvedFactory::linked(
-            "rsi.approval",
-            "1",
-            UpdateMode::Replayable,
-            Arc::new(ApprovalFactory),
-        ),
-        Value::Null,
-    )
-    .await
-    .unwrap();
+    activate(&root).await;
     let (_, context) = owner(&root).await;
     let (_, foreign) = owner(&other.root()).await;
     let answerers = root.lookup_local::<ApprovalAnswerersContract>().unwrap();
     assert!(
         answerers
-            .register(&foreign.registration_context().unwrap(), Arc::new(Allow))
+            .register(
+                &foreign.registration_context().unwrap(),
+                Arc::new(Allow("test.allow"))
+            )
             .is_err()
     );
     let credential = context.registration_context().unwrap();
@@ -252,9 +259,15 @@ async fn approval_rejects_foreign_runtime_and_capacity_before_publication() {
     for _ in 0..rsi_approval_protocol::MAXIMUM_APPROVAL_ANSWERERS {
         leases.push(answerers.register(&credential, Arc::new(Abstain)).unwrap());
     }
-    assert!(answerers.register(&credential, Arc::new(Allow)).is_err());
+    assert!(
+        answerers
+            .register(&credential, Arc::new(Allow("test.allow")))
+            .is_err()
+    );
     drop(leases.pop());
-    let _replacement = answerers.register(&credential, Arc::new(Allow)).unwrap();
+    let _replacement = answerers
+        .register(&credential, Arc::new(Allow("test.allow")))
+        .unwrap();
     assert!(runtime.shutdown().await.is_clean());
     assert!(other.shutdown().await.is_clean());
 }

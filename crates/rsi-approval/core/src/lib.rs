@@ -148,15 +148,18 @@ impl Approval for Service {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .snapshot()?;
+        if cancellation.is_cancelled() {
+            return Err(ApprovalError::Cancelled);
+        }
         for entry in answerers.iter() {
+            let answer = entry
+                .answerer
+                .answer(request.clone(), cancellation.clone())
+                .await;
             if cancellation.is_cancelled() {
                 return Err(ApprovalError::Cancelled);
             }
-            if let Some(outcome) = entry
-                .answerer
-                .answer(request.clone(), cancellation.clone())
-                .await?
-            {
+            if let Some(outcome) = answer? {
                 outcome.validate()?;
                 return Ok(outcome);
             }
