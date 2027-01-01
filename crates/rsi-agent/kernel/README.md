@@ -503,9 +503,10 @@ accepted mutation holds a move-only source lease through its owned commit task,
 Store retries, and resident installation even when the caller stops waiting.
 Tool callers additionally bind an active, started Tool effect. Its ToolIntent
 names a completed Conversation model effect in the same Turn and must match
-that response's exact call identity, name and arguments. Kernel retains only
-the latest response's outstanding calls by call ID. Only a settled ToolCalls
-response supplies these proofs. It admits at most 256 calls, 32 MiB aggregate
+that response's exact call identity, name and arguments. Only a settled
+ToolCalls response supplies these proofs. Staged updates share the response's
+immutable proofs by call ID. Each stage owns its outstanding slots, so
+failure or cancellation cannot spend a live call. It admits at most 256 calls, 32 MiB aggregate
 output and 4 MiB of arguments per call. The
 [settled projection](../session-protocol/README.md) lends the source fields
 until the Kernel has the proof. Only a SHA-256 fingerprint of the typed
@@ -513,11 +514,12 @@ JSON arguments remains beside each name and call ID. The input to SHA-256
 is the local Rust `Hash` representation of either borrowed text or a
 non-string JSON value. It can vary across builds, so
 recovery rebuilds the proofs from the same settlement. Neither proofs nor partial arguments have
-a separate durable record. Consumption removes the call, and supersession
-releases the entire outstanding set.
+a separate durable record. Each slot can be consumed once. Final consumption
+or supersession releases the whole table.
 Model effect IDs cannot be reused within a Turn. Their bounded set is charged
 by the existing maximum-provider-attempt count and rebuilt during recovery.
-The caller captures the source request's actual model and effective effort.
+Direct calls, Program children and their callers share the producing
+request's immutable model selection and effective effort.
 Application Tool admission binds the name to its captured result owner, requires
 model origin and admits only the `Unavailable` program role. A request-selected
 application registration takes precedence over a same-name Local Tool, including

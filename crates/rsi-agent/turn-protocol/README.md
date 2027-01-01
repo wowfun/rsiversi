@@ -481,8 +481,8 @@ Cancellation closes that wait without reacquiring execution capacity and
 permits only settlement of admitted effects and the terminal outcome.
 An unforgeable `AgentCallerAuthority` is derived from a live
 claim for internal domain and supervision operations. Trusted Tools receive
-`tool_caller` authority bound to their exact active effect and authenticated
-source request settings; child creation requires that binding. The generic
+`tool_caller` authority bound to their exact active effect and sharing the
+authenticated source model selection. Child creation requires that binding. The generic
 typed extension slot carries this private authority, so model arguments cannot
 invent tree authority. The legacy direct
 Language-turn method remains a lower-level test and recovery seam; the standard

@@ -176,7 +176,7 @@ impl AgentKernel {
             claim,
             effect_id.clone(),
             identity.clone(),
-            source_selection.as_ref().clone(),
+            Arc::clone(source_selection),
             source_tools.clone(),
             turn.tool_source
                 .as_ref()

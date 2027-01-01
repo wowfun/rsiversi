@@ -41,16 +41,20 @@ fn proof(value: Arguments<'_>) -> [u8; 32] {
 pub(super) struct ToolSource {
     pub(super) model_intent_seq: u64,
     effect_id: EffectId,
-    selection: Option<ModelSelection>,
+    selection: Option<Arc<ModelSelection>>,
     tools: Option<Arc<[String]>>,
     pub(super) fact_anchor: u64,
     pub(super) reviewed_claim: Option<u64>,
-    calls: BTreeMap<Arc<str>, Call>,
+    calls: Arc<[Call]>,
+    pending: [u64; CALL_WORDS],
 }
 
-#[derive(Clone)]
+// The admitted stream has at most one Tool call per content block.
+const CALL_WORDS: usize = rsi_ai_protocol::MAX_CONTENT_BLOCKS.div_ceil(64);
+
 struct Call {
-    name: Arc<str>,
+    id: Box<str>,
+    name: Box<str>,
     // Malformed model JSON can be superseded but cannot authorize any call.
     arguments: Option<[u8; 32]>,
 }
@@ -81,11 +85,12 @@ impl ToolSource {
         Ok(Self {
             model_intent_seq,
             effect_id,
-            selection,
+            selection: selection.map(Arc::new),
             tools,
             fact_anchor: 0,
             reviewed_claim: None,
-            calls: BTreeMap::new(),
+            calls: Arc::default(),
+            pending: [0; CALL_WORDS],
         })
     }
 
@@ -95,11 +100,12 @@ impl ToolSource {
 
     /// Only the matching, validated `ToolCalls` settlement can reach this transition.
     pub(super) fn settle(&mut self, attempt: &ModelAttemptLog, seq: u64) -> TurnResult<()> {
-        let mut calls = BTreeMap::new();
-        for call in attempt
+        let requested = attempt
             .tool_calls()
-            .map_err(|error| invalid(&error.to_string()))?
-        {
+            .map_err(|error| invalid(&error.to_string()))?;
+        let mut calls = Vec::with_capacity(requested.len());
+        let mut pending = [0; CALL_WORDS];
+        for (index, call) in requested.enumerate() {
             let arguments = match call.kind {
                 ToolCallKind::Function => rsi_tools_protocol::parse_tool_arguments(&call.arguments)
                     .ok()
@@ -107,21 +113,28 @@ impl ToolSource {
                     .map(argument_proof),
                 ToolCallKind::Freeform => Some(proof(Arguments::Text(&call.arguments))),
             };
-            let proof = Call {
-                name: Arc::from(call.name),
+            calls.push(Call {
+                id: call.id.into(),
+                name: call.name.into(),
                 arguments,
-            };
-            if calls.insert(Arc::from(call.id), proof).is_some() {
-                return Err(invalid("duplicate call ID"));
-            }
+            });
+            pending[index / 64] |= 1 << (index % 64);
         }
-        self.calls = calls;
+        calls.sort_unstable_by(|a, b| a.id.cmp(&b.id));
+        if calls.windows(2).any(|pair| pair[0].id == pair[1].id) {
+            return Err(invalid("duplicate call ID"));
+        }
+        self.calls = calls.into();
+        self.pending = pending;
         self.fact_anchor = seq;
         Ok(())
     }
 
     pub(super) fn pending_count(&self) -> u32 {
-        u32::try_from(self.calls.len()).expect("bounded by model content blocks")
+        rsi_counters::observe!(
+            Counting,
+            self.pending.iter().map(|word| word.count_ones()).sum()
+        )
     }
 
     pub(super) fn completed_from(&self, source: &EffectId) -> bool {
@@ -136,7 +149,8 @@ impl ToolSource {
         if self.pending_source() != Some(source) {
             return Err(invalid("supersession has no outstanding completed source"));
         }
-        self.calls.clear();
+        self.pending.fill(0);
+        self.calls = Arc::default();
         Ok(())
     }
 
@@ -156,7 +170,7 @@ impl ToolSource {
         id: &str,
         name: &str,
         arguments: &serde_json::Value,
-    ) -> TurnResult<ModelSelection> {
+    ) -> TurnResult<Arc<ModelSelection>> {
         let selection = self
             .selection
             .clone()
@@ -175,10 +189,17 @@ impl ToolSource {
         if !self.completed_from(source) {
             return Err(invalid("source is not the completed Conversation"));
         }
-        let call = self
+        let absent = || invalid("call is absent or already consumed");
+        let index = self
             .calls
-            .get(id)
-            .ok_or_else(|| invalid("call is absent or already consumed"))?;
+            .binary_search_by(|call| call.id.as_ref().cmp(id))
+            .map_err(|_| absent())?;
+        let word = &mut self.pending[index / 64];
+        let bit = 1 << (index % 64);
+        if *word & bit == 0 {
+            return Err(absent());
+        }
+        let call = &self.calls[index];
         if call.name.as_ref() != name
             || call
                 .arguments
@@ -186,7 +207,10 @@ impl ToolSource {
         {
             return Err(invalid("call name or arguments disagree"));
         }
-        self.calls.remove(id);
+        *word &= !bit;
+        if self.pending == [0; CALL_WORDS] {
+            self.calls = Arc::default();
+        }
         Ok(())
     }
 }
@@ -299,6 +323,41 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn staging_all_calls_shares_the_model_and_spends_only_local_slots() {
+        let ids: Vec<_> = (0..rsi_ai_protocol::MAX_CONTENT_BLOCKS)
+            .rev()
+            .map(|i| format!("call-{i}"))
+            .collect();
+        let calls: Vec<_> = ids.iter().map(|id| (id.as_str(), "read")).collect();
+        let live = Arc::new(source(&calls));
+        let effect = &live.effect_id;
+        let args = serde_json::json!({});
+        let mut staged = live.clone();
+        for (i, id) in ids.iter().enumerate() {
+            let selected = Arc::make_mut(&mut staged)
+                .consume(effect, id, "read", &args)
+                .unwrap();
+            assert!(Arc::ptr_eq(&selected, live.selection.as_ref().unwrap()));
+            assert!(
+                Arc::make_mut(&mut staged)
+                    .reject(effect, id, "read", &args)
+                    .is_err()
+            );
+            assert_eq!(staged.pending_count() as usize, ids.len() - i - 1);
+        }
+        assert!(staged.pending_source().is_none());
+        assert!(staged.calls.is_empty());
+        assert_eq!(live.pending_count() as usize, ids.len());
+        let mut retry = live;
+        let effect = retry.effect_id.clone();
+        Arc::make_mut(&mut retry)
+            .reject(&effect, &ids[0], "read", &args)
+            .unwrap();
+        Arc::make_mut(&mut retry).supersede(&effect).unwrap();
+        assert!(retry.calls.is_empty());
+    }
+
+    #[test]
     fn source_checks_exact_completed_request_and_consumes_each_call_once() {
         let original = source(&[("call-first", "tool_first"), ("call-second", "tool_second")]);
         let effect = EffectId::new("source-model").unwrap();
@@ -338,7 +397,7 @@ pub(super) mod tests {
             .consume(&effect, "call-first", "tool_first", &args)
             .unwrap();
         assert_eq!(first.model.deployment(), "actual");
-        assert_eq!(first.reasoning_effort.unwrap().as_str(), "high");
+        assert_eq!(first.reasoning_effort.as_ref().unwrap().as_str(), "high");
         assert!(
             ready
                 .consume(&effect, "call-first", "tool_first", &args)
@@ -381,12 +440,19 @@ pub(super) mod tests {
             .unwrap();
         assert!(rejected.pending_source().is_none());
         assert!(rejected.supersede(&effect).is_err());
-        let mut remaining = original;
+        let mut remaining = settle([
+            tool(0, "first", "read", ToolCallKind::Function),
+            delta(0, "{}"),
+            LanguageEvent::ContentFinished { index: 0 },
+            tool(1, "second", "read", ToolCallKind::Function),
+            delta(1, "{"),
+            LanguageEvent::ContentFinished { index: 1 },
+        ])
+        .unwrap();
         remaining
             .consume(&effect, "first", "read", &serde_json::json!({}))
             .unwrap();
         // Invalid model arguments can be superseded without preparing a Tool.
-        remaining.calls.get_mut("second").unwrap().arguments = None;
         assert!(
             remaining
                 .reject(
@@ -480,11 +546,19 @@ pub(super) mod tests {
                 &serde_json::Value::String(big + "end"),
             )
             .unwrap();
-        assert_eq!(source.calls.len(), 2);
-        assert_eq!(left.calls.len(), 1);
-        assert!(left.calls.contains_key("second"));
-        assert_eq!(right.calls.len(), 1);
-        assert!(right.calls.contains_key("first"));
+        assert!(Arc::ptr_eq(&source.calls, &left.calls));
+        assert!(Arc::ptr_eq(&source.calls, &right.calls));
+        assert_eq!(source.pending_count(), 2);
+        assert_eq!(left.pending_count(), 1);
+        assert_eq!(right.pending_count(), 1);
+        assert!(
+            left.reject(&effect, "first", "read", &serde_json::json!({"v":1}))
+                .is_err()
+        );
+        right
+            .clone()
+            .consume(&effect, "first", "read", &serde_json::json!({"v":1}))
+            .unwrap();
         right.supersede(&effect).unwrap();
         assert!(right.calls.is_empty());
     }

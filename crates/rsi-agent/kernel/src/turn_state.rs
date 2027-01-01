@@ -613,7 +613,7 @@ pub(super) fn apply_tool_body(turn: &mut TurnControl, body: &SessionFactBody) ->
                     effect_id.clone(),
                     ActiveEffect::Tool {
                         name: name.clone(),
-                        source_selection: Arc::new(source_selection),
+                        source_selection,
                         source_tools,
                         identity: identity.clone(),
                         started: false,
@@ -670,7 +670,7 @@ fn admit_program_origin(
     ordinal: u32,
     role: ToolProgramRole,
     parallel_safe: bool,
-) -> TurnResult<rsi_agent_session_protocol::ModelSelection> {
+) -> TurnResult<Arc<rsi_agent_session_protocol::ModelSelection>> {
     if role != ToolProgramRole::Callable
         || turn.effects.len() > rsi_agent_session_protocol::MAXIMUM_PROGRAM_OUTSTANDING_CALLS
     {
@@ -702,7 +702,7 @@ fn admit_program_origin(
         ));
     }
     *next_program_ordinal = ordinal.checked_add(1).ok_or(TurnError::Capacity)?;
-    Ok(source_selection.as_ref().clone())
+    Ok(Arc::clone(source_selection))
 }
 
 pub(super) fn only_parallel_program_tools(turn: &TurnControl, parent: &EffectId) -> bool {

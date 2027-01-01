@@ -1640,7 +1640,7 @@ impl TurnClaimIssuer {
         claim: &TurnClaim,
         effect_id: EffectId,
         identity: rsi_tools_protocol::ToolResultIdentity,
-        selection: rsi_agent_session_protocol::ModelSelection,
+        selection: Arc<rsi_agent_session_protocol::ModelSelection>,
         source_tools: Option<Arc<[String]>>,
         model_intent_seq: u64,
     ) -> Result<AgentCallerAuthority> {
@@ -1741,7 +1741,7 @@ struct StartedToolOrigin {
     model_intent_seq: u64,
     effect_id: EffectId,
     identity: rsi_tools_protocol::ToolResultIdentity,
-    selection: rsi_agent_session_protocol::ModelSelection,
+    selection: Arc<rsi_agent_session_protocol::ModelSelection>,
 }
 
 impl AgentCallerAuthority {
@@ -1785,7 +1785,9 @@ impl AgentCallerAuthority {
 
     /// Returns the authenticated producing request's model and effective effort.
     pub fn source_selection(&self) -> Option<&rsi_agent_session_protocol::ModelSelection> {
-        self.tool_origin.as_ref().map(|origin| &origin.selection)
+        self.tool_origin
+            .as_ref()
+            .map(|origin| origin.selection.as_ref())
     }
 
     /// Returns the exact calling Agent session.
