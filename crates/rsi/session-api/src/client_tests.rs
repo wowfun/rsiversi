@@ -252,6 +252,32 @@ async fn fixture() -> (Arc<Remote>, SessionClient, Arc<dyn SessionHandle>) {
 }
 
 #[tokio::test]
+async fn output_observation_rejects_invalid_or_oversized_tails_at_admission() {
+    let (remote, _, handle) = fixture().await;
+    let target = rsi_session_protocol::JobOutputTarget::Foreground {
+        turn_id: TurnId::new("turn").unwrap(),
+        effect_id: rsi_agent_session_protocol::EffectId::new("tool").unwrap(),
+    };
+    let one = json!({"base64":"YQ==","start":0,"end":1,"truncated":false});
+    let sample = |stderr| envelope(json!({"status":"running","stdout":one,"stderr":stderr}));
+    for tail in [
+        json!({"base64":"YQ==","start":0,"end":2,"truncated":false}),
+        json!({"base64":"YQ==","start":1,"end":2,"truncated":false}),
+        json!({"base64":"AAAA".repeat(2731),"start":0,"end":8193,"truncated":false}),
+    ] {
+        remote.stream(&[sample(one.clone()), sample(tail)]);
+        let mut stream = handle.observe_job_output(target.clone()).await.unwrap();
+        assert_eq!(stream.next().await.unwrap().unwrap().stdout.bytes, b"a");
+        assert!(matches!(
+            stream.next().await.unwrap(),
+            Err(SessionError::Api(ApiError::Invalid(_)))
+        ));
+        assert!(stream.next().await.is_none());
+    }
+    assert_eq!(remote.output.used(), 0);
+}
+
+#[tokio::test]
 async fn recorded_tool_is_a_single_attached_read() {
     let (remote, _, handle) = fixture().await;
     let request = serde_json::from_value(json!({

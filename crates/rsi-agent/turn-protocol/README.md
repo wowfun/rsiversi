@@ -323,10 +323,12 @@ reply to the original request. Streams reuse their request without copying its
 identifiers per sample. Kernel revalidates the live source after sampling. Each stream is at most 32 KiB; their combined raw budget is
 40 KiB so base64 plus bounded identity metadata fits a 60 KiB page and a 64 KiB
 Session API reply, including its target envelope.
-Kernel validates raw stream lengths and offsets before encoding each stream once.
-Completed-output references retain their typed SpillLocator from Jobs; external
-wire decoding admits that identity once. Typed local relays trust that result; the Session API
-client validates decoded wire pages before admitting them for presentation.
+The Kernel admits the producer's raw byte vectors with their stream offsets.
+Local readers use those bytes directly. Only the JSON boundary uses padded
+canonical base64. The Session API client checks the returned binding, lengths,
+offsets and omission flags before presentation. The field bounds imply the
+encoded ceiling. The largest admissible page is exercised with both typed
+SpillLocator references and maximum-length identities.
 Missing retained output is `None`, never scope reacquisition or execution.
 
 The Kernel supplies a Session background owner to started model Tools

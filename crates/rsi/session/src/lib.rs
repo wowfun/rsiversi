@@ -54,9 +54,10 @@ use references::map_reference_error;
 
 use rsi_session_protocol::{
     AgentSettingsSource, ConversationReader, CreateSession, DraftClaim, InteractionRetention,
-    RecentSessionCursor, RecentSessionPage, Result, SessionApprovalControl, SessionError,
-    SessionHandle, SessionHistoryPage, SessionInput, SessionObservationStream, SessionService,
-    SessionSummary, SubmitDirectImage, SubmitInput, TurnReceipt, ValidatedSessionInput,
+    JOB_OUTPUT_TAIL_BYTES, RecentSessionCursor, RecentSessionPage, Result, SessionApprovalControl,
+    SessionError, SessionHandle, SessionHistoryPage, SessionInput, SessionObservationStream,
+    SessionService, SessionSummary, SubmitDirectImage, SubmitInput, TurnReceipt,
+    ValidatedSessionInput,
 };
 
 type PurgeCleanupLookup =
@@ -1250,17 +1251,28 @@ fn background_sample(
     job: &rsi_session_protocol::BackgroundJobId,
 ) -> Result<Option<rsi_agent_turn_protocol::JobPreview>> {
     let Some(sample) = jobs
-        .peek(scope, &job.id, job.origin.as_str(), [8192; 2])
+        .peek(
+            scope,
+            &job.id,
+            job.origin.as_str(),
+            [JOB_OUTPUT_TAIL_BYTES; 2],
+        )
         .map_err(background_job_error)?
     else {
         return Ok(None);
     };
     Ok(Some(rsi_agent_turn_protocol::JobPreview {
         status: sample.job.status,
-        stdout: rsi_agent_turn_protocol::JobPreviewStream::from_read(sample.stdout, 8192)
-            .map_err(map_turn_error)?,
-        stderr: rsi_agent_turn_protocol::JobPreviewStream::from_read(sample.stderr, 8192)
-            .map_err(map_turn_error)?,
+        stdout: rsi_agent_turn_protocol::JobPreviewStream::from_read(
+            sample.stdout,
+            JOB_OUTPUT_TAIL_BYTES,
+        )
+        .map_err(map_turn_error)?,
+        stderr: rsi_agent_turn_protocol::JobPreviewStream::from_read(
+            sample.stderr,
+            JOB_OUTPUT_TAIL_BYTES,
+        )
+        .map_err(map_turn_error)?,
     }))
 }
 
@@ -1950,7 +1962,7 @@ impl SessionHandle for LocalSessionHandle {
                         result = watch => result,
                     }.map_err(map_turn_error)?;
                     (Binding::Foreground(rsi_agent_turn_protocol::JobPreviewRequest {
-                        turn_id,generation,job_id:watch.id,effect_id,stdout_bytes:8192,stderr_bytes:8192,
+                        turn_id,generation,job_id:watch.id,effect_id,stdout_bytes:JOB_OUTPUT_TAIL_BYTES,stderr_bytes:JOB_OUTPUT_TAIL_BYTES,
                     }),watch.changes)
                 }
             };

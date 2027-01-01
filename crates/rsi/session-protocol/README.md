@@ -35,8 +35,10 @@ Later snapshots follow roster changes. Expanding a background row or a
 running command opens a non-consuming output observation. A background
 target identifies its exact job and origin. A foreground target identifies
 the Turn and admitted Tool effect. The Host binds the current claim and
-watches only that job. It delivers the current retained stdout and stderr, wakes
-when output changes and drains the terminal sample. Collapsing the row releases
+watches only that job. It delivers up to 8 KiB of the current retained
+bytes per stream, wakes when output changes and drains the terminal sample.
+Both standard output and standard error carry their own byte range and
+omission flag. A client checks these bounds when admitting a wire sample. Collapsing the row releases
 the observation. A quiet native command produces no output reads over the transport.
 Stopping a published Session's work requires Host owner access. This applies to
 exact Message and Turn cancellation, inbox and Session cancellation, stopping a

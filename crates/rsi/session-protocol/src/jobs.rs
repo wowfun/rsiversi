@@ -91,6 +91,9 @@ pub enum JobOutputTarget {
     Background(BackgroundJobId),
 }
 
+/// Maximum raw bytes per stream in an output observation.
+pub const JOB_OUTPUT_TAIL_BYTES: usize = 8192;
+
 /// Current bounded output, followed by updates through terminal settlement.
 pub type JobOutputStream =
     futures_util::stream::BoxStream<'static, Result<rsi_agent_turn_protocol::JobPreview>>;

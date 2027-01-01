@@ -143,19 +143,8 @@ pub(super) fn show(
     };
     let mut text = format!("{} · {}\n", page.request.job_id, job_status(output.status));
     let mut items = Vec::new();
-    for (name, stream, maximum) in [
-        ("stdout", &output.stdout, page.request.stdout_bytes),
-        ("stderr", &output.stderr, page.request.stderr_bytes),
-    ] {
-        let bytes = match stream.bytes(maximum) {
-            Ok(bytes) => bytes,
-            Err(problem) => {
-                state.preview = None;
-                state.notice(problem.to_string());
-                return;
-            }
-        };
-        if !bytes.is_empty() {
+    for (name, stream) in [("stdout", output.stdout), ("stderr", output.stderr)] {
+        if !stream.bytes.is_empty() {
             let _ = std::fmt::Write::write_fmt(
                 &mut text,
                 format_args!(
@@ -167,12 +156,12 @@ pub(super) fn show(
                     } else {
                         ""
                     },
-                    super::super::terminal_text(&String::from_utf8_lossy(&bytes))
+                    super::super::terminal_text(&String::from_utf8_lossy(&stream.bytes))
                 ),
             );
         }
-        if let Some(id) = &stream.full_output {
-            items.push((format!("Full {name}"), Action::Output(id.clone(), 0)));
+        if let Some(id) = stream.full_output {
+            items.push((format!("Full {name}"), Action::Output(id, 0)));
         }
     }
     // At most 32 KiB raw input; replacement UTF-8 expansion remains below 256 KiB.

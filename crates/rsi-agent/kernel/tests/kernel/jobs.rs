@@ -440,7 +440,7 @@ async fn job_preview_rejects_foreign_origins_generations_cancellation_and_mid_re
             &CancellationToken::new(),
         )
         .unwrap();
-    assert_eq!(page.unwrap().stdout.bytes(32).unwrap(), vec![0, 255, 10]);
+    assert_eq!(page.unwrap().stdout.bytes, vec![0, 255, 10]);
     let reads = source.reads.load(Ordering::SeqCst);
     let mut stale = request.clone();
     stale.generation += 1;

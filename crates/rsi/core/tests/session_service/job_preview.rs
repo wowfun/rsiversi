@@ -103,7 +103,7 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         while let Some(sample) = live.next().await {
             let sample = sample.unwrap();
-            if sample.stdout.bytes(8192).unwrap() == b"preview-before-exit" {
+            if sample.stdout.bytes == b"preview-before-exit" {
                 return;
             }
         }
@@ -124,7 +124,7 @@ async fn remote_job_preview_follows_actual_tool_origin_and_leaves_the_durable_re
             ticks.tick().await;
             let page = handle.peek_job(request.clone()).await.unwrap();
             assert!(serde_json::to_vec(&page).unwrap().len() < 64 * 1024);
-            if page.preview.unwrap().stdout.bytes(1024).unwrap() == b"preview-before-exit" {
+            if page.preview.unwrap().stdout.bytes == b"preview-before-exit" {
                 break;
             }
         }
@@ -331,10 +331,7 @@ async fn background_round_trip(explicit: bool) {
     })
     .await
     .unwrap();
-    assert_eq!(
-        final_output.stdout.bytes(8192).unwrap(),
-        b"fixture complete"
-    );
+    assert_eq!(final_output.stdout.bytes, b"fixture complete");
     assert!(reopened.next().await.is_none());
     assert_completion_wake(&handle, &requests, identity.origin.as_str(), cursor).await;
     daemon.shutdown().await;
@@ -355,7 +352,7 @@ async fn follow_background_progress(
         .unwrap();
     let start = output.next().await.unwrap().unwrap();
     assert_eq!(start.status, rsi_jobs::JobStatus::Running);
-    assert!(start.stderr.bytes(8192).unwrap().is_empty());
+    assert!(start.stderr.bytes.is_empty());
     assert!(
         tokio::time::timeout(std::time::Duration::from_millis(250), output.next())
             .await
@@ -367,7 +364,7 @@ async fn follow_background_progress(
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(progress.stderr.bytes(8192).unwrap(), b"progress");
+    assert_eq!(progress.stderr.bytes, b"progress");
     drop(output);
     let mut reopened = handle
         .observe_job_output(rsi_session_protocol::JobOutputTarget::Background(
