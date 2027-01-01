@@ -5188,9 +5188,15 @@ through normal completion, in whole elapsed seconds with a minimum of one
 second. Missing or reversed timestamps leave a completion label without an
 elapsed time. A stop, interruption, failure, blocked request or output limit
 takes precedence over duration. Failed and partially failed Turns show a localized cause and an action.
-Unknown causes get generic retry guidance. Do not render a code chip.
+For a rejected credential or HTTP 401, direct the user to check the API
+key and base URL in Settings → Models. Missing and invalid keys point to
+the same page. Unknown causes get generic retry guidance. Do not render a
+code chip.
 Show collapsed Details only for nonempty owner diagnostics supplied by
-the Host. Retry rows use only the cause. Successful retries leave the
+the Host. Balance short failure messages across lines. Details keeps a
+visible keyboard focus ring and a 44 px touch target. Display diagnostics
+as plain text in the code font. Preserve line breaks and wrap long values
+within the banner. Retry rows use only the cause. Successful retries leave the
 final outcome unchanged. The reading uses the existing Turn
 evidence and requires no additional metrics request.
 

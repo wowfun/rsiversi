@@ -69,6 +69,13 @@ test("provider failures and retries offer localized guidance without exposing un
       assert.doesNotMatch(message,/failure\.|Continue|继续按钮|\{\w+\}/);
       if (locale !== "en") assert.match(cause,/\p{Script=Han}/u);
     }
+    const settings = locale === "en" ? /Settings\s→\sModels/ : /设置\s→\s模型/;
+    for (const code of ["provider.authentication", "HTTP_401", "MISSING_CREDENTIAL", "INVALID_CREDENTIAL"]) {
+      assert.match(failureCopy(code), settings);
+      assert.doesNotMatch(failureCopy(code,true), settings);
+    }
+    assert.match(failureCopy("HTTP_401"), /401/);
+    assert.match(failureCopy("HTTP_401"), locale === "en" ? /API key and base URL/ : /密钥和 API 地址/);
     assert.match(failureCopy("HTTP_504"), /504/);
     assert.doesNotMatch(failureCopy("ext.private"), /ext\.private/);
     assert.equal(failureCopy("provider.rate_limited",true),failureCopy("rate_limited",true));

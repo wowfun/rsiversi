@@ -62,7 +62,8 @@ export function failureCopy(code:string, retry = false) {
     case "interrupted": return describe("interrupted", "check");
     default: {
       const status = /^http_(\d{3})$/.exec(key)?.[1];
-      return status ? describe("http","address",status) : describe("internal","report");
+      if (!status) return describe("internal","report");
+      return describe("http",status === "401" ? "checkKey" : "address",status);
     }
   }
 }

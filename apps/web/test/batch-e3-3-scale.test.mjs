@@ -2641,7 +2641,7 @@ test("settled status uses the recorded interval and omits unobserved time", () =
   assert.equal(result(1, 2), "Completed");
   assert.equal(turnOutcome({admitted_ms:0}), undefined);
   assert.equal(turnOutcome({end:{status:"failed",code:"tool.not_admitted"}}), "The requested tool is unavailable in this session. Check the available tools and try again.");
-  assert.equal(turnOutcome({end:{status:"partial_failed",code:"provider.authentication"}}), "The provider rejected your credentials. Check your provider credentials and try again.");
+  assert.equal(turnOutcome({end:{status:"partial_failed",code:"provider.authentication"}}), "The provider rejected your credentials. Check the API key and base URL in Settings\u00a0→\u00a0Models.");
   assert.equal(turnOutcome({end:{status:"failed",code:"extension.offline"}}), "Something went wrong while processing the request. Try again and report the issue if it persists.");
   for (const [status,label] of Object.entries({
     cancelled:"Stopped", interrupted:"Interrupted", failed:"Failed", partial_failed:"Partially failed",

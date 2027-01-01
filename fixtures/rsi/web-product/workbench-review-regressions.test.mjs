@@ -26855,7 +26855,7 @@ async function checkTerminalFooter(context,origin,locale,touch=false) {
       const {usage} = controller.primaryView;
       usage.include({
         audit:{started:1,settled:1,admitted_ms:1,tokens:{input_tokens:92,output_tokens:24},
-          end:{status:"failed",code:"provider.timeout",diagnostic:"No response after 45 seconds. <code>plain text</code>"}},
+          end:{status:"failed",code:"provider.timeout",diagnostic:"No response after 45 seconds. <code>plain text</code>\nrequest="+ "a".repeat(160)}},
         auth:{started:1,settled:1,end:{status:"partial_failed",code:"provider.authentication"}},
         interrupted:{started:1,settled:0,end:{status:"interrupted"}},
       });
@@ -26905,15 +26905,28 @@ async function checkTerminalFooter(context,origin,locale,touch=false) {
     await hint.waitFor({state:"hidden"});
     if (!touch) assert(await disabled.evaluate(el=>el.matches(":focus")));
     assert.equal(await page.evaluate(()=>window.__E2E__.controller.store.getSnapshot().activeSessionId),"sess_a");
-    if (touch) return;
     const failure = chat.locator(".rsi-turn-failure");
     assert.equal(await failure.count(),2);
     assert.equal(await failure.locator("code").count(),0);
     const details = failure.locator("details");
     assert.equal(await details.count(),1);
     assert.equal(await details.evaluate(node=>node.open),false);
-    await details.locator("summary").press("Enter");
+    const summary = details.locator("summary");
+    if (touch) {
+      const {width,height} = await summary.boundingBox();
+      assert(width>=44 && height>=44, "Details target "+width+"×"+height);
+      await summary.tap();
+    } else {
+      await summary.press("Enter");
+      assert(await summary.evaluate(el=>el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none"));
+    }
     assert.match(await details.innerText(), /45 seconds.*<code>/);
+    assert(await details.evaluate(el=>el.scrollWidth<=el.clientWidth), "long diagnostic fits the footer");
+    if (touch) {
+      await details.scrollIntoViewIfNeeded();
+      if (process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,"details-"+locale+"-touch.png")});
+      return;
+    }
     await page.mouse.move(0,0);
     await page.locator("[data-conversation-scroll]").evaluate(el=>el.scrollTop=0);
     await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));

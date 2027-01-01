@@ -15292,15 +15292,33 @@ button.rsi-history-notice { cursor: pointer; }
   background: color-mix(in srgb, var(--rsi-danger) 7%, transparent);
   color: var(--rsi-text);
   line-height: 1.55;
+  text-wrap: balance;
 }
 .rsi-turn-failure summary {
   width: fit-content;
   margin-block-start: 4px;
   color: var(--rsi-text-muted);
-  font-size: 13px;
+  font-size: var(--rsi-content-font-size-secondary, 13px);
   cursor: pointer;
 }
-.rsi-turn-failure details > div { margin-block-start: 6px; white-space: pre-wrap; }
+.rsi-turn-failure summary:focus-visible {
+  outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring);
+  outline-offset: 2px;
+  border-radius: var(--rsi-radius-xs);
+}
+@media (pointer: coarse) {
+  .rsi-turn-failure summary {
+    min-width: 44px;
+    line-height: max(44px, 1.55em);
+    margin-block-start: 0;
+  }
+}
+.rsi-turn-failure details > div {
+  margin-block-start: 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: var(--rsi-code-block-font);
+}
 .rsi-turn-fold {
   display: flex;
   flex-direction: column;
