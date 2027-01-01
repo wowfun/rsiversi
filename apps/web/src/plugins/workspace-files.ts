@@ -689,16 +689,18 @@ export function mountWorkspaceFiles(
       });
       divider.setAttribute("aria-label",navigatorLabel);
       tree.before(divider);
-      const observer = new ResizeObserver(([entry]) => {
-        const width = entry!.contentRect.width;
+      function resize(width:number) {
         if (width >= 400) sync(width - (width >= 560 ? 352 : 136),260);
-      });
+      }
+      const observer = new ResizeObserver(([entry]) => resize(entry!.contentRect.width));
       return {
         show(show:boolean) {
           toggle.setAttribute("aria-expanded", String(show));
           layout.classList.toggle("is-browsing", show);
-          if (show) observer.observe(layout);
-          else observer.disconnect();
+          if (show) {
+            resize(layout.getBoundingClientRect().width);
+            observer.observe(layout);
+          } else observer.disconnect();
         },
         dispose() { observer.disconnect(); drag.cancel(); },
       };

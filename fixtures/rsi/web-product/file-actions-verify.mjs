@@ -245,7 +245,14 @@ try {
   assert.equal(largeReads,3, 'each live document owns one watched read');
   const activeNav = page.locator('.rsi-dock-host:not([hidden]) .rsi-file-navigator');
   const navigatorToggle = page.getByRole("button", {name:"File navigator",exact:true});
-  await navigatorToggle.click();
+  const firstResize = await navigatorToggle.evaluate(toggle => {
+    toggle.click();
+    const divider = toggle.closest(".rsi-dock-host").querySelector(".rsi-file-divider");
+    const initial = divider.getAttribute("aria-valuenow");
+    divider.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowRight",bubbles:true,cancelable:true}));
+    return [initial,divider.getAttribute("aria-valuenow")];
+  });
+  assert.deepEqual(firstResize,["260","244"],"the first key works before ResizeObserver delivery");
   await page.locator('.rsi-file-divider:visible').press('Home');
   assert(await activeNav.evaluate(nav => {
     const [search, settings, file, folder] = [...nav.querySelectorAll('.rsi-file-nav-header :is(input,button)')]
