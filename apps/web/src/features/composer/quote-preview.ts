@@ -278,6 +278,18 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     surface.remove();
   }
 
+  function keepSelection(event: MouseEvent) {
+    if (!event.detail || event.button || !(event.target instanceof Element)) return;
+    const link = event.target.closest("a[href], .rsi-md-file");
+    if (!link || !source(link)) return;
+    const selection = doc.getSelection();
+    if (event.detail > 1 || (selection && !selection.isCollapsed && selection.containsNode(link, true))) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  }
+
+  transcript.addEventListener("click", keepSelection, true);
   transcript.addEventListener("pointerup", inspectSelection);
   transcript.addEventListener("keyup", shifted);
   transcript.addEventListener("contextmenu", inspectSelection);
@@ -297,6 +309,7 @@ export function createQuotePreviewController(options: QuotePreviewOptions): Quot
     dismiss:hideFloating,
     dispose() {
       hideFloating();
+      transcript.removeEventListener("click", keepSelection, true);
       transcript.removeEventListener("pointerup", inspectSelection);
       transcript.removeEventListener("keyup", shifted);
       transcript.removeEventListener("contextmenu", inspectSelection);

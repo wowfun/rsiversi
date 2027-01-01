@@ -4216,6 +4216,7 @@ Object.assign(window.__E2E__, {
     await checkRecordedEdits(context, serverOrigin, locale);
     await checkChatNodes(context, serverOrigin, locale);
     await checkSelectionActions(context, serverOrigin, locale);
+    await checkQuoteLinks(context, serverOrigin);
     await checkReplyImages(context, serverOrigin, locale);
     await checkFenceLayers(context, serverOrigin, locale);
     await checkToolImages(context, serverOrigin, locale);
@@ -16216,6 +16217,63 @@ async function checkSelectionActions(context, origin, locale) {
     await page.evaluate(()=>window.__E2E__.controller.selectSession("sess_b"));
     await action.waitFor({state:"detached"});
     assert(await page.evaluate(()=>window.__E2E__.selections.every(ctx=>!ctx.isActionValid()&&ctx.props.readText()===null)));
+  } finally { await page.close(); }
+}
+
+async function checkQuoteLinks(context, origin) {
+  const page=await context.newPage();
+  try {
+    await openWorkbench(page,origin);
+    const url = "https://example.org/help?a=1&b=2#setup";
+    const text = "[Open **this guide**](https://example.org/docs) and `" + url +
+      "` or `npm test`.\n\n[Read notes](docs/a.md#L10-L14 \"Opening line\")";
+    await page.evaluate(text=>{
+      const env=window.__E2E__;
+      env.controller.store.setState(s=>({...s,viewMode:"chat",entries:[
+        {role:"assistant",id:"links",text,turnId:"links",factSeq:1},
+      ]}));
+    },text);
+    const area=page.locator('[data-entry-id="links"] .rsi-entry-body');
+    const action=page.locator('[data-action="quote-selection"]');
+    const quote=async (selector, start, end) => {
+      await area.locator(selector).evaluate((element,[start,end])=>{
+        const node=element.lastChild;
+        getSelection().setBaseAndExtent(node,start,node,end);
+        element.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
+      },[start,end]);
+      await action.click();
+      return page.locator(".rsi-quote-chip").last().getAttribute("title");
+    };
+    assert.equal(await quote("code a",9,15),"`"+url+"`");
+    assert.equal(await quote("a strong",1,4),"[Open **this guide**](https://example.org/docs)");
+    assert.equal(await quote("code:not(:has(a))",4,8),"`test`");
+    const file=area.locator(".rsi-md-file");
+    assert(await file.evaluate(el=>{
+      getSelection().setBaseAndExtent(el.firstChild,2,el.firstChild,5);
+      return !el.dispatchEvent(new MouseEvent("click",{bubbles:true,cancelable:true,detail:1}));
+    }),"selecting the file label must not open the document");
+    assert.equal(await quote(".rsi-md-file",2,5),"[Read notes](docs/a.md#L10-L14)");
+    await area.locator("a strong").evaluate(el=>{
+      const start=el.firstChild;
+      const after=el.parentElement.nextSibling;
+      getSelection().setBaseAndExtent(start,start.length,after,4);
+      el.dispatchEvent(new KeyboardEvent("keyup",{bubbles:true,key:"Shift"}));
+    });
+    await action.click();
+    assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),"and");
+    const label=area.locator("a strong");
+    const box=await label.boundingBox();
+    const y=box.y+box.height/2;
+    await page.mouse.move(box.x+4,y);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width-4,y,{steps:10});
+    await page.mouse.up();
+    await action.waitFor();
+    assert.match(await page.evaluate(()=>getSelection().toString()),/gui/);
+    assert.equal(await page.locator(".rsi-browser-address").count(),0);
+    await action.click();
+    assert.equal(await page.locator(".rsi-quote-chip").last().getAttribute("title"),
+      "[Open **this guide**](https://example.org/docs)");
   } finally { await page.close(); }
 }
 

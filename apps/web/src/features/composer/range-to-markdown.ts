@@ -13,8 +13,9 @@ export function rangeToMarkdown(range: Range): string {
   }
   return render(source).trim();
 
-  function render(node: Node): string {
+  function render(node: Node, whole = false): string {
     if (node.nodeType === 3) {
+      if (whole) return (node as Text).data;
       return (node as Text).data.slice(node === range.startContainer ? range.startOffset : 0,
         node === range.endContainer ? range.endOffset : undefined);
     }
@@ -31,7 +32,7 @@ export function rangeToMarkdown(range: Range): string {
     if (el.tagName === "IMG") return el.getAttribute("alt") ?? "";
     let body = "";
     for (const child of el.childNodes) {
-      if (range.intersectsNode(child)) body += render(child);
+      if (whole || range.intersectsNode(child)) body += render(child, whole);
     }
     if (!body) return "";
     switch (el.tagName) {
@@ -39,11 +40,17 @@ export function rangeToMarkdown(range: Range): string {
       case "STRONG": case "B": return wrap(body,"**");
       case "EM": case "I": return wrap(body,"*");
       case "DEL": case "S": return wrap(body,"~~");
-      case "A": {
+      case "A": case "BUTTON": {
+        // Expand an intersecting label, never a boundary just touching its edge.
+        if (!body.trim()) return body;
+        if (!whole && (el.contains(range.startContainer) || el.contains(range.endContainer))) {
+          return render(el, true);
+        }
         if (el.parentElement?.tagName === "CODE") return body;
-        const href = el.getAttribute("href");
+        const href = el.getAttribute(el.tagName === "A" ? "href" : "data-markdown-href");
         if (!href) return body;
-        return "[" + body.replaceAll("]","\\]") + "](" + href.replaceAll("(", "%28").replaceAll(")","%29") + ")";
+        const destination = /\s/u.test(href) ? "<" + href + ">" : href.replace(/[()\\]/g, "\\$&");
+        return "[" + body.replace(/[[\]]/g, "\\$&") + "](" + destination + ")";
       }
       case "CODE": return el.parentElement?.tagName === "PRE" ? body : code(body);
       case "PRE": {

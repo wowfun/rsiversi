@@ -180,6 +180,7 @@ function anchor(doc: Document, href: string, previous?: HTMLElement, image = fal
   const a = previous?.tagName === "A" && previous.getAttribute("href") === href
     ? previous as HTMLAnchorElement : doc.createElement("a");
   if (a !== previous) a.href = href;
+  if (a.draggable !== image) a.draggable = image;
   if (/^mailto:/i.test(href)) return a;
   if (a !== previous) {
     a.target = "_blank";
@@ -218,6 +219,7 @@ function link(doc: Document, token: Tokens.Link, view: Rendering, previous?: HTM
     button.type = "button";
     button.className = "rsi-md-file";
     button.title = destination;
+    button.dataset.markdownHref = destination;
     button.onclick = () => files.open(file.path, file.line);
     node = button;
   }

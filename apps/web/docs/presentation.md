@@ -550,7 +550,10 @@ A complete HTTP or HTTPS address in inline code follows the ordinary
 link-opening preference and keeps the code styling. Preserve the authored
 address, including its query and fragment, for display and quotes. An
 existing link owns its label. Commands, whitespace inside the address,
-other schemes and fenced code do not create links.
+other schemes and fenced code do not create links. Dragging across a link
+label in Chat selects its text. Finishing a selection over a link or file
+mention must leave the destination closed. Keyboard activation, ordinary
+clicks, modified clicks and dragging linked images keep their usual behavior.
 
 A split CRLF keeps the heading and its controls in place. An earlier open
 delimiter can still change the meaning of later text.
@@ -5328,8 +5331,13 @@ expires the action, including when formatted content replaces selected
 source text. Browser selection and copying remain independent.
 Selected transcript quotes stay in the [current draft](runtime.md) as
 individually removable inline chips. The selection action keeps Markdown
-formatting for just the selected content, excluding action controls. Each
-occurrence has its own removal control, including repeated quotes. Only
+formatting for the selected content, excluding action controls. Selecting
+part of a link label includes the full label and its authored destination.
+A linked code span, including a file mention, keeps its full source in
+backticks. Touching the edge of a link selects none of it. Ordinary
+inline code and fenced code keep just the selected text. File mentions
+never substitute a resolved absolute path for the visible code.
+Each occurrence has its own removal control, including repeated quotes. Only
 sending turns them into Markdown blockquotes.
 The message limit applies to the combined input, with no separate chip count
 limit. One blank line separates quotes and precedes any body text. At this
