@@ -2991,8 +2991,9 @@ test("QuotePreview, searchable ModelSelection (0 RPCs), and PermissionPresets ri
   let reads = 0;
   const range = {getClientRects: () => [{left:100, top:120, width:120, height:20, bottom:140, right:220}],
     commonAncestorContainer:textNode, startContainer:textNode, endContainer:textNode,
-    startOffset:0, endOffset:textNode.data.length,
-    intersectsNode(node) { reads++; return node === textNode; }};
+    startOffset:0, endOffset:textNode.data.length };
+  const data = textNode.data;
+  Object.defineProperty(textNode, "data", {get() { reads++; return data; }});
   win.getSelection = () => ({
     isCollapsed: false,
     rangeCount: 1,

@@ -1,8 +1,11 @@
+import type { FenceBlock } from "../../primitives/syntax-highlight.ts";
+
 /** Read a selected run on demand. Do not clone the transcript, move the selection or read hidden controls. */
 export function rangeToMarkdown(range: Range): string {
   const common = range.commonAncestorContainer;
   const parent = common.nodeType === 1 ? common as Element : common.parentElement!;
   const source = parent.closest("[data-text-interaction-source]");
+  const block = source && (parent.closest("pre, th, td, li, ul, ol, blockquote, h2, h3, h4, h5, h6, table") ?? parent.closest("p"));
   if (!source) {
     // A selection can span several replies. Their controls, toolbars and the gaps are not message text.
     const parts: string[] = [];
@@ -11,9 +14,18 @@ export function rangeToMarkdown(range: Range): string {
     }
     return parts.join("\n\n").trim();
   }
-  return render(source).trim();
+  return render(block && source.contains(block) ? block : source).trim();
 
-  function render(node: Node, whole = false): string {
+  // Range offsets in an element refer to the gap before a child. Inside a
+  // descendant the end is inclusive of that branch, down to the final text.
+  function boundary(el: Element, node: Node, offset: number, end: boolean): Node | null {
+    if (node === el) return el.childNodes.item(offset);
+    if (!el.contains(node)) return end ? null : el.firstChild;
+    while (node.parentNode !== el) node = node.parentNode!;
+    return end ? node.nextSibling : node;
+  }
+
+  function render(node: Node, whole = false, ordinal?: number): string {
     if (node.nodeType === 3) {
       if (whole) return (node as Text).data;
       return (node as Text).data.slice(node === range.startContainer ? range.startOffset : 0,
@@ -31,10 +43,22 @@ export function rangeToMarkdown(range: Range): string {
     if (el.tagName === "HR") return "---\n\n";
     if (el.tagName === "IMG") return el.getAttribute("alt") ?? "";
     let body = "";
-    for (const child of el.childNodes) {
-      if (whole || range.intersectsNode(child)) body += render(child, whole);
+    let child = whole ? el.firstChild : boundary(el, range.startContainer, range.startOffset, false);
+    const stop = whole ? null : boundary(el, range.endContainer, range.endOffset, true);
+    let number = el.tagName === "OL" && child ? listNumber(el, child) : undefined;
+    for (; child && child !== stop; child = child.nextSibling) {
+      const part = render(child, whole, number);
+      if (number !== undefined) number++;
+      if (part && el.tagName === "LI" && (child.nodeName === "UL" || child.nodeName === "OL")
+          && body && !body.endsWith("\n")) body += "\n";
+      body += part;
     }
     if (!body) return "";
+    if (el === block) {
+      if (el.tagName === "TD" || el.tagName === "TH") return body;
+      if ((el.tagName === "LI" || el.tagName === "BLOCKQUOTE" || /^H[1-6]$/.test(el.tagName))
+          && !body.trim().includes("\n") && range.toString().trim() !== el.textContent.trim()) return body;
+    }
     switch (el.tagName) {
       case "P": return body + "\n\n";
       case "STRONG": case "B": return wrap(body,"**");
@@ -54,19 +78,19 @@ export function rangeToMarkdown(range: Range): string {
       }
       case "CODE": return el.parentElement?.tagName === "PRE" ? body : code(body);
       case "PRE": {
-        const language = el.previousElementSibling?.firstElementChild?.textContent ?? "";
+        const language = (el.parentElement as FenceBlock).codeInfo;
         const ticks = delimiter(body,3);
         return ticks + language + "\n" + body + (body.endsWith("\n") ? "" : "\n") + ticks + "\n\n";
       }
-      case "BLOCKQUOTE": return body.trim().replace(/^/gm,"> ") + "\n\n";
+      case "BLOCKQUOTE": return body.trim().split("\n").map(line => line ? "> " + line : ">").join("\n") + "\n\n";
       case "UL": case "OL": return body.trimEnd() + "\n\n";
       case "LI": {
         const list = el.parentElement!;
         const marker = list.tagName === "OL"
-          ? ((list as HTMLOListElement).start + Array.prototype.indexOf.call(list.children,el)) + ". " : "- ";
-        const box = el.querySelector<HTMLInputElement>(":scope > input[type=checkbox]");
+          ? (ordinal ?? listNumber(list, el)) + ". " : "- ";
+        const box = el.classList.contains("rsi-task-item") && el.querySelector<HTMLInputElement>(":scope > input[type=checkbox]");
         const task = box ? box.checked ? "[x] " : "[ ] " : "";
-        return marker + task + body.trim().replaceAll("\n","\n" + " ".repeat(marker.length)) + "\n";
+        return marker + task + body.trim().replace(/\n(?=.)/g, "\n" + " ".repeat(marker.length)) + "\n";
       }
       case "TD": case "TH": return body.trim().replaceAll("|","\\|") + " | ";
       case "TR": {
@@ -82,6 +106,10 @@ export function rangeToMarkdown(range: Range): string {
 }
 
 export const quoteExclusions = "button:not(.rsi-md-file), input, textarea, select, [hidden], [inert], [aria-hidden=true], [data-text-interaction-exclude], .rsi-md-codebar, svg";
+
+function listNumber(list: Element, item: Node) {
+  return (list as HTMLOListElement).start + Array.prototype.indexOf.call(list.children, item);
+}
 
 function wrap(value:string, marker:string) {
   const text = value.trim();

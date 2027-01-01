@@ -5337,6 +5337,14 @@ A linked code span, including a file mention, keeps its full source in
 backticks. Touching the edge of a link selects none of it. Ordinary
 inline code and fenced code keep just the selected text. File mentions
 never substitute a resolved absolute path for the visible code.
+
+A phrase within a heading, a list item or a blockquote keeps its inline
+formatting. Include the marker when quoting the entire block. Selected
+list items retain their starting ordinal, nesting and task state. A fence
+uses its actual info string, including an empty one. Quoting a short
+excerpt from a long message reads the selected blocks without walking
+unchosen siblings or copying the transcript.
+
 Each occurrence has its own removal control, including repeated quotes. Only
 sending turns them into Markdown blockquotes.
 The message limit applies to the combined input, with no separate chip count

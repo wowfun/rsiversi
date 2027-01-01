@@ -4110,6 +4110,7 @@ Object.assign(window.__E2E__, {
     await checkInlineDraftEditor(context, serverOrigin, locale);
     await checkUserMessage(page, locale);
     await checkStreamingMarkdown(page);
+    await checkQuoteBlocks(page);
     await checkLiveReasoning(page, locale, false);
     await checkTranscriptAnchor(page);
     await checkTrajectoryWindow(page);
@@ -16218,6 +16219,52 @@ async function checkSelectionActions(context, origin, locale) {
     await action.waitFor({state:"detached"});
     assert(await page.evaluate(()=>window.__E2E__.selections.every(ctx=>!ctx.isActionValid()&&ctx.props.readText()===null)));
   } finally { await page.close(); }
+}
+
+async function checkQuoteBlocks(page) {
+  const result=await page.evaluate(async()=>{
+    const {loadMarkdownGrammar,renderSafeMarkdown}=await import("/document/assets/plugins/markdown.js");
+    const {rangeToMarkdown}=await import("/document/assets/features/composer/range-to-markdown.js");
+    await loadMarkdownGrammar();
+    const body=document.createElement("article");
+    body.dataset.textInteractionSource="";
+    renderSafeMarkdown(body,[
+      "### Section **one**",
+      "3. Third item\n4. Fourth item\n   - Nested bullet",
+      "> Read **this** first.\n>\n> Next line.",
+      "- [x] Done\n- [ ] Pending",
+      "```\nsample\n```",
+    ].join("\n\n"));
+    const quote=(selector,start,end)=>{
+      const node=body.querySelector(selector);
+      const range=new Range();
+      range.selectNodeContents(node);
+      if (start!==undefined) range.setStart(node.firstChild,start);
+      if (end!==undefined) range.setEnd(node.firstChild,end);
+      return rangeToMarkdown(range);
+    };
+    const selections=[
+      quote("h4",4),quote("h4"),quote("ol li",6),quote("ol > li:last-child"),
+      quote("blockquote strong"),quote("blockquote"),quote(":scope > ul"),
+      quote("pre code",1,4),
+    ];
+    renderSafeMarkdown(body,"First\n\nMiddle **phrase**\n\nLast");
+    const [first,chosen,last]=body.children;
+    const range=new Range();
+    range.selectNodeContents(chosen.querySelector("strong"));
+    const intersects=range.intersectsNode;
+    const neighbors=[];
+    range.intersectsNode=function(node) {
+      if (node===first||node===last) neighbors.push(node.textContent);
+      return intersects.call(this,node);
+    };
+    return {selections,selected:rangeToMarkdown(range),neighbors};
+  });
+  assert.deepEqual(result,{
+    selections:["ion **one**","### Section **one**","item","4. Fourth item\n   - Nested bullet",
+      "**this**","> Read **this** first.\n>\n> Next line.","- [x] Done\n- [ ] Pending","```\namp\n```"],
+    selected:"**phrase**",neighbors:[],
+  });
 }
 
 async function checkQuoteLinks(context, origin) {
