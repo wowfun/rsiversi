@@ -1266,6 +1266,42 @@ test("open-in-app loads file-capable launchers and lazily caches verified app ic
   launcher.dispose();
 });
 
+test("the Host can retire the preferred app without replaying a launch or changing the preference", async () => {
+  const doc = createMockDocument();
+  doc.body.getElementsByClassName = name => doc.body.walkElements().filter(el => el.className === name);
+  const editor = {id:"zed", label:"Zed", category:"editor"};
+  const manager = {id:"file-manager", label:"Explorer", category:"file_manager"};
+  let reads = 0, launches = 0, writes = 0;
+  const launcher = createLocalLauncher(doc.body, {async call(path, payload) {
+    if (path === OPEN_TARGETS_API) {
+      assert.equal(payload, null);
+      return ++reads === 1 ? [manager, editor] : [manager];
+    }
+    assert.equal(path, DIRECTORY_PICKER_API + "/open-app/1/mutation");
+    assert.equal(payload.app_id, "zed");
+    if (++launches === 1) throw new MuxCallError("outcome_unknown", "Connection lost");
+    throw new MuxCallError("domain", "App unavailable", {kind:"desktop_unavailable"});
+  }}, {getItem:() => "zed", setItem:() => { writes++; }});
+  const file = launcher.button({workspace:() => "/repo", path:"note.txt", name:"note.txt"});
+  doc.body.append(file.element);
+  await launcher.load();
+  const primary = file.element.find(el => el.dataset.action === "open-in-app");
+  assert.match(primary.textContent, /Zed/);
+  assert.equal(await launcher.launch("/repo", editor, true), "openIn.unknown");
+  assert.equal(reads, 1);
+  assert.equal(await launcher.launch("/repo", editor, true), "openIn.unavailable");
+  await launcher.load();
+  assert.equal(reads, 2);
+  assert.equal(launches, 2);
+  assert.equal(writes, 0);
+  assert.equal(launcher.state.getSnapshot().choice, "zed");
+  assert.deepEqual(launcher.state.getSnapshot().apps, [manager]);
+  assert.doesNotMatch(primary.textContent, /Zed/);
+  assert.equal(file.element.find(el => el.dataset.action === "open-in-app-menu")?.parentNode, undefined);
+  file.dispose();
+  launcher.dispose();
+});
+
 test("open-in-app never suggests directory-only terminals for files", async () => {
   const doc = createMockDocument();
   doc.body.getElementsByClassName = name => doc.body.walkElements().filter(el => el.className === name);

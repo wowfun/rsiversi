@@ -1476,7 +1476,7 @@ export function mountWorkbenchApp(
       onSelect: () => {
         dismiss?.();
         void localLauncher.launch(path, app, true).then(notice => {
-          if (notice) controller.store.setState(s => ({...s, lastError:t(notice)}));
+          if (notice) controller.store.setState(s => ({...s, lastError:t(notice, {app: app.label})}));
         });
       },
     }));
@@ -2389,7 +2389,7 @@ export function mountWorkbenchApp(
     const chosen = apps.find(app => app.id === choice) ?? apps[0];
     if (!chosen) return;
     void localLauncher.launch(path, chosen, false).then(notice => {
-      if (notice) controller.store.setState(s => ({ ...s, lastError: t(notice) }));
+      if (notice) controller.store.setState(s => ({ ...s, lastError: t(notice, {app: chosen.label}) }));
     });
   }
 

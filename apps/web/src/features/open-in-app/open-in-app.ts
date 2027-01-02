@@ -126,10 +126,15 @@ function createAppCatalog(mux: MuxClient, storage?: Pick<Storage, "getItem" | "s
       }
       return null;
     } catch (error) {
-      const uncertain = error instanceof MuxCallError && (
-        error.kind === "outcome_unknown" ||
-        (error.detail as {kind?: string} | null)?.kind === "reveal_unknown"
-      );
+      const failure = error instanceof MuxCallError ? error : undefined;
+      const reason = (failure?.detail as {kind?: string} | null)?.kind;
+      if (app && failure?.kind === "domain" && reason === "desktop_unavailable") {
+        // The Host can remove a missing executable during this handoff.
+        loading = undefined;
+        void load();
+        return "openIn.unavailable";
+      }
+      const uncertain = failure?.kind === "outcome_unknown" || reason === "reveal_unknown";
       if (path === null) return uncertain ? "openIn.unknown" : "settings.documentFailed";
       if (app) return uncertain ? "openIn.unknown" : "openIn.failed";
       return uncertain ? "files.revealUnknown" : "files.revealFailed";
@@ -278,7 +283,7 @@ function createAppControls(host: HTMLElement, launcher: ReturnType<typeof create
       if (!app || !path || (fromMenu && path !== fromMenu) || launcher.state.getSnapshot().busy) return;
       onStatus?.(null);
       const notice = await launcher.launch(path, app, !!fromMenu && !isReveal(app));
-      if (notice && path === target()) onStatus?.(t(notice));
+      if (notice && path === target()) onStatus?.(t(notice, {app: labelFor(app)}));
     }
 
     function renderMenuItems(path: string, apps: LocalApp[], focusLast: boolean) {

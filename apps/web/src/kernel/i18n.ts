@@ -1433,6 +1433,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "settings.openDocument": "Open configuration file",
     "settings.documentFailed": "Could not open the configuration file on the Host.",
     "openIn.failed": "Could not open the target in the selected application.",
+    "openIn.unavailable": "“{app}” is unavailable. Check the selected app before trying again.",
     "openIn.unknown": "Check the Host desktop before trying again.",
     "schedule.suggestions": "Recommended",
     "schedule.templatePrompt": "Schedule a recurring task. {when}. {task}",

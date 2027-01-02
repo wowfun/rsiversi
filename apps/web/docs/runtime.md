@@ -945,6 +945,11 @@ creation automatically. A dismissed form cannot adopt a late result.
 The first local menu, Open locally shortcut or visible file control starts
 one shared `directory/open-targets/2/read`. Menus remain usable during
 discovery. An available submenu appears without changing keyboard focus.
+When the Host reports that a selected app is unavailable, reread this
+catalog once for all open controls. Identify the failed choice so a user
+can check the current selection before retrying. Keep the preference and let
+the next explicit gesture select an available app. Neither a launch
+failure nor an uncertain outcome retries the handoff.
 Only the launch mutation carries a path. Opening a file menu never probes
 a path on the Host. The first Settings dialog checks `settings-document/1/read` without
 enumerating apps. Both reads are shared within the workbench. These reads

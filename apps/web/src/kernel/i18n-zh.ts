@@ -1428,6 +1428,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "settings.openDocument": "打开配置文件",
     "settings.documentFailed": "无法在主机上打开配置文件。",
     "openIn.failed": "无法使用所选应用打开目标路径。",
+    "openIn.unavailable": "“{app}”不可用。请确认当前选择的应用后再试。",
     "openIn.unknown": "请先查看主机桌面，再决定是否重试。",
     "schedule.suggestions": "推荐",
     "schedule.templatePrompt": "请安排一个定期任务。{when}。{task}",
