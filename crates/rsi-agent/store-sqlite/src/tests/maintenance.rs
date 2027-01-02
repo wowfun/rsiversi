@@ -11,12 +11,7 @@ async fn refused_maintenance_preserves_sessions_and_cas() {
     let mut request = seed(&store, "refused-policy", 1).await;
     request.targets[0].fact_seq += 1;
     assert!(store.begin_purge(request).await.unwrap().is_err());
-    drop(
-        store
-            .put_cas(Arc::from(b"unreferenced".as_slice()))
-            .await
-            .unwrap(),
-    );
+    drop(store.put_cas(b"unreferenced".to_vec()).await.unwrap());
     let mut target = store.preview_cas_gc(1).await.unwrap().remove(0);
     target.generation += 1;
     assert!(matches!(
@@ -157,7 +152,7 @@ async fn maintenance_reuses_receipts_within_each_transaction() {
     let request = seed(&store, "maintenance-queries", 1).await;
     let id = request.operation_id.clone();
     store.begin_purge(request).await.unwrap().unwrap();
-    drop(store.put_cas(Arc::from(&b"gc-target"[..])).await.unwrap());
+    drop(store.put_cas(b"gc-target".to_vec()).await.unwrap());
     let target = store.preview_cas_gc(1).await.unwrap().remove(0);
     store.with_reader(|_| Ok(())).await.unwrap();
     trace_readers(&store, TraceEventCodes::SQLITE_TRACE_STMT, Some(count));
@@ -321,12 +316,7 @@ async fn canonical_writes_preserve_the_reference_audit() {
         "ordinary session creation counted reference maintenance commits before its first audit"
     );
     store.validate_references().await.unwrap();
-    drop(
-        store
-            .put_cas(Arc::from(b"complete-only".as_slice()))
-            .await
-            .unwrap(),
-    );
+    drop(store.put_cas(b"complete-only".to_vec()).await.unwrap());
     seed(&store, "next-proof", 1).await;
     store.validate_references().await.unwrap();
     assert_eq!(store.inner.reference_audits.load(Ordering::Relaxed), 1);
@@ -618,7 +608,7 @@ async fn garbage_collection_disposes_corrupt_unreferenced_bytes() {
     {
         drop(
             store
-                .put_cas(Arc::from(format!("original-{index}").into_bytes()))
+                .put_cas(format!("original-{index}").into_bytes())
                 .await
                 .unwrap(),
         );
@@ -770,7 +760,7 @@ async fn reference_audit_is_shared_across_gc_and_strict_appends_but_not_untracke
     for i in 0..16 {
         drop(
             store
-                .put_cas(Arc::from(format!("unreferenced-{i}").into_bytes()))
+                .put_cas(format!("unreferenced-{i}").into_bytes())
                 .await
                 .unwrap(),
         );
@@ -1617,7 +1607,7 @@ async fn cas_collection_respects_publication_ownership_and_old_receipts_cannot_d
  {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let bytes: Arc<[u8]> = Arc::from(b"retained publication".as_slice());
+    let bytes = b"retained publication".to_vec();
     let prepared = store.put_cas(bytes.clone()).await.unwrap();
     let target = store.preview_cas_gc(8).await.unwrap().remove(0);
     assert_eq!(target.object, *prepared.reference());
@@ -1655,7 +1645,7 @@ async fn cas_collection_respects_publication_ownership_and_old_receipts_cannot_d
 async fn interrupted_cas_deletion_rejects_readers_and_publishers_and_resumes_after_restart() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let bytes: Arc<[u8]> = Arc::from(b"deleting".as_slice());
+    let bytes = b"deleting".to_vec();
     let prepared = store.put_cas(bytes.clone()).await.unwrap();
     drop(prepared);
     let target = store.preview_cas_gc(8).await.unwrap().remove(0);
@@ -1853,10 +1843,7 @@ async fn generated_memory_sqlite_paging_and_reopen_agree() {
 async fn cas_unlink_failure_keeps_deleting_and_missing_namespace_resume_is_idempotent() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let prepared = store
-        .put_cas(Arc::from(b"gc-fault".as_slice()))
-        .await
-        .unwrap();
+    let prepared = store.put_cas(b"gc-fault".to_vec()).await.unwrap();
     drop(prepared);
     let target = store.preview_cas_gc(1).await.unwrap().remove(0);
     let path = root.path().join("cas").join(&target.object.sha256);
@@ -2077,10 +2064,7 @@ async fn batches_defer_unselected_corruption_and_failed_barriers_preserve_sessio
 async fn cas_lease_checks_metadata_without_payload_io_and_read_still_authenticates() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let prepared = store
-        .put_cas(Arc::from(b"verified".as_slice()))
-        .await
-        .unwrap();
+    let prepared = store.put_cas(b"verified".to_vec()).await.unwrap();
     let object = prepared.reference().clone();
     drop(prepared);
     std::fs::write(root.path().join("cas").join(&object.sha256), b"tampered").unwrap();
@@ -2124,7 +2108,7 @@ async fn pending_operations_can_be_discovered_paged_and_resumed_after_restart() 
         store.begin_purge(request).await.unwrap().unwrap();
     }
     let object = store
-        .put_cas(Arc::from(b"lost-operation".as_slice()))
+        .put_cas(b"lost-operation".to_vec())
         .await
         .unwrap()
         .reference()

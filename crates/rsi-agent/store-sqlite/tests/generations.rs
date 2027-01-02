@@ -213,14 +213,8 @@ async fn purging_history_releases_explicit_roots_without_loading_removed_plugins
     let parent = tempfile::tempdir().unwrap();
     let root = parent.path().join("store");
     let store = SqliteStore::open(&root).unwrap();
-    let first = store
-        .put_cas(Arc::from(b"recipe one".as_slice()))
-        .await
-        .unwrap();
-    let second = store
-        .put_cas(Arc::from(b"recipe two".as_slice()))
-        .await
-        .unwrap();
+    let first = store.put_cas(b"recipe one".to_vec()).await.unwrap();
+    let second = store.put_cas(b"recipe two".to_vec()).await.unwrap();
     let snapshot = |changed| {
         let object = if changed { &second } else { &first };
         let mut references = ReferenceCollector::default();

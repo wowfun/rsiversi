@@ -72,7 +72,8 @@ A changed Turn publishes a single `rsi.workspace-review` v1 domain update.
 The head stores only the summary and canonical CAS reference. The retained
 UTF-8 diff bundle contains up to 64 files and 2 MiB of encoded bytes. Existing
 Session control history owns older versions, so newer commits copy no earlier
-patch or index. Missing changes produce no update. Prepared bytes survive
+patch or index. Missing changes produce no update. The producer hands its packed
+vector to the Turn service for publication. The resulting Store lease survives
 through the atomic domain append. Reference edges follow Session purge and
 the Store's ordinary CAS maintenance. Forked Sessions reset review state.
 

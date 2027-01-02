@@ -535,7 +535,7 @@ impl SessionStore for PausedStore {
     }
     async fn put_cas(
         &self,
-        bytes: Arc<[u8]>,
+        bytes: Vec<u8>,
     ) -> StoreResult<rsi_agent_store_protocol::PreparedCasObject> {
         self.inner.put_cas(bytes).await
     }

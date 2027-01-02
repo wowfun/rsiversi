@@ -3111,8 +3111,8 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
             "this Agent Store does not support Context checkpoints".into(),
         ))
     }
-    /// Publishes bounded immutable bytes and returns their computed identity.
-    async fn put_cas(&self, bytes: Arc<[u8]>) -> Result<PreparedCasObject>;
+    /// Consumes the bounded payload for publication and returns its computed identity.
+    async fn put_cas(&self, bytes: Vec<u8>) -> Result<PreparedCasObject>;
     /// Checks registry identity and length, retaining ownership without reading bytes.
     /// This lease is not a byte-integrity proof; `read_cas` authenticates new payloads.
     async fn retain_cas(&self, object: &CasObjectRef) -> Result<PreparedCasObject>;

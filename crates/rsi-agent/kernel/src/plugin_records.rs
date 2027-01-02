@@ -270,7 +270,7 @@ impl AgentKernel {
             let cas_obj = self
                 .inner
                 .store
-                .put_cas(Arc::from(seg.bytes))
+                .put_cas(seg.bytes)
                 .await
                 .map_err(turn_store_error)?;
             if cas_obj.sha256 != expected_sha || cas_obj.byte_len != expected_len {
@@ -356,7 +356,7 @@ impl AgentKernel {
                 let object = self
                     .inner
                     .store
-                    .put_cas(Arc::from(bytes))
+                    .put_cas(bytes)
                     .await
                     .map_err(turn_store_error)?;
                 boundary.count = count as u64;

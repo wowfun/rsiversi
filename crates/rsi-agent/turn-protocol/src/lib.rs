@@ -991,14 +991,14 @@ pub trait TurnService: fmt::Debug + Send + Sync + 'static {
             "plugin child creation is unavailable".into(),
         ))
     }
-    /// Commits one immutable diff bundle and its summary after observation.
+    /// Transfers an owned diff bundle for publication and commits its summary after observation.
     async fn record_workspace_changes(
         &self,
         _session: &SessionId,
         _turn: &TurnId,
         _request: rsi_agent_session_protocol::DomainRequestId,
         _summary: rsi_agent_session_protocol::DomainStateValue,
-        _bundle: Arc<[u8]>,
+        _bundle: Vec<u8>,
     ) -> Result<()> {
         Err(TurnError::ExecutionUnavailable)
     }

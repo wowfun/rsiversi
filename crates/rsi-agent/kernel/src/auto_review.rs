@@ -417,7 +417,7 @@ impl AgentKernel {
         let object = self
             .inner
             .store
-            .put_cas(Arc::from(resolution.segment))
+            .put_cas(resolution.segment)
             .await
             .map_err(turn_store_error)?;
         seal(object.sha256.clone());

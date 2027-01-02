@@ -926,17 +926,18 @@ async fn benchmark_cas_publication() {
     for bytes in [64, 64 * 1024, 1024 * 1024] {
         let root = tempfile::tempdir().unwrap();
         let store = SqliteStore::open(root.path()).unwrap();
-        let body: std::sync::Arc<[u8]> = vec![b'x'; bytes].into();
+        let body = vec![b'x'; bytes];
         store.begin_store_measurements();
         let first = timed_async(async {
-            black_box(store.put_cas(body.clone()).await.unwrap());
+            black_box(store.put_cas(body).await.unwrap());
         })
         .await;
         let mut repeats = Vec::with_capacity(SAMPLES);
         for _ in 0..SAMPLES {
+            let body = vec![b'x'; bytes];
             repeats.push(
                 timed_async(async {
-                    black_box(store.put_cas(body.clone()).await.unwrap());
+                    black_box(store.put_cas(body).await.unwrap());
                 })
                 .await,
             );

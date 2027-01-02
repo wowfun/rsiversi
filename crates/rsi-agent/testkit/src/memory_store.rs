@@ -151,19 +151,32 @@ impl MemorySession {
 
 #[cfg(test)]
 #[tokio::test]
+async fn duplicate_publications_share_the_original_buffer_at_exact_read_capacity() {
+    let store = MemoryStore::default();
+    let first = b"immutable".to_vec();
+    let pointer = first.as_ptr();
+    let object = store.put_cas(first).await.unwrap();
+    let mut duplicate = Vec::with_capacity(1024);
+    duplicate.extend_from_slice(b"immutable");
+    assert_eq!(store.put_cas(duplicate).await.unwrap(), object);
+    let budget = rsi_api_protocol::ByteBudget::new(9).unwrap();
+    let bytes = store.read_cas(&object, budget.into()).await.unwrap();
+    assert_eq!(bytes.as_bytes().as_ptr(), pointer);
+    assert_eq!(bytes.as_bytes(), b"immutable");
+}
+
+#[cfg(test)]
+#[tokio::test]
 async fn retention_checks_metadata_while_reads_authenticate_bytes() {
     let store = MemoryStore::default();
-    let prepared = store
-        .put_cas(Arc::from(b"verified".as_slice()))
-        .await
-        .unwrap();
+    let prepared = store.put_cas(b"verified".to_vec()).await.unwrap();
     let object = prepared.reference().clone();
     store
         .inner
         .lock()
         .unwrap()
         .cas
-        .insert(object.sha256.clone(), Arc::from(b"tampered".as_slice()));
+        .insert(object.sha256.clone(), Arc::new(b"tampered".to_vec()));
     crate::assert_metadata_only_cas_retention(&store, &object).await;
 }
 
@@ -2141,10 +2154,7 @@ impl SessionStore for MemoryStore {
         Ok(())
     }
 
-    async fn put_cas(
-        &self,
-        bytes: Arc<[u8]>,
-    ) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
+    async fn put_cas(&self, bytes: Vec<u8>) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
         if bytes.is_empty() || bytes.len() > MAXIMUM_STORE_CAS_BYTES {
             return Err(StoreError::Invalid(
                 "CAS bytes must be nonempty and bounded".into(),
@@ -2155,12 +2165,14 @@ impl SessionStore for MemoryStore {
             byte_len: bytes.len() as u64,
         };
         reference.validate()?;
-        self.inner
+        let bytes = self
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .cas
             .entry(reference.sha256.clone())
-            .or_insert_with(|| bytes.clone());
+            .or_insert_with(|| Arc::new(bytes.into_boxed_slice().into_vec()))
+            .clone();
         rsi_agent_store_protocol::PreparedCasObject::new(reference, bytes)
     }
 
@@ -2205,7 +2217,7 @@ impl SessionStore for MemoryStore {
             .cloned()
             .ok_or_else(|| StoreError::NotFound(object.sha256.clone()))?;
         if bytes.len() as u64 != object.byte_len
-            || hex::encode(Sha256::digest(&bytes)) != object.sha256
+            || hex::encode(Sha256::digest(bytes.as_slice())) != object.sha256
         {
             return Err(StoreError::Corrupt(
                 "CAS bytes do not match their reference".into(),
@@ -2213,7 +2225,7 @@ impl SessionStore for MemoryStore {
         }
         admission
             .reserve(bytes.len())
-            .and_then(|reservation| reservation.copy(&bytes))
+            .and_then(|reservation| reservation.retain_shared_vec(bytes))
             .map_err(StoreError::read_admission)
     }
 }

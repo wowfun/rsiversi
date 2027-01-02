@@ -486,7 +486,7 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
         for phase in [Phase::Before, Phase::After] {
             let root = private_tempdir();
             let store = SqliteStore::open(root.path()).unwrap();
-            let bytes: Arc<[u8]> = Arc::from(b"immutable publication body".as_slice());
+            let bytes = b"immutable publication body".to_vec();
             let digest = hex::encode(Sha256::digest(&bytes));
             store.inner.cas_publication.inject(step, phase);
             assert!(
@@ -520,7 +520,7 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
                     .await
                     .unwrap()
                     .as_ref(),
-                bytes.as_ref()
+                bytes.as_slice()
             );
             assert_eq!(store.put_cas(bytes).await.unwrap(), reference);
             let count: i64 = store.test_catalog().readers[0]
@@ -541,7 +541,7 @@ async fn cas_readers_share_verified_bytes_with_independent_reservations() {
     use rsi_api_protocol::ByteBudget;
     let root = private_tempdir();
     let store = SqliteStore::initialize(root.path()).unwrap();
-    let object = store.put_cas(vec![7; 4096].into()).await.unwrap();
+    let object = store.put_cas(vec![7; 4096]).await.unwrap();
     let first = ByteBudget::new(4096).unwrap();
     let second = ByteBudget::new(4096).unwrap();
     let a = store.read_cas(&object, first.clone().into()).await.unwrap();
@@ -569,7 +569,7 @@ async fn cas_readers_share_verified_bytes_with_independent_reservations() {
 async fn cas_existing_corrupt_or_linked_target_is_never_replaced() {
     let root = private_tempdir();
     let store = SqliteStore::initialize(root.path()).unwrap();
-    let bytes: Arc<[u8]> = Arc::from(b"right".as_slice());
+    let bytes = b"right".to_vec();
     let digest = hex::encode(Sha256::digest(&bytes));
     let cas = root.path().join("cas");
     let target = cas.join(&digest);
@@ -1585,7 +1585,7 @@ async fn cas_publication_does_not_occupy_the_payload_read_lane() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let reference = store
-        .put_cas(Arc::from(b"independent payload".as_slice()))
+        .put_cas(b"independent payload".to_vec())
         .await
         .unwrap();
     let publisher = store.clone();
@@ -3394,7 +3394,7 @@ async fn concurrent_first_publications_share_a_collectible_generation() {
 
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let bytes: Arc<[u8]> = Arc::from(b"concurrent CAS publication".as_slice());
+    let bytes = b"concurrent CAS publication".to_vec();
     let (a, b) = tokio::join!(store.put_cas(bytes.clone()), store.put_cas(bytes));
     let (a, b) = (a.unwrap(), b.unwrap());
     assert_eq!(a, b);
@@ -3424,7 +3424,7 @@ async fn concurrent_first_publications_share_a_collectible_generation() {
 async fn store_measurements_include_successful_and_failed_cas_workers() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let bytes: Arc<[u8]> = Arc::from(b"measured CAS body".as_slice());
+    let bytes = b"measured CAS body".to_vec();
     store.begin_store_measurements();
     let object = store.put_cas(bytes.clone()).await.unwrap();
     let samples = store.take_store_measurements();
@@ -4198,7 +4198,7 @@ async fn cas_reuse_flushes_an_existing_read_only_file_on_unix() {
     use std::os::unix::fs::PermissionsExt as _;
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let bytes: Arc<[u8]> = Arc::from(b"read-only existing CAS body".as_slice());
+    let bytes = b"read-only existing CAS body".to_vec();
     let object = store.put_cas(bytes.clone()).await.unwrap();
     fs::set_permissions(
         root.path().join("cas").join(&object.sha256),
@@ -4212,7 +4212,7 @@ async fn cas_reuse_flushes_an_existing_read_only_file_on_unix() {
             .await
             .unwrap()
             .as_ref(),
-        bytes.as_ref()
+        bytes.as_slice()
     );
 }
 
@@ -4242,7 +4242,7 @@ fn cas_crash_child() {
         .unwrap()
         .block_on(async {
             store
-                .put_cas(Arc::from(b"crash boundary body".as_slice()))
+                .put_cas(b"crash boundary body".to_vec())
                 .await
                 .unwrap();
         });
@@ -4253,7 +4253,7 @@ fn cas_crash_child() {
 #[tokio::test]
 #[cfg(unix)]
 async fn cas_process_crash_reopens_without_admitting_unconfirmed_metadata() {
-    let bytes: Arc<[u8]> = Arc::from(b"crash boundary body".as_slice());
+    let bytes = b"crash boundary body".to_vec();
     let digest = hex::encode(Sha256::digest(&bytes));
     for point in ["file", "link", "namespace", "metadata"] {
         let root = private_tempdir();
@@ -4293,7 +4293,7 @@ async fn cas_process_crash_reopens_without_admitting_unconfirmed_metadata() {
                 .await
                 .unwrap()
                 .as_ref(),
-            bytes.as_ref()
+            bytes.as_slice()
         );
         assert!(
             fs::read_dir(root.path().join("cas/staging"))

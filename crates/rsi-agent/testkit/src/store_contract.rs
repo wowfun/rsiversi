@@ -2095,9 +2095,9 @@ pub async fn assert_mechanical_store_contract(
             && message.target == MessageTarget::NextTurn
     }));
 
-    let bytes: Arc<[u8]> = Arc::from(b"shared Store contract".as_slice());
-    let object = store.put_cas(Arc::clone(&bytes)).await.unwrap();
-    assert_eq!(store.put_cas(Arc::clone(&bytes)).await.unwrap(), object);
+    let bytes = b"shared Store contract";
+    let object = store.put_cas(bytes.to_vec()).await.unwrap();
+    assert_eq!(store.put_cas(bytes.to_vec()).await.unwrap(), object);
     assert_eq!(
         store
             .read_cas(&object, rsi_api_protocol::ByteBudget::default().into())

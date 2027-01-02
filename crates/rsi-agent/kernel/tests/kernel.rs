@@ -1420,7 +1420,7 @@ impl SessionStore for FactReadRaceStore {
     }
     async fn put_cas(
         &self,
-        bytes: Arc<[u8]>,
+        bytes: Vec<u8>,
     ) -> rsi_agent_store_protocol::Result<rsi_agent_store_protocol::PreparedCasObject> {
         self.cas_writes.fetch_add(1, Ordering::SeqCst);
         self.inner.put_cas(bytes).await

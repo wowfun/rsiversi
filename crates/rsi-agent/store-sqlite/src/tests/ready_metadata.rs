@@ -422,12 +422,7 @@ async fn format_55_program_log_is_refused_without_altering_catalog_log_or_cas() 
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let id = ready_fixture(&store).await;
-    drop(
-        store
-            .put_cas(Arc::from(&b"original payload"[..]))
-            .await
-            .unwrap(),
-    );
+    drop(store.put_cas(b"original payload".to_vec()).await.unwrap());
     drop(store);
 
     let db = Connection::open(root.path().join("sessions.sqlite3")).unwrap();

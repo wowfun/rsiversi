@@ -28,10 +28,7 @@ async fn page_checks_follow_the_work_attempted_by_the_reader_and_its_caller() {
     assert!(empty.sessions.is_empty());
     assert_eq!(snapshot(true)[Budgets as usize], 1);
 
-    store
-        .put_cas(std::sync::Arc::from(&b"initialize"[..]))
-        .await
-        .unwrap();
+    store.put_cas(b"initialize".to_vec()).await.unwrap();
     snapshot(true);
     let roots = store.list_ready_roots(None, 8).await.unwrap();
     // Request bound, reader permit and one initial LIMIT. No continuation query.

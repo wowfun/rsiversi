@@ -1365,7 +1365,7 @@ mod windows_store_tests {
             SqliteStore::open(&root),
             Err(StoreError::WriterLocked)
         ));
-        let body: Arc<[u8]> = Arc::from(b"native Windows immutable body".as_slice());
+        let body = b"native Windows immutable body".to_vec();
         let reference = store.put_cas(body.clone()).await.unwrap();
         assert_eq!(
             store
@@ -1373,7 +1373,7 @@ mod windows_store_tests {
                 .await
                 .unwrap()
                 .as_ref(),
-            body.as_ref()
+            body.as_slice()
         );
         assert_eq!(store.put_cas(body.clone()).await.unwrap(), reference);
         assert!(std::fs::rename(&root, temporary.path().join("replaced")).is_err());
@@ -1407,7 +1407,7 @@ mod windows_store_tests {
                 .await
                 .unwrap()
                 .as_ref(),
-            body.as_ref()
+            body.as_slice()
         );
         drop(reopened);
         std::fs::write(&staging_guard, b"invalid guard").unwrap();

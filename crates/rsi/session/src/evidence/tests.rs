@@ -920,10 +920,7 @@ impl SessionStore for Store {
         let _ = object;
         Err(StoreError::Unsupported("CAS".into()))
     }
-    async fn put_cas(
-        &self,
-        bytes: Arc<[u8]>,
-    ) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
+    async fn put_cas(&self, bytes: Vec<u8>) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
         unreachable!()
     }
     async fn read_cas(

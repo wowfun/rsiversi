@@ -183,10 +183,7 @@ pub(crate) async fn prepare_encoded(
         // Validate every aggregate before creating any immutable object.
         next.validate().map_err(error)?;
         for (segment, encoded) in next.segments[prefix..].iter_mut().zip(suffix) {
-            let object = store
-                .put_cas(Arc::from(encoded.bytes))
-                .await
-                .map_err(error)?;
+            let object = store.put_cas(encoded.bytes).await.map_err(error)?;
             segment.sha256.clone_from(&object.sha256);
             objects.push(object);
         }
@@ -490,10 +487,7 @@ mod tests {
         .await
         .unwrap();
         let mut journal = handle.decode(first.proposal().snapshot()).unwrap();
-        let small = store
-            .put_cas(Arc::from(b"[null]".as_slice()))
-            .await
-            .unwrap();
+        let small = store.put_cas(b"[null]".to_vec()).await.unwrap();
         let tail = journal.segments.last_mut().unwrap();
         tail.sha256.clone_from(&small.sha256);
         tail.byte_len = small.byte_len;

@@ -509,7 +509,7 @@ impl Interval {
         drop(inner);
         self.persist(summary, bundle).await;
     }
-    async fn persist(&self, summary: Summary, bundle: Arc<[u8]>) {
+    async fn persist(&self, summary: Summary, bundle: Vec<u8>) {
         let (ConversationIdentity::Native(session), Some(turn)) =
             (&summary.scope.conversation, &summary.turn)
         else {

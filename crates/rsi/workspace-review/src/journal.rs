@@ -15,7 +15,7 @@ use rsi_workspace_review_api::{
     FileChange, Omission, OmissionKind, Reply, Request, SUMMARY_PAGE_ROWS, Scope, Summary,
 };
 use serde::Deserialize;
-use std::{collections::BTreeMap, sync::Arc};
+use std::collections::BTreeMap;
 
 pub(super) fn key(id: &str) -> DomainRequestId {
     DomainRequestId::new(format!("workspace-review-{id}")).expect("validated review id")
@@ -55,7 +55,7 @@ impl Changes {
     pub(super) fn pack(
         rows: BTreeMap<String, (FileChange, String)>,
         omissions: &mut Vec<Omission>,
-    ) -> Option<(Self, Arc<[u8]>)> {
+    ) -> Option<(Self, Vec<u8>)> {
         let mut bytes = Vec::new();
         let mut changes = Self::default();
         for (file, patch) in rows.into_values() {
@@ -76,7 +76,7 @@ impl Changes {
             changes.files.push(file);
             changes.patches.push(patch);
         }
-        (!changes.files.is_empty()).then(|| (changes, bytes.into()))
+        (!changes.files.is_empty()).then_some((changes, bytes))
     }
     fn decode(bytes: &[u8], expected: u32, selected: Option<&str>) -> Result<Self> {
         let mut changes = Self::default();

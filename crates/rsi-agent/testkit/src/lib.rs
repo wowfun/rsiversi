@@ -63,7 +63,7 @@ struct MemoryState {
     activity_sessions: BTreeSet<(u64, SessionId)>,
     coordinate_activity:
         BTreeMap<rsi_agent_session_protocol::ExecutionCoordinates, BTreeSet<(u64, SessionId)>>,
-    cas: BTreeMap<String, Arc<[u8]>>,
+    cas: BTreeMap<String, Arc<Vec<u8>>>,
     fact_read_cursors: Vec<u64>,
     ready_messages: BTreeMap<(SessionId, u64, SessionId, u64), StoreReadyMessage>,
     agent_children: BTreeMap<SessionId, BTreeSet<SessionId>>,

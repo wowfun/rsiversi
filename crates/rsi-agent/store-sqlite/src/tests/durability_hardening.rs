@@ -1241,10 +1241,7 @@ async fn closed_store_backup_copies_logs_checkpoints_and_cas_while_db_only_copy_
             })
             .await
             .unwrap();
-        let cas_prepared = store
-            .put_cas(Arc::from(vec![0x71; 256 * 1024 + 17]))
-            .await
-            .unwrap();
+        let cas_prepared = store.put_cas(vec![0x71; 256 * 1024 + 17]).await.unwrap();
         store.retain_cas(cas_prepared.reference()).await.unwrap();
     }
 

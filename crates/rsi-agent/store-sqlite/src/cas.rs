@@ -4,14 +4,14 @@ use super::*;
 // bytes and digest travel together through ownership admission and publication.
 pub(super) struct PreparedCandidate {
     reference: CasObjectRef,
-    bytes: Arc<[u8]>,
+    bytes: Vec<u8>,
 }
 impl PreparedCandidate {
     pub(super) fn reference(&self) -> &CasObjectRef {
         &self.reference
     }
 
-    pub(super) fn new(bytes: Arc<[u8]>) -> Self {
+    pub(super) fn new(bytes: Vec<u8>) -> Self {
         Self {
             reference: CasObjectRef {
                 sha256: hex::encode(rsi_counters::observe!(Hashing, Sha256::digest(&bytes))),
@@ -301,7 +301,7 @@ mod publication_authority_tests {
         let result = install_in_namespaces(
             &cas,
             &staging,
-            PreparedCandidate::new(Arc::from(b"retained body".as_slice())),
+            PreparedCandidate::new(b"retained body".to_vec()),
             &Publication::default(),
         )
         .unwrap();

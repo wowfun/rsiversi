@@ -3223,10 +3223,7 @@ impl SessionStore for SqliteStore {
         Ok(())
     }
 
-    async fn put_cas(
-        &self,
-        bytes: Arc<[u8]>,
-    ) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
+    async fn put_cas(&self, bytes: Vec<u8>) -> Result<rsi_agent_store_protocol::PreparedCasObject> {
         if bytes.is_empty() || bytes.len() > MAXIMUM_STORE_CAS_BYTES {
             return Err(StoreError::Invalid(
                 "CAS bytes must be nonempty and bounded".into(),

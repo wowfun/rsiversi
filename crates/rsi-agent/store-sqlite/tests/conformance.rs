@@ -1631,7 +1631,7 @@ fn verify_never_creates_a_missing_store() {
 async fn admitted_cas_read_preserves_missing_file_identity_and_releases_credit() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let reference = store.put_cas(Arc::from(&b"missing"[..])).await.unwrap();
+    let reference = store.put_cas(b"missing".to_vec()).await.unwrap();
     std::fs::remove_file(root.path().join("cas").join(&reference.sha256)).unwrap();
     let budget = rsi_api_protocol::ByteBudget::default();
     assert!(matches!(
@@ -1647,7 +1647,7 @@ async fn cas_is_immutable_digest_verified_and_does_not_delete_unowned_files() {
     let unrelated = root.path().join("keep-me.txt");
     std::fs::write(&unrelated, b"user-owned").unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let bytes: Arc<[u8]> = Arc::from(&b"immutable"[..]);
+    let bytes = b"immutable".to_vec();
     let reference = store.put_cas(bytes.clone()).await.unwrap();
     assert_eq!(
         store
@@ -1655,7 +1655,7 @@ async fn cas_is_immutable_digest_verified_and_does_not_delete_unowned_files() {
             .await
             .unwrap()
             .as_bytes(),
-        bytes.as_ref()
+        bytes.as_slice()
     );
     assert_eq!(b"immutable".len(), b"mutated!!".len());
     std::fs::write(
@@ -1951,7 +1951,7 @@ fn store_tightens_owned_directories_before_opening_durable_files() {
     let store = SqliteStore::open(&root).unwrap();
     tokio::runtime::Runtime::new()
         .unwrap()
-        .block_on(store.put_cas(Arc::from(&b"permissions"[..])))
+        .block_on(store.put_cas(b"permissions".to_vec()))
         .unwrap();
     drop(store);
 
@@ -2782,7 +2782,7 @@ async fn sqlite_activity_membership_is_complete_at_64_65_and_1024_and_rejects_10
 async fn cas_admission_precedes_allocation_and_clones_retain_credit() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let object = store.put_cas(Arc::from(&b"artifact"[..])).await.unwrap();
+    let object = store.put_cas(b"artifact".to_vec()).await.unwrap();
     let budget = rsi_api_protocol::ByteBudget::new(8).unwrap();
     let read = store
         .read_cas(&object, budget.clone().into())
@@ -2814,7 +2814,7 @@ async fn cas_rejects_leaf_and_directory_symlinks_without_retaining_credit() {
     use std::os::unix::fs::symlink;
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let object = store.put_cas(Arc::from(&b"artifact"[..])).await.unwrap();
+    let object = store.put_cas(b"artifact".to_vec()).await.unwrap();
     let budget = rsi_api_protocol::ByteBudget::new(8).unwrap();
     let cas = root.path().join("cas");
     let leaf = cas.join(&object.sha256);
@@ -2847,7 +2847,7 @@ async fn cas_rejects_leaf_and_directory_symlinks_without_retaining_credit() {
 async fn cas_payload_and_publication_both_reject_symlink_entries_without_retaining_credit() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let body: Arc<[u8]> = Arc::from(&b"immutable"[..]);
+    let body = b"immutable".to_vec();
     let reference = store.put_cas(body.clone()).await.unwrap();
     let path = root.path().join("cas").join(&reference.sha256);
     let original = root.path().join("original-cas");
@@ -2871,7 +2871,7 @@ async fn cas_payload_and_publication_both_reject_symlink_entries_without_retaini
 async fn cas_read_rejects_a_symlinked_parent_as_corruption() {
     let root = tempfile::tempdir().unwrap();
     let store = SqliteStore::open(root.path()).unwrap();
-    let reference = store.put_cas(Arc::from(&b"immutable"[..])).await.unwrap();
+    let reference = store.put_cas(b"immutable".to_vec()).await.unwrap();
     let cas = root.path().join("cas");
     let moved = root.path().join("moved-cas");
     std::fs::rename(&cas, &moved).unwrap();
@@ -2892,7 +2892,7 @@ async fn cas_read_distinguishes_capacity_from_invalid_admission_in_both_stores()
         Arc::new(SqliteStore::open(root.path()).unwrap()),
     ];
     for store in stores {
-        let object = store.put_cas(Arc::from(&b"artifact"[..])).await.unwrap();
+        let object = store.put_cas(b"artifact".to_vec()).await.unwrap();
         let result = store
             .read_cas(
                 &object,

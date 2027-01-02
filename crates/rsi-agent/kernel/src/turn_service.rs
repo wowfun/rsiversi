@@ -293,7 +293,7 @@ impl TurnService for AgentKernel {
         turn: &TurnId,
         request: rsi_agent_session_protocol::DomainRequestId,
         summary: rsi_agent_session_protocol::DomainStateValue,
-        bundle: Arc<[u8]>,
+        bundle: Vec<u8>,
     ) -> TurnResult<()> {
         use rsi_agent_session_protocol::{
             DomainMutationSource, DomainStateCommit, DomainStateUpdate, MAXIMUM_REVIEW_BYTES,

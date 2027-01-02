@@ -739,8 +739,10 @@ allocation, and return RetainedBytes whose shared lease survives the last clone.
 CAS file returns `NotFound`; malformed files and inconsistent metadata remain
 `Corrupt`, and other filesystem faults remain `Io`.
 
-CAS publication returns a non-serializable `PreparedCasObject`. Its retained lease
-blocks reclamation until the canonical referencing commit finishes. A new lease
+CAS publication takes ownership of one producer buffer. The Store checks the
+payload length and carries that buffer through hashing and installation.
+It returns a non-serializable `PreparedCasObject` whose retained lease blocks
+reclamation until the canonical referencing commit finishes. A new lease
 for an existing descriptor checks its registry identity, length and deletion fence
 without reading the payload; it never recreates a missing registry entry. It is
 ownership, not a byte-integrity proof. Consumers must authenticate newly loaded

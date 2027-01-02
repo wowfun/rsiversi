@@ -800,10 +800,7 @@ mod tests {
                 ),
             )
             .unwrap();
-            let object = store
-                .put_cas(envelope.encode().unwrap().into())
-                .await
-                .unwrap();
+            let object = store.put_cas(envelope.encode().unwrap()).await.unwrap();
             let reference = envelope
                 .into_frozen(ReferenceSnapshotRef {
                     capture_id: "fixture-capture".into(),

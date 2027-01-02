@@ -8,7 +8,7 @@ pub(super) async fn seed_domain_references(store: &SqliteStore) -> (SessionId, S
     let header = test_header("domain-inspection");
     let id = header.session_id().clone();
     let object = store
-        .put_cas(Arc::from(b"domain private bytes".as_slice()))
+        .put_cas(b"domain private bytes".to_vec())
         .await
         .unwrap();
     let mut references = ReferenceCollector::default();
@@ -140,7 +140,7 @@ async fn inspection_worker_allows_runtime_timer_to_cancel_a_running_scan() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     for body in [b"first".as_slice(), b"second"] {
-        store.put_cas(Arc::from(body)).await.unwrap();
+        store.put_cas(body.to_vec()).await.unwrap();
     }
     drop(store);
     let cancellation = CancellationToken::new();
@@ -189,10 +189,7 @@ async fn inspection_worker_allows_runtime_timer_to_cancel_a_running_scan() {
 async fn inspection_is_read_only_reports_retained_files_and_hashes_exact_bodies() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let reference = store
-        .put_cas(Arc::from(b"retained capture".as_slice()))
-        .await
-        .unwrap();
+    let reference = store.put_cas(b"retained capture".to_vec()).await.unwrap();
     drop(store);
     let orphan = b"unregistered body";
     let digest = hex::encode(Sha256::digest(orphan));
@@ -239,7 +236,7 @@ async fn inspection_detects_missing_length_and_digest_errors_without_hiding_othe
     let store = SqliteStore::open(root.path()).unwrap();
     let mut objects = Vec::new();
     for body in [b"missing".as_slice(), b"shorter", b"digest"] {
-        objects.push(store.put_cas(Arc::from(body)).await.unwrap());
+        objects.push(store.put_cas(body.to_vec()).await.unwrap());
     }
     drop(store);
     fs::remove_file(root.path().join("cas").join(&objects[0].sha256)).unwrap();
@@ -413,7 +410,7 @@ async fn inspection_reports_stop_and_cancellation_and_safely_restarts() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     for body in [b"one".as_slice(), b"two"] {
-        store.put_cas(Arc::from(body)).await.unwrap();
+        store.put_cas(body.to_vec()).await.unwrap();
     }
     drop(store);
     let stopped = inspect_once(
@@ -496,7 +493,7 @@ async fn inspection_refuses_active_writer_wal_and_missing_root_without_creation(
 async fn inspection_never_follows_leaf_or_cas_root_symlinks() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
-    let object = store.put_cas(Arc::from(b"body".as_slice())).await.unwrap();
+    let object = store.put_cas(b"body".to_vec()).await.unwrap();
     drop(store);
     let outside = root.path().join("outside");
     fs::write(&outside, b"outside data").unwrap();
@@ -535,10 +532,7 @@ async fn full_inspection_checks_frozen_references_in_controls_and_facts() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
     let id = seed_session(&store, "frozen-inspection").await;
-    let prepared = store
-        .put_cas(Arc::from(b"0123456789".as_slice()))
-        .await
-        .unwrap();
+    let prepared = store.put_cas(b"0123456789".to_vec()).await.unwrap();
     let digest = prepared.sha256.clone();
     let reference = FrozenReference {
         snapshot: ReferenceSnapshotRef {

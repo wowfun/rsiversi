@@ -21,7 +21,7 @@ impl TurnService for Markers {
         turn: &TurnId,
         _: rsi_agent_session_protocol::DomainRequestId,
         summary: rsi_agent_session_protocol::DomainStateValue,
-        bytes: Arc<[u8]>,
+        bytes: Vec<u8>,
     ) -> TurnResult<()> {
         assert!(
             !bytes.is_empty() && bytes.len() <= rsi_agent_session_protocol::MAXIMUM_REVIEW_BYTES

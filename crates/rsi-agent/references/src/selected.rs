@@ -353,7 +353,7 @@ impl References {
                         Cow::Owned(observed.text),
                     )?,
                 };
-                let bytes = envelope.encode()?.into();
+                let bytes = envelope.encode()?;
                 check(&stop)?;
                 context.check()?;
                 let object = store.put_cas(bytes).await?;

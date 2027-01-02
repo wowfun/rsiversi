@@ -928,10 +928,7 @@ async fn recover_after_choice(store: &MemoryStore, turn: &SubmittedTurn) {
                 .read_cas(&object, ByteAdmission::new(move |n| budget.reserve(n)))
                 .await
                 .unwrap();
-            assert_eq!(
-                stack.store.put_cas(Arc::from(data.as_ref())).await.unwrap(),
-                object
-            );
+            assert_eq!(stack.store.put_cas(data.to_vec()).await.unwrap(), object);
         }
         let facts = &source.facts[..usize::try_from(controls.fact_cursors[index]).unwrap()];
         assert!(matches!(
