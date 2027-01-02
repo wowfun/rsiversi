@@ -52,16 +52,24 @@ fn exists(db: &Connection, key: &str) -> Result<bool> {
         .and_then(|mut q| q.exists([key]))
         .map_err(sql_error)
 }
-fn count(db: &Connection, id: &str) -> Result<usize> {
+fn at_capacity(db: &Connection, id: &str) -> Result<bool> {
     let (lo, hi) = session_prefix_bounds("ig:", id);
-    db.query_row(
-        "SELECT COUNT(*) FROM store_records WHERE record_key>=?1 AND record_key<?2",
-        params![lo, hi],
-        |r| r.get::<_, u32>(0),
-    )
-    .map(|n| n as usize)
-    .map_err(sql_error)
+    let mut query = db
+        .prepare_cached(
+            "SELECT 1 FROM store_records WHERE record_key >= ?1 AND record_key < ?2
+         LIMIT 1 OFFSET ?3",
+        )
+        .map_err(sql_error)?;
+    rsi_counters::observe!(Budgets);
+    query
+        .exists(params![
+            lo,
+            hi,
+            i64::try_from(MAXIMUM_DIRECT_INDEPENDENT_FORKS - 1).expect("bounded fork capacity")
+        ])
+        .map_err(sql_error)
 }
+
 pub(super) fn incoming(db: &Connection, id: &str, all: bool) -> Result<bool> {
     let (lo, hi) = session_prefix_bounds("ig:", id);
     db.prepare_cached(if all {"SELECT 1 FROM store_records WHERE record_key>=?1 AND record_key<?2 AND json_extract(payload,'$.all')=1"}
@@ -90,7 +98,7 @@ pub(super) fn publish(db: &Connection, header: &SessionHeader) -> Result<()> {
         return Ok(());
     };
     let parent = origin.parent_session_id.as_str();
-    if count(db, parent)? >= MAXIMUM_DIRECT_INDEPENDENT_FORKS {
+    if at_capacity(db, parent)? {
         return Err(StoreError::Capacity);
     }
     reference_index::available(db, &origin.parent_session_id)?;
@@ -137,9 +145,9 @@ pub(super) fn authorize(db: &Connection, access: &InheritedAccess) -> Result<boo
     Ok(false)
 }
 
-pub(super) fn validate_header(db: &Connection, header: &SessionHeader) -> Result<()> {
+pub(super) fn validate_header(db: &Connection, header: &SessionHeader) -> Result<bool> {
     let Some(origin) = independent(header) else {
-        return Ok(());
+        return Ok(false);
     };
     let child = header.session_id().as_str();
     let needed = !exists(db, &st_key(child))? || incoming(db, child, true)?;
@@ -149,18 +157,66 @@ pub(super) fn validate_header(db: &Connection, header: &SessionHeader) -> Result
     if needed {
         check_parent(db, origin)?;
     }
+    Ok(needed)
+}
+
+// Both audits visit binary record keys in order. Each parent occupies one run.
+#[derive(Default)]
+pub(super) struct GrantGroup {
+    parent: String,
+    children: usize,
+}
+impl GrantGroup {
+    fn next<'a>(&mut self, key: &'a str) -> Result<(&'a str, &'a str)> {
+        let (parent, child) = catalog_records::split_session_suffix(key, "ig:")?;
+        if self.parent != parent {
+            parent.clone_into(&mut self.parent);
+            self.children = 0;
+        }
+        self.children += 1;
+        if self.children > MAXIMUM_DIRECT_INDEPENDENT_FORKS {
+            return Err(invalid());
+        }
+        Ok((parent, child))
+    }
+}
+
+// The live audit already checked each required grant against its Header. Only
+// keys are needed to detect surplus rows and overfull groups in this snapshot.
+pub(super) fn check_coverage(db: &Connection, expected: u64) -> Result<()> {
+    let mut query = db
+        .prepare(
+            "SELECT CASE WHEN octet_length(record_key) <= 520 THEN record_key END
+         FROM store_records WHERE record_key >= 'ig:' AND record_key < 'ig;' ORDER BY record_key",
+        )
+        .map_err(sql_error)?;
+    let mut rows = query.query([]).map_err(sql_error)?;
+    let mut group = GrantGroup::default();
+    let mut total = 0;
+    while let Some(row) = rows.next().map_err(sql_error)? {
+        let key = super::text::borrowed_text(row, 0, 520).map_err(sql_error)?;
+        group.next(key)?;
+        total += 1;
+    }
+    if total != expected {
+        return Err(invalid());
+    }
     Ok(())
 }
 
-pub(super) fn validate_record(db: &Connection, k: &str, raw: &str) -> Result<()> {
+pub(super) fn validate_record(
+    db: &Connection,
+    k: &str,
+    raw: &str,
+    grants: &mut GrantGroup,
+) -> Result<()> {
     if k.starts_with("ig:") {
-        let (parent, child) = catalog_records::split_session_suffix(k, "ig:")?;
+        let (parent, child) = grants.next(k)?;
         let child = SessionId::new(child).map_err(|_| invalid())?;
         let (header, _) = validation::read_session_header_row(db, &child)?;
         let origin = independent(&header).ok_or_else(invalid)?;
         if raw.len() > 256
             || origin.parent_session_id.as_str() != parent
-            || count(db, parent)? > MAXIMUM_DIRECT_INDEPENDENT_FORKS
             || serde_json::from_str::<InheritedGrantRecord<'_>>(raw).map_err(|_| invalid())?
                 != InheritedGrantRecord::from(origin)
         {

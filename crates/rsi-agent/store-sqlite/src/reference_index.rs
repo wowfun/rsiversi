@@ -199,11 +199,12 @@ fn verify(
 struct Observer<'a> {
     connection: &'a Connection,
     edges: u64,
+    grants: u64,
 }
 
 impl validation::CanonicalObserver for Observer<'_> {
     fn header(&mut self, header: &SessionHeader) -> Result<()> {
-        lineage::validate_header(self.connection, header)?;
+        self.grants += u64::from(lineage::validate_header(self.connection, header)?);
         self.edges += verify(
             self.connection,
             header.session_id(),
@@ -244,21 +245,22 @@ pub(super) fn validate_all(root: &Path, connection: &Connection) -> Result<()> {
     let mut observer = Observer {
         connection,
         edges: 0,
+        grants: 0,
     };
     while let Some(row) = rows.next().map_err(sql_error)? {
         let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
         validation::audit_session(root, connection, &id, &mut observer)?;
     }
-    observer.finish(root)
+    observer.finish(root)?;
+    lineage::check_coverage(connection, observer.grants)
 }
 
 impl Observer<'_> {
-    fn finish(self, root: &Path) -> Result<()> {
+    fn finish(&mut self, root: &Path) -> Result<()> {
         let connection = self.connection;
-        let mut observer = self;
-        validate_retiring(root, connection, &mut observer)?;
-        let expected = observer.edges;
+        validate_retiring(root, connection, self)?;
+        let expected = self.edges;
         let indexed = connection
             .query_row("SELECT COUNT(*) FROM reference_edges", [], |row| {
                 row.get::<_, i64>(0)
@@ -277,6 +279,7 @@ pub(super) fn verify_database(root: &Path, connection: &Connection) -> Result<()
     let mut observer = Observer {
         connection,
         edges: 0,
+        grants: 0,
     };
     validation::validate_database_observed(root, connection, &mut observer)?;
     observer.finish(root)
@@ -474,7 +477,6 @@ impl validation::CanonicalObserver for Rebuilder<'_> {
 }
 
 pub(super) fn rebuild(root: &Path, connection: &Connection) -> Result<u64> {
-    validate_retirement_bindings(connection)?;
     connection
         .execute("DELETE FROM reference_edges", [])
         .map_err(sql_error)?;

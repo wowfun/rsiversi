@@ -1638,7 +1638,10 @@ migration is supported.
 
 An independent Header atomically publishes ig (parent and child separated by
 byte one) with the parent digest, both Fact boundaries, control bound, effective
-turns and All flag. An outgoing grant survives retirement only while a direct
+turns and All flag. Publication stops at the 256th existing child. Verification
+checks the cap in parent order, using the contiguous grant keys. The live
+maintenance audit must reject grants without a matching independent Header.
+An outgoing grant survives retirement only while a direct
 All child needs it. Incoming grants defer physical deletion. An st tombstone
 immediately hides the Session. Completed po receipts are permanent. Each
 retired_retained tombstone has a separate ro obligation containing the original

@@ -777,6 +777,7 @@ fn validate_store_records_integrity(
         }
         Ok(())
     };
+    let mut grants = lineage::GrantGroup::default();
     let mut rows = stmt
         .query(params![max_purge, max_record])
         .map_err(sql_error)?;
@@ -793,7 +794,7 @@ fn validate_store_records_integrity(
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::Corrupt("store_records payload exceeds bound".into()))?;
         if key.starts_with("ig:") || key.starts_with("ro:") || key.starts_with("rf:") {
-            lineage::validate_record(connection, key, payload)?;
+            lineage::validate_record(connection, key, payload, &mut grants)?;
         } else {
             validate_store_record(key, payload, &mut check_session, &mut check_purge_op)?;
         }

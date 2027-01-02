@@ -2577,6 +2577,37 @@ async fn retained_all_chain_survives_reopen_rebuild_and_prunes_at_the_first_non_
 }
 
 #[tokio::test]
+async fn an_orphan_grant_cannot_pin_a_log_during_retirement() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let a = test_header("source");
+    let request = seed_header(&store, a.clone(), 1).await;
+    seed_header(&store, independent(&a, "child", true), 1).await;
+    store
+        .with_writer(|db| {
+            let inserted = db
+                .execute(
+                    "INSERT INTO store_records SELECT 'ig:source'||char(1)||'orphan',payload
+             FROM store_records WHERE record_key='ig:source'||char(1)||'child'",
+                    [],
+                )
+                .unwrap();
+            assert_eq!(inserted, 1);
+            Ok(())
+        })
+        .await
+        .unwrap();
+    assert!(matches!(
+        store.begin_purge(request).await,
+        Err(StoreError::Corrupt(_))
+    ));
+    assert!(store.header(a.session_id()).await.is_ok());
+    drop(store);
+    assert!(SqliteStore::verify(root.path()).is_err());
+    assert!(SqliteStore::rebuild_reference_index(root.path()).is_err());
+}
+
+#[tokio::test]
 async fn independent_fork_257_is_refused_before_publication() {
     let root = private_tempdir();
     let store = SqliteStore::open(root.path()).unwrap();
@@ -2615,6 +2646,28 @@ async fn independent_fork_257_is_refused_before_publication() {
             result.unwrap();
         }
     }
+    use rusqlite::trace::{TraceEvent, TraceEventCodes};
+    static COUNTS: AtomicU64 = AtomicU64::new(0);
+    fn count(event: TraceEvent<'_>) {
+        if let TraceEvent::Stmt(stmt, _) = event
+            && stmt
+                .sql()
+                .contains("COUNT(*) FROM store_records WHERE record_key>=")
+        {
+            COUNTS.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+    let root = root.path().to_path_buf();
+    store
+        .with_writer(move |db| {
+            db.trace_v2(TraceEventCodes::SQLITE_TRACE_STMT, Some(count))
+                .unwrap();
+            crate::reference_index::verify_database(&root, db)?;
+            assert_eq!(COUNTS.load(Ordering::Relaxed), 0);
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
