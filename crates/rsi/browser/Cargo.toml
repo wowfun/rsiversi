@@ -38,6 +38,7 @@ url.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
+rsi-files-protocol = { path = "../../rsi-files/protocol" }
 tempfile.workspace = true
 rsi-process-local = { path = "../../rsi-process/local" }
 rsi-sandbox-local = { path = "../../rsi-sandbox/local" }

@@ -1,6 +1,7 @@
 use crate::{BrowserSession, NativeRuntime, OpenError, SessionPolicy};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use rsi_agent_session_protocol::{SessionHeader, SessionId};
+use rsi_execution::{ExecutionAdmissionKind, ExecutionOperation};
 use rsi_media_protocol::{Media, MediaRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -209,7 +210,10 @@ pub struct SessionBrowser {
     tasks: TaskTracker,
 }
 impl SessionAuthority {
-    fn admit(&self) -> Result<rsi_execution::ExecutionOperation, String> {
+    fn recheck(&self) -> Result<(), String> {
+        self.admit(ExecutionAdmissionKind::Publication).map(drop)
+    }
+    fn admit(&self, kind: ExecutionAdmissionKind) -> Result<ExecutionOperation, String> {
         let header = self.header();
         if header.protection().is_some()
             || *header.coordinates().location() != rsi_execution::ExecutionLocation::Local
@@ -227,7 +231,7 @@ impl SessionAuthority {
         };
         execution
             .ok_or("browser requires current execution authority")?
-            .admit()
+            .admit_for(kind)
             .map_err(|_| "browser authority withdrawn".into())
     }
 }
@@ -286,7 +290,7 @@ impl SessionBrowser {
         cancellation: CancellationToken,
     ) -> Result<SessionResult, String> {
         operation.validate()?;
-        let permission = authority.admit()?;
+        let permission = authority.admit(ExecutionAdmissionKind::Scope)?;
         if self.stop.is_cancelled() {
             return Err("browser service retired".into());
         }
@@ -387,7 +391,7 @@ impl SessionBrowser {
             entry.launch_settled.cancel();
             match opened {
                 Ok(native) => {
-                    if authority.admit().is_err() {
+                    if authority.recheck().is_err() {
                         entry.stop.cancel();
                     }
                     if entry.stop.is_cancelled() {
@@ -459,8 +463,8 @@ impl SessionBrowser {
                     json!({"status":"not_started","reason":"busy","retry_after_ms":1000}),
                 ));
             };
-            let _fresh = authority.admit()?;
-            let _owner = entry.authority.admit()?;
+            authority.recheck()?;
+            entry.authority.recheck()?;
             let native = entry.native.get().ok_or("browser still opening")?;
             if let SessionOperation::Navigate { url, .. } = &operation
                 && entry.policy.navigate(url).is_err()
@@ -485,7 +489,7 @@ impl SessionBrowser {
                     {
                         return Err("screenshot publication exceeded its budget or was cancelled; do not replay".into());
                     }
-                    if authority.admit().is_err() || entry.authority.admit().is_err() {
+                    if authority.recheck().is_err() || entry.authority.recheck().is_err() {
                         self.retire(&session, &entry).await?;
                         return Err("browser authority withdrawn".into());
                     }
@@ -589,9 +593,22 @@ impl SessionBrowser {
     }
     fn watch(self: &Arc<Self>, session: SessionId, entry: Arc<Entry>) {
         let owner = self.clone();
-        self.tasks.spawn(async move{loop{tokio::select!{()=entry.stop.cancelled()=>break,()=tokio::time::sleep(Duration::from_secs(1))=>{}}
-        if entry.authority.admit().is_err()||entry.admitted.elapsed()>=Duration::from_mins(10)||entry.idle.lock().expect("browser idle").elapsed()>=Duration::from_mins(5)||entry.native.get().is_some_and(|n|n.is_retired()){entry.stop.cancel();break;}
-    }let _=owner.retire(&session,&entry).await;});
+        self.tasks.spawn(async move {
+            loop {
+                tokio::select! {
+                    () = entry.stop.cancelled() => break,
+                    () = tokio::time::sleep(Duration::from_secs(1)) => {}
+                }
+                if entry.authority.recheck().is_err()
+                    || entry.admitted.elapsed() >= Duration::from_mins(10)
+                    || entry.idle.lock().expect("browser idle").elapsed() >= Duration::from_mins(5)
+                    || entry.native.get().is_some_and(|native| native.is_retired())
+                {
+                    break;
+                }
+            }
+            let _ = owner.retire(&session, &entry).await;
+        });
     }
     async fn retire(&self, session: &SessionId, entry: &Arc<Entry>) -> Result<(), String> {
         entry.stop.cancel();
@@ -632,7 +649,7 @@ impl SessionBrowser {
         offset: u64,
         maximum: usize,
     ) -> Result<Vec<u8>, String> {
-        let _permission = authority.admit()?;
+        let _permission = authority.admit(ExecutionAdmissionKind::Scope)?;
         let entry = self
             .entries
             .lock()
@@ -653,13 +670,13 @@ impl SessionBrowser {
         {
             return Err("screenshot source expired".into());
         }
-        let _owner = entry.authority.admit()?;
+        entry.authority.recheck()?;
         let stored = self
             .media
             .read(media)
             .await
             .map_err(|_| "screenshot bytes unavailable")?;
-        let _fresh = authority.admit()?;
+        authority.recheck()?;
         if entry.stop.is_cancelled() {
             return Err("screenshot source expired".into());
         }
@@ -670,12 +687,17 @@ impl SessionBrowser {
     }
 }
 
+#[cfg(all(test, unix))]
+#[allow(dead_code)]
+#[path = "../../../../fixtures/rsi/execution/metadata.rs"]
+mod metadata;
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[cfg(unix)]
     fn test_entry() -> Arc<Entry> {
-        let authority = test_authority();
+        let authority = test_authority(None);
         Arc::new(Entry {
             binding: BrowserBinding {
                 service_epoch: "a".repeat(32),
@@ -859,7 +881,7 @@ mod tests {
         owner.close().await;
     }
     #[cfg(unix)]
-    fn test_authority() -> SessionAuthority {
+    fn test_authority(lease: Option<&rsi_execution::ExecutionLease>) -> SessionAuthority {
         let header = Arc::new(
             SessionHeader::new_local(
                 SessionId::new("capacity-caller").unwrap(),
@@ -889,6 +911,7 @@ mod tests {
             1,
             1,
         );
+        let claim = issuer.bind_execution(claim, lease, None, false).unwrap();
         SessionAuthority::Agent(Arc::new(issuer.agent_caller(&claim).unwrap()))
     }
     #[cfg(unix)]
@@ -912,11 +935,39 @@ mod tests {
         }
     }
     #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn watcher_ignores_scope_pressure_but_retires_on_grant_withdrawal() {
+        let (runtime, _permits) = crate::runtime::ownership_tests::full_ready_runtime();
+        let owner = SessionBrowser::new(runtime, Arc::new(UnusedMedia)).unwrap();
+        let gate = Arc::new(metadata::Gate {
+            maximum: Some(1),
+            ..metadata::Gate::default()
+        });
+        let lease = metadata::lease(rsi_execution::ExecutionLocation::Local, gate.clone(), 1);
+        let mut entry = test_entry();
+        Arc::get_mut(&mut entry).unwrap().authority = test_authority(Some(&lease));
+        entry.launch_settled.cancel();
+        let busy = lease.admit().unwrap();
+        owner.watch(entry.authority.header().session_id().clone(), entry.clone());
+        tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        tokio::task::yield_now().await;
+        assert!(!entry.stop.is_cancelled());
+        assert_eq!(gate.active.load(Ordering::SeqCst), 1);
+        gate.revoked.store(true, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(2), entry.stop.cancelled())
+            .await
+            .unwrap();
+        drop(busy);
+        owner.close().await;
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn shared_pool_capacity_returns_not_started_and_removes_the_unlaunched_session_entry() {
         let (runtime, _permits) = crate::runtime::ownership_tests::full_ready_runtime();
         let owner = SessionBrowser::new(runtime, Arc::new(UnusedMedia)).unwrap();
-        let authority = test_authority();
+        let authority = test_authority(None);
         let session = authority.header().session_id().clone();
         let result = owner
             .execute(

@@ -6261,6 +6261,7 @@ dependencies = [
  "rsi-api-protocol",
  "rsi-client",
  "rsi-execution",
+ "rsi-files-protocol",
  "rsi-mcp",
  "rsi-media",
  "rsi-media-protocol",

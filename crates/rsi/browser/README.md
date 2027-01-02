@@ -177,6 +177,12 @@ Explicit close, authority withdrawal, five minutes idle, ten minutes from open
 admission or Service retirement stop admission and retire it. Status polling,
 reopening a panel and rejected work do not extend idle or the hard deadline.
 
+One execution scope covers an admitted call or screenshot read through
+settlement. The idle watcher and authority rechecks at dispatch and
+publication use the [execution lease](../../rsi-execution/core/README.md)
+without competing for another scope. Capacity pressure alone leaves an
+existing browser live. Authority withdrawal still retires it.
+
 Each browser admits one active and one pending operation; pending waits at most
 five seconds within the operation deadline. Additional pressure returns
 NotStartedBusy with retry_after_ms=1000. Close and revocation bypass waiting work.
