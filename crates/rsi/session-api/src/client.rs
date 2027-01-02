@@ -789,9 +789,19 @@ impl SessionHandle for Handle {
     ) -> rsi_session_protocol::Result<rsi_agent_session_protocol::ReferenceTextPage> {
         let handle = &self.session;
         let header = self.cached_header();
-        let parent = request
-            .recorded_parent(&header)
-            .map_err(|error| SessionError::Invalid(error.to_string()))?;
+        let parent = if header.history_origin().is_some_and(|o| {
+            o.requested_turns == rsi_agent_session_protocol::ForkTurnSelection::All
+                && o.parent_session_id != request.recorded_session_id
+        }) {
+            request
+                .validate()
+                .map_err(|e| SessionError::Invalid(e.to_string()))?;
+            None
+        } else {
+            request
+                .recorded_parent(&header)
+                .map_err(|error| SessionError::Invalid(error.to_string()))?
+        };
         let page: rsi_agent_session_protocol::ReferenceTextPage =
             handle.call(Operation::ReadReference, &request).await?;
         validate_reference_page(
@@ -800,7 +810,8 @@ impl SessionHandle for Handle {
             request.offset,
             request.maximum,
         )?;
-        if page.recorded.as_ref() != Some(&request)
+        if page.reference.metadata.target.session_id != request.recorded_session_id
+            || page.recorded.as_ref() != Some(&request)
             || parent.is_some_and(|digest| page.reference.metadata.target.header_sha256 != digest)
         {
             return Err(malformed(Operation::ReadReference));

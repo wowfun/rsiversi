@@ -9,11 +9,6 @@ through or before a native Turn counts each earlier exchange as one
 complete conversation group. A selection ending in this prefix inherits
 exactly the creation control. The invoking point remains a native Turn.
 
-A captured inherited interval keeps the child Header with its immutable
-selection, the parent Header authenticated against it and the parent's
-validation lease. The lease retains the validation proof. A later read still
-requires the parent to be available.
-
 An executable-generation read returns the latest selection and stream
 watermarks at the same cut. Clients can determine the effective preset and
 whether a first Turn has started without resolving plugins or reading Domain
@@ -363,13 +358,13 @@ replacement with no predecessor ends the history of the current registration.
 Consumers can continue one control before the last replacement.
 
 A reader of an authorized Session's inherited history captures its parent
-intervals in replay order. Each interval contains its source Header, the
-authenticated parent's creation timestamp and a Store validation lease; the
-source origin owns the parent identity and selected cut.
-Capture matches the parent Header fingerprint, effective turns, Fact boundary
-and control boundary without retaining a second parent Header. An `all` interval
-follows the parent's own inheritance.
-Other selections stop the walk at that parent.
+intervals in replay order. Each interval binds the source and parent Headers
+to the parent fingerprint, effective turns and Fact and control boundaries.
+An `all` interval follows the parent's own inheritance. Other selections stop
+the walk at that parent. A live proof lease pins validation while each read
+still requires availability. A retained interval instead uses the surviving
+descendant's grant. Forward and backward pages honor the caller's byte limit
+and count within the cut, including ordinary first-record capacity reporting.
 
 ## Correlated terminal commits
 
@@ -793,3 +788,21 @@ The saved child binds its preset and permission ceiling at creation.
 has five tables and 18 columns. An open tail may contain multiple Zstandard
 frames. Earlier
 schemas are refused during read-only preflight without automatic migration.
+
+### Independent fork retention
+
+Each published independent fork owns one immutable inherited interval. A parent
+can have at most 256 direct grants. Authorization starts at a live descendant,
+crosses only authenticated intervals and continues through an intermediate
+Session only for an All selection. Unpublished drafts can read live parents
+under their owner's lease. The ordinary Session APIs never expose retired data.
+Recorded quotes retain their exact CAS snapshots. Their source metadata has
+no independent lifetime claim on another Session.
+
+A completed purge can disclose retained lineage counts and bytes. Once
+complete, its selection, locations and deletion and retention counters are
+immutable. Physical cleanup after the last grant is independent of that receipt.
+
+The Domain state page includes the first Fact's imported classification at
+its durable Fact watermark. It stays false on an empty Session. Consumers use
+the page that supplied the projection's state and generation.

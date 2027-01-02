@@ -1,5 +1,7 @@
 //! Product authorization and retained lifetime around mechanical retirement.
-use super::{LocalSessionService, Result, SessionError, map_store_error, map_turn_error};
+use super::{
+    LocalSessionService, Result, SessionError, SessionId, map_store_error, map_turn_error,
+};
 use rsi_agent_store_protocol::{
     PurgeBlocker, PurgePreview, PurgeReceipt, PurgeRequest, StoreMaintenance,
 };
@@ -28,6 +30,189 @@ pub(super) struct PendingAdmission {
     kernel: Vec<Box<dyn rsi_agent_turn_protocol::SessionRetirement>>,
 }
 impl LocalSessionService {
+    pub(super) async fn delete_agent_tree(
+        &self,
+        root: &SessionId,
+        operation: rsi_agent_store_protocol::MaintenanceOperationId,
+    ) -> Result<SessionPurgeReceipt> {
+        use rsi_agent_store_protocol::PurgeTarget;
+        use rsi_agent_turn_protocol::{CancelTarget, TurnError};
+        self.check_origin()?;
+        if !super::access::credential_is_host_owner(
+            &self.origin,
+            self.services.browser_slot,
+            self.services.plugin_context.as_ref(),
+        )? {
+            return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+        }
+        let _permit = self
+            .maintenance
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| SessionError::Capacity)?;
+        self.reconcile_purge_admission().await?;
+        let store = &self.services.store;
+        let maintenance = self.maintenance_store()?;
+        if let Some((request, locations)) = maintenance
+            .purge_binding(operation.as_str())
+            .await
+            .map_err(map_store_error)?
+        {
+            if !request.targets.iter().any(|t| &t.session_id == root) {
+                return Err(SessionError::Invalid("operation already bound".into()));
+            }
+            let _authorization = self.authorize_purge_locations(&locations)?;
+            return self
+                .finish_tree_delete(
+                    maintenance
+                        .purge_batch(operation.as_str())
+                        .await
+                        .map_err(map_store_error)?,
+                    retired_ids(request),
+                )
+                .await;
+        }
+        let tree = store
+            .read_agent_subtree_snapshot(root)
+            .await
+            .map_err(map_store_error)?;
+        if tree.descendants.len() >= PurgeRequest::MAX_TARGETS {
+            return Err(SessionError::Capacity);
+        }
+        let mut ids: Vec<_> = tree
+            .descendants
+            .iter()
+            .map(|row| row.status.session_id.clone())
+            .collect();
+        ids.push(root.clone());
+        ids.sort_unstable();
+        let mut targets = Vec::with_capacity(ids.len());
+        let mut authorization = Vec::with_capacity(ids.len());
+        for id in &ids {
+            let header = store.header(id).await.map_err(map_store_error)?;
+            if header.protection().is_some() || (id == root && header.fork_origin().is_some()) {
+                return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
+            }
+            authorization.push(self.admit(header.coordinates().location())?);
+            targets.push(PurgeTarget {
+                session_id: id.clone(),
+                header_sha256: header.fingerprint().into(),
+                fact_seq: 0,
+                control_seq: 0,
+            });
+        }
+        let gates = ids
+            .iter()
+            .map(|id| self.lifecycle_gate(id))
+            .collect::<Result<Vec<_>>>()?;
+        // Group closing checks all hard owners under the same guards before waking any reader.
+        let closing = rsi_session_protocol::SessionLifecycle::close_many(&gates)?;
+        let jobs = self
+            .services
+            .plugin_context
+            .as_ref()
+            .and_then(rsi_meta::Context::lookup_local::<rsi_jobs::JobsContract>);
+        let schedules = self.services.plugin_context.as_ref().and_then(
+            rsi_meta::Context::lookup_local::<rsi_agent_schedule::ScheduleControllerContract>,
+        );
+        let quiesce = async {
+            for target in &targets {
+                let id = &target.session_id;
+                if let Some(schedules) = &schedules {
+                    schedules
+                        .disarm_for_mutation(&schedules.epoch(), id)
+                        .await
+                        .map_err(|_| SessionError::Capacity)?;
+                }
+                if let Some(goals) = &self.services.goals {
+                    goals.disarm(id).await.map_err(super::goal::session_error)?;
+                }
+                if let Some(jobs) = &jobs {
+                    let key = rsi_agent_turn_protocol::session_job_scope(&target.header_sha256)
+                        .map_err(super::background_job_error)?;
+                    if let Some(scope) = jobs.find_scope(&key) {
+                        for row in jobs.roster(&scope).map_err(super::background_job_error)? {
+                            if !row.status.is_terminal()
+                                && let Some(origin) = row.origin
+                            {
+                                jobs.request_stop(&scope, &row.id, &origin)
+                                    .map_err(super::background_job_error)?;
+                            }
+                        }
+                    }
+                }
+            }
+            for state in
+                std::iter::once(&tree.session).chain(tree.descendants.iter().map(|row| &row.status))
+            {
+                if state.has_open_turn || state.has_active_activation || state.has_waking_message {
+                    self.services
+                        .turns
+                        .cancel_target(
+                            &state.session_id,
+                            CancelTarget::Session { keep_inbox: false },
+                            None,
+                        )
+                        .await
+                        .map_err(map_turn_error)?;
+                }
+            }
+            if let Some(pty) = &self.services.terminals {
+                for id in &ids {
+                    pty.close_session(id).await?;
+                }
+            }
+            for gate in &closing {
+                gate.drained().await;
+            }
+            loop {
+                match self.services.turns.prepare_retirement(&ids) {
+                    Ok(guard) => return Ok(vec![guard]),
+                    Err(TurnError::Capacity | TurnError::UnsettledWork(_)) => {
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await
+                    }
+                    Err(e) => return Err(map_turn_error(e)),
+                }
+            }
+        };
+        let kernel = tokio::time::timeout(std::time::Duration::from_secs(3), quiesce)
+            .await
+            .map_err(|_| SessionError::Capacity)??;
+        for target in &mut targets {
+            let cut = store
+                .read_watermarks(&target.session_id)
+                .await
+                .map_err(map_store_error)?;
+            target.fact_seq = cut.durable_fact_seq;
+            target.control_seq = cut.durable_control_seq;
+        }
+        let request = PurgeRequest {
+            operation_id: operation,
+            targets,
+        };
+        let (receipt, ids) = self
+            .admit_retirement(request, ids, closing, kernel)
+            .await?
+            .map_err(|_| SessionError::Capacity)?;
+        self.finish_tree_delete(receipt, ids).await
+    }
+
+    async fn finish_tree_delete(
+        &self,
+        mut receipt: PurgeReceipt,
+        ids: Vec<SessionId>,
+    ) -> Result<SessionPurgeReceipt> {
+        let maintenance = self.maintenance_store()?;
+        while !receipt.complete {
+            tokio::task::yield_now().await;
+            receipt = maintenance
+                .purge_batch(receipt.operation_id.as_str())
+                .await
+                .map_err(map_store_error)?;
+        }
+        Ok(self.product_receipt(receipt, ids, true).await)
+    }
+
     fn release_retired_sessions(&self, sessions: &[rsi_agent_session_protocol::SessionId]) {
         if let Some(cleanup) = self.services.plugin_context.as_ref().and_then(|ctx| {
             ctx.lookup_local::<rsi_session_protocol::SessionRetirementCleanupContract>()
@@ -69,7 +254,20 @@ impl LocalSessionService {
         pending.take();
         Ok(())
     }
-    async fn product_receipt(&self, store: PurgeReceipt, cleanup: bool) -> SessionPurgeReceipt {
+    async fn product_receipt(
+        &self,
+        store: PurgeReceipt,
+        ids: Vec<SessionId>,
+        cleanup: bool,
+    ) -> SessionPurgeReceipt {
+        if cleanup
+            && store.complete
+            && let Some(schedules) = self.services.plugin_context.as_ref().and_then(
+                rsi_meta::Context::lookup_local::<rsi_agent_schedule::ScheduleControllerContract>,
+            )
+        {
+            schedules.retire_sessions(&ids).await;
+        }
         let navigation = if !store.complete {
             CleanupStatus::Pending
         } else if let Some(owner) = self.purge_cleanup.as_ref().and_then(|lookup| lookup()) {
@@ -87,7 +285,7 @@ impl LocalSessionService {
         } else {
             CleanupStatus::Unavailable
         };
-        let spill = self.spill_receipt(&store, cleanup).await;
+        let spill = self.spill_receipt(&store, &ids, cleanup).await;
         SessionPurgeReceipt {
             store,
             navigation,
@@ -104,23 +302,21 @@ impl LocalSessionService {
             }
         }
     }
-    async fn spill_receipt(&self, receipt: &PurgeReceipt, cleanup: bool) -> CleanupStatus {
+    async fn spill_receipt(
+        &self,
+        receipt: &PurgeReceipt,
+        ids: &[SessionId],
+        cleanup: bool,
+    ) -> CleanupStatus {
         if !receipt.complete {
             return CleanupStatus::Pending;
         }
         let Some(spill) = self.spill.as_ref().and_then(|lookup| lookup()) else {
             return CleanupStatus::Unavailable;
         };
-        let Ok(store) = self.maintenance_store() else {
-            return CleanupStatus::Failed;
-        };
-        let Ok(Some((request, _))) = store.purge_binding(receipt.operation_id.as_str()).await
-        else {
-            return CleanupStatus::Failed;
-        };
         let mut status = CleanupStatus::Complete;
-        for target in &request.targets {
-            let scope = rsi_spill::SpillScope::new("session", target.session_id.as_str());
+        for id in ids {
+            let scope = rsi_spill::SpillScope::new("session", id.as_str());
             let result = if cleanup {
                 spill.cleanup(&scope).await.map(|()| true)
             } else {
@@ -324,7 +520,7 @@ impl LocalSessionService {
         self.check_origin()?;
         self.reconcile_purge_admission().await?;
         let store = self.maintenance_store()?;
-        let Some((_, locations)) = store
+        let Some((request, locations)) = store
             .purge_binding(operation)
             .await
             .map_err(map_store_error)?
@@ -337,7 +533,10 @@ impl LocalSessionService {
             .await
             .map_err(map_store_error)?
         {
-            Some(receipt) => Ok(Some(self.product_receipt(receipt, false).await)),
+            Some(receipt) => Ok(Some(
+                self.product_receipt(receipt, retired_ids(request), false)
+                    .await,
+            )),
             None => Ok(None),
         }
     }
@@ -388,7 +587,7 @@ impl LocalSessionService {
             service.active_purge.lock().expect("active purge").take();
             drop(permit);
             let result = match result {
-                Ok(Ok(receipt)) => Ok(Ok(service.product_receipt(receipt, true).await)),
+                Ok(Ok((receipt, ids))) => Ok(Ok(service.product_receipt(receipt, ids, true).await)),
                 Ok(Err(preview)) => Ok(Err(preview)),
                 Err(error) => Err(error),
             };
@@ -403,7 +602,7 @@ impl LocalSessionService {
     async fn run_purge(
         &self,
         request: PurgeRequest,
-    ) -> Result<std::result::Result<PurgeReceipt, PurgePreview>> {
+    ) -> Result<std::result::Result<(PurgeReceipt, Vec<SessionId>), PurgePreview>> {
         self.reconcile_purge_admission().await?;
         let uncertain =
             |error| mutation_error(error, MaintenanceKind::Purge, &request.operation_id);
@@ -424,7 +623,7 @@ impl LocalSessionService {
                 .purge_batch(request.operation_id.as_str())
                 .await
                 .map_err(uncertain)?;
-            return Ok(Ok(receipt));
+            return Ok(Ok((receipt, retired_ids(original))));
         }
         let headers = self.selected_access(&request).await?;
         let _admission = self.authorize_purge_access(&headers)?;
@@ -468,8 +667,21 @@ impl LocalSessionService {
             Err(preview) => return Ok(Err(preview)),
         };
         drain_readers(&closing).await?;
+        self.admit_retirement(request, ids, closing, kernel).await
+    }
+
+    async fn admit_retirement(
+        &self,
+        request: PurgeRequest,
+        ids: Vec<SessionId>,
+        closing: Vec<rsi_session_protocol::SessionClosing>,
+        kernel: Vec<Box<dyn rsi_agent_turn_protocol::SessionRetirement>>,
+    ) -> Result<std::result::Result<(PurgeReceipt, Vec<SessionId>), PurgePreview>> {
         self.check_origin()?;
-        let receipt = match store.begin_purge(request.clone()).await {
+        let store = self.maintenance_store()?;
+        let operation = request.operation_id.clone();
+        let uncertain = |error| mutation_error(error, MaintenanceKind::Purge, &operation);
+        let receipt = match store.begin_purge(request).await {
             Ok(Ok(receipt)) => receipt,
             Ok(Err(preview)) => return Ok(Err(self.redact(preview).await?)),
             Err(error) => {
@@ -477,7 +689,7 @@ impl LocalSessionService {
                 if matches!(error, SessionError::MaintenanceOutcomeUnknown { .. }) {
                     *rsi_counters::observe!(Locking, self.pending_purge.lock().await) =
                         Some(PendingAdmission {
-                            operation: request.operation_id.clone(),
+                            operation: operation.clone(),
                             sessions: ids,
                             closing,
                             kernel,
@@ -500,7 +712,7 @@ impl LocalSessionService {
             receipt
         } else {
             store
-                .purge_batch(request.operation_id.as_str())
+                .purge_batch(operation.as_str())
                 .await
                 .map_err(uncertain)?
         };
@@ -509,8 +721,12 @@ impl LocalSessionService {
                 owner.purged()?;
             }
         }
-        Ok(Ok(receipt))
+        Ok(Ok((receipt, ids)))
     }
+}
+
+fn retired_ids(request: PurgeRequest) -> Vec<SessionId> {
+    request.targets.into_iter().map(|t| t.session_id).collect()
 }
 
 fn close_purge_gates(

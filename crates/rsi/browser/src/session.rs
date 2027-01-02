@@ -1189,3 +1189,16 @@ mod tests {
         }
     }
 }
+
+impl rsi_meta::ContainedEmitEventHandler<rsi_agent_turn_protocol::SessionActivityEvent>
+    for SessionBrowser
+{
+    fn handle(&self, event: &rsi_agent_turn_protocol::SessionActivityEvent) {
+        if let rsi_agent_turn_protocol::SessionActivityEvent::Retired(id) = event
+            && let Some(entry) = self.entry(id)
+        {
+            // The existing watchdog owns retirement and the native close acknowledgement.
+            entry.stop.cancel();
+        }
+    }
+}

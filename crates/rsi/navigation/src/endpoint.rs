@@ -195,6 +195,44 @@ pub(super) fn register(
             }
         }),
     )?;
+    let deletion = owner.clone();
+    let delete = registrar.register(
+        NavigationOperation::DeleteSession.spec(),
+        json_handler(
+            move |context, request: rsi_navigation_api::DeleteSessionRequest| {
+                let owner = deletion.clone();
+                async move {
+                    let origin = context.credential_origin();
+                    owner.require_archive_owner(&origin)?;
+                    owner
+                        .run_mutation(move |owner| {
+                            Box::pin(async move { owner.delete_session(origin, request).await })
+                        })?
+                        .await
+                        .map(Ok::<_, Never>)
+                }
+            },
+        ),
+    )?;
+    let status_owner = owner.clone();
+    let delete_status = registrar.register(
+        NavigationOperation::DeleteSessionStatus.spec(),
+        json_handler(
+            move |context, request: rsi_navigation_api::DeleteSessionRequest| {
+                let owner = status_owner.clone();
+                async move {
+                    let origin = context.credential_origin();
+                    owner.require_archive_owner(&origin)?;
+                    owner
+                        .run_read(move |owner| {
+                            Box::pin(async move { owner.delete_status(origin, &request).await })
+                        })?
+                        .await
+                        .map(Ok::<_, Never>)
+                }
+            },
+        ),
+    )?;
     let archive = registrar.register(
         NavigationOperation::Archive.spec(),
         json_handler(
@@ -269,6 +307,8 @@ pub(super) fn register(
         rename,
         archive,
         archive_workspace,
+        delete,
+        delete_status,
         pin,
         reorder,
         observe,

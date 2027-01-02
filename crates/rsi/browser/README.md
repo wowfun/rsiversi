@@ -267,3 +267,5 @@ Status and PublicWeb also reject extra fields during typed deserialization; a
 public_web policy does not accept an origin field.
 Schema descriptions state UTF-8 byte limits; JSON Schema's `maxLength` alone
 counts characters. Argument errors identify the byte limit that was exceeded.
+
+A retired Session releases its browser slot. Another Session sharing the browser retains its own ownership.

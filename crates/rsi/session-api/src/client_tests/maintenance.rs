@@ -30,6 +30,8 @@ fn receipt() -> SessionPurgeReceipt {
             operation_id: MaintenanceOperationId::new("purge").unwrap(),
             complete: true,
             deleted_records: 5,
+            retained_lineage_sessions: 0,
+            retained_lineage_bytes: 0,
             deleted_payload_bytes: 400,
             free_pages: 2,
             retained_cas_objects: 1,

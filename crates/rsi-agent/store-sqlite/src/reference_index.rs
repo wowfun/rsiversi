@@ -3,12 +3,12 @@ use super::catalog_records::{
     PurgeOperationRecord, ReferenceSource, ST_END, ST_PREFIX, SessionTombstoneRecord,
     parse_ref_target, ref_target_cas, ref_target_session, strip_record_prefix,
 };
-use super::session_log;
 use super::{
     AgentControlRecord, Connection, MAXIMUM_SESSION_HEADER_BYTES, MAXIMUM_STORE_CONTROL_PAGE_BYTES,
     Path, Result, SessionFact, SessionHeader, SessionId, StoreError, bounded_text, cas_ownership,
     decode_u64, params, sql_error, sqlite_u64, validation,
 };
+use super::{lineage, session_log};
 use rsi_agent_session_protocol::{DurableReference, ReferenceCollector};
 use rsi_agent_store_protocol::{control_references, fact_references, header_references};
 
@@ -41,6 +41,7 @@ fn write(
     id: &SessionId,
     position: ReferenceSource,
     refs: &ReferenceCollector,
+    rebuild: bool,
 ) -> Result<()> {
     let Some((source, edges)) = outgoing(id, position, refs) else {
         return Ok(());
@@ -54,7 +55,18 @@ fn write(
     for edge in edges {
         let (target_key, bytes) = match edge {
             DurableReference::Session(target) => {
-                available(connection, target)?;
+                if rebuild {
+                    if !lineage::keep_edge(
+                        connection,
+                        id,
+                        target,
+                        matches!(position, ReferenceSource::Header),
+                    )? {
+                        continue;
+                    }
+                } else {
+                    available(connection, target)?;
+                }
                 (ref_target_session(target.as_str()), 0)
             }
             DurableReference::Cas { sha256, byte_len } => {
@@ -103,11 +115,13 @@ impl<'a> Writer<'a> {
     }
     pub(super) fn header(&self, header: &SessionHeader) -> Result<String> {
         let encoded = super::encode_json("header", header)?;
+        lineage::publish(self.connection, header)?;
         write(
             self.connection,
             self.id,
             ReferenceSource::Header,
             &header_references(header)?,
+            false,
         )?;
         Ok(encoded)
     }
@@ -117,6 +131,7 @@ impl<'a> Writer<'a> {
             self.id,
             ReferenceSource::Fact(fact.seq()),
             &fact_references(fact)?,
+            false,
         )
     }
     pub(super) fn control(&self, control: &AgentControlRecord) -> Result<()> {
@@ -125,6 +140,7 @@ impl<'a> Writer<'a> {
             self.id,
             ReferenceSource::Control(control.seq()),
             control_references(control)?.as_ref(),
+            false,
         )
     }
 }
@@ -148,7 +164,17 @@ fn verify(
     let mut count = 0;
     for reference in expected {
         let (kind, target, bytes) = match reference {
-            DurableReference::Session(target) => ("session", target.as_str(), 0),
+            DurableReference::Session(target) => {
+                if !lineage::keep_edge(
+                    connection,
+                    id,
+                    target,
+                    matches!(position, ReferenceSource::Header),
+                )? {
+                    continue;
+                }
+                ("session", target.as_str(), 0)
+            }
             DurableReference::Cas { sha256, byte_len } => ("cas", sha256.as_str(), *byte_len),
         };
         let row = rows
@@ -177,6 +203,7 @@ struct Observer<'a> {
 
 impl validation::CanonicalObserver for Observer<'_> {
     fn header(&mut self, header: &SessionHeader) -> Result<()> {
+        lineage::validate_header(self.connection, header)?;
         self.edges += verify(
             self.connection,
             header.session_id(),
@@ -229,7 +256,9 @@ pub(super) fn validate_all(root: &Path, connection: &Connection) -> Result<()> {
 impl Observer<'_> {
     fn finish(self, root: &Path) -> Result<()> {
         let connection = self.connection;
-        let expected = self.edges + validate_retiring(root, connection)?;
+        let mut observer = self;
+        validate_retiring(root, connection, &mut observer)?;
+        let expected = observer.edges;
         let indexed = connection
             .query_row("SELECT COUNT(*) FROM reference_edges", [], |row| {
                 row.get::<_, i64>(0)
@@ -291,7 +320,11 @@ fn remaining_batches_start_after_the_cursor_and_stop_at_the_first_error() {
     assert_eq!(visited, 256);
 }
 
-fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
+fn validate_retiring(
+    root: &Path,
+    connection: &Connection,
+    observer: &mut impl validation::CanonicalObserver,
+) -> Result<()> {
     validate_retirement_bindings(connection)?;
     let mut statement = connection
         .prepare(
@@ -301,7 +334,7 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
              FROM store_records t
              JOIN sessions s ON s.session_id = substr(t.record_key, 4)
              WHERE t.record_key >= ?1 AND t.record_key < ?2
-               AND json_extract(t.payload, '$.st') = 'retiring'
+               AND json_extract(t.payload, '$.st') IN ('retiring','retired_retained')
              ORDER BY t.record_key",
         )
         .map_err(sql_error)?;
@@ -313,7 +346,6 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
             i64::try_from(MAXIMUM_SESSION_HEADER_BYTES).expect("bounded session Header")
         ])
         .map_err(sql_error)?;
-    let mut edges = 0_u64;
     while let Some(row) = rows.next().map_err(sql_error)? {
         let id = SessionId::new(bounded_text(row, 0, 256).map_err(sql_error)?)
             .map_err(|e| StoreError::Corrupt(e.to_string()))?;
@@ -328,7 +360,9 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
         let header = super::text::optional_borrowed_text(row, 2, MAXIMUM_SESSION_HEADER_BYTES)
             .map_err(sql_error)?
             .ok_or_else(|| StoreError::Corrupt("session Header exceeds byte bound".into()))?;
-        edges += verify_stored_header(connection, &id, header)?;
+        let decoded: SessionHeader =
+            serde_json::from_str(header).map_err(|error| StoreError::Corrupt(error.to_string()))?;
+        observer.header(&decoded)?;
         visit_remaining(purged_fact, state.durable_seq, |seqs| {
             for fact in session_log::read_facts_admitted(
                 &mut session_log::FactReader::new(root, connection),
@@ -337,17 +371,22 @@ fn validate_retiring(root: &Path, connection: &Connection) -> Result<u64> {
                 &mut reader.pages,
                 seqs,
             )? {
-                edges += verify_fact(connection, &id, &fact)?;
+                if fact.seq() == 1
+                    && state.index.origin_first_fact != session_log::FirstFactKind::of(&fact)
+                {
+                    return Err(StoreError::Corrupt("retained first Fact mismatch".into()));
+                }
+                observer.fact(&id, &fact)?;
             }
             Ok(())
         })?;
         for previous in purged_control..state.control_seq {
             let control =
                 reader.read(state.view(), previous + 1, MAXIMUM_STORE_CONTROL_PAGE_BYTES)?;
-            edges += verify_control(connection, &id, &control)?;
+            observer.control(&id, &control)?;
         }
     }
-    Ok(edges)
+    Ok(())
 }
 
 pub(super) fn verify_stored_header(
@@ -399,11 +438,13 @@ struct Rebuilder<'a> {
 
 impl validation::CanonicalObserver for Rebuilder<'_> {
     fn header(&mut self, header: &SessionHeader) -> Result<()> {
+        lineage::validate_header(self.connection, header)?;
         write(
             self.connection,
             header.session_id(),
             ReferenceSource::Header,
             &header_references(header)?,
+            true,
         )?;
         self.records += 1;
         Ok(())
@@ -414,6 +455,7 @@ impl validation::CanonicalObserver for Rebuilder<'_> {
             id,
             ReferenceSource::Fact(fact.seq()),
             &fact_references(fact)?,
+            true,
         )?;
         self.records += 1;
         Ok(())
@@ -424,6 +466,7 @@ impl validation::CanonicalObserver for Rebuilder<'_> {
             id,
             ReferenceSource::Control(control.seq()),
             control_references(control)?.as_ref(),
+            true,
         )?;
         self.records += 1;
         Ok(())
@@ -450,6 +493,7 @@ pub(super) fn rebuild(root: &Path, connection: &Connection) -> Result<u64> {
         }
         cursor = ids.last().cloned();
     }
+    validate_retiring(root, connection, &mut rebuilder)?;
     Ok(rebuilder.records)
 }
 
@@ -492,7 +536,10 @@ pub(super) fn validate_retirement_binding(
             "SELECT t.record_key,
                     CASE WHEN octet_length(t.payload) <= {MAXIMUM_RECORD_PAYLOAD_BYTES}
                          THEN t.payload END,
-                    s.session_id IS NOT NULL, {}
+                    s.session_id IS NOT NULL,
+                    (SELECT CASE WHEN octet_length(payload)<=512 THEN payload ELSE '' END FROM store_records WHERE record_key='ro:'||substr(t.record_key,4)),
+                    EXISTS(SELECT 1 FROM store_records WHERE record_key>='ig:'||substr(t.record_key,4)||char(1) AND record_key<'ig:'||substr(t.record_key,4)||char(2)),
+                    EXISTS(SELECT 1 FROM store_records WHERE record_key>='rf:'||substr(t.record_key,4)||char(1) AND record_key<'rf:'||substr(t.record_key,4)||char(2)), {}
              FROM store_records t
              LEFT JOIN sessions s INDEXED BY sqlite_autoindex_sessions_1
                     ON s.session_id = substr(t.record_key, 4)
@@ -504,7 +551,7 @@ pub(super) fn validate_retirement_binding(
     });
     let (request, locations) = record.binding(operation)?;
     let complete = record.c != 0;
-    let status = if complete { "purged" } else { "retiring" };
+
     let invalid = || StoreError::Corrupt("retirement receipt state differs".into());
     for (id, _) in files {
         if request
@@ -532,8 +579,30 @@ pub(super) fn validate_retirement_binding(
                 .map_err(sql_error)?,
         )?;
         let present: bool = row.get(2).map_err(sql_error)?;
-        if tombstone.st != status
-            || (complete && present)
+        let retained = tombstone.st == "retired_retained";
+        let ro = super::text::optional_borrowed_text(row, 3, 512)
+            .map_err(sql_error)?
+            .map(serde_json::from_str::<lineage::Obligation>)
+            .transpose()
+            .map_err(|_| invalid())?;
+        let has_grants = row.get::<_, bool>(4).map_err(sql_error)?;
+        let claimed = row.get::<_, bool>(5).map_err(sql_error)?;
+        let bound = if !complete {
+            tombstone.st == "retiring" && ro.is_none() && !claimed && (!has_grants || present)
+        } else if retained {
+            ro.is_some_and(|o| o.op == operation && o.ready != has_grants)
+                && present != claimed
+                && (present || !has_grants)
+        } else {
+            tombstone.st == "purged"
+                && tombstone.pf == target.fact_seq
+                && tombstone.pc == target.control_seq
+                && !present
+                && !claimed
+                && !has_grants
+                && ro.is_none()
+        };
+        if !bound
             || tombstone.pf > target.fact_seq
             || tombstone.pc > target.control_seq
             || (tombstone.pc != 0 && tombstone.pf != target.fact_seq)
@@ -541,7 +610,7 @@ pub(super) fn validate_retirement_binding(
             return Err(invalid());
         }
         if present {
-            let projection = validation::read_header_projection(row, 3).map_err(sql_error)?;
+            let projection = validation::read_header_projection(row, 6).map_err(sql_error)?;
             let session = validation::HeaderReader::ONE.project(
                 target.session_id.as_str().as_bytes(),
                 projection,
@@ -556,7 +625,9 @@ pub(super) fn validate_retirement_binding(
                     "retiring Session differs from selection".into(),
                 ));
             }
-            remaining.push((target.session_id, tombstone));
+            if !complete && !has_grants {
+                remaining.push((target.session_id, tombstone));
+            }
         }
     }
     if rows.next().map_err(sql_error)?.is_some() {

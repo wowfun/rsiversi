@@ -185,3 +185,9 @@ rows. A reused Workspace destination becomes eligible after its first
 delivery. New-per-delivery tasks have no associated conversation to mark.
 The calendar retains an explicit title and identity alongside the deadline,
 without keeping an instruction or querying Session storage during navigation.
+
+Session retirement fences dispatch. Under the workspace writer reconcile durable
+retirements before management and timer work and at startup. Remove NewOnce
+tasks including paused tasks. Clear a matching New pending run and rotate its
+reservation. Release matching calendar, hold and failure state. A no-op emits
+no changes. A failed write keeps the cleanup pending for retry.

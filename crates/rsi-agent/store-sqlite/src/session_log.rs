@@ -362,6 +362,8 @@ pub(super) struct IndexedCommandFact {
 /// slices spilled into `session_index_pages` when `page_count > 0`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct SessionIndex {
+    #[serde(rename = "o")]
+    pub origin_first_fact: FirstFactKind,
     #[serde(default, skip_serializing_if = "is_default")]
     pub page_count: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -452,6 +454,25 @@ fn next_sequence(first: u64, count: usize) -> Result<u64> {
         .ok_or_else(|| StoreError::Corrupt("session log sequence overflow".into()))
 }
 
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub(super) enum FirstFactKind {
+    #[default]
+    #[serde(rename = "0")]
+    Empty,
+    #[serde(rename = "1")]
+    ImportedExchange,
+    #[serde(rename = "2")]
+    Native,
+}
+impl FirstFactKind {
+    pub(super) fn of(fact: &SessionFact) -> Self {
+        if matches!(fact.body(), SessionFactBody::ImportedExchange { .. }) {
+            Self::ImportedExchange
+        } else {
+            Self::Native
+        }
+    }
+}
 impl SessionIndex {
     /// In the merged index only exchanges can precede both execution and standalone commands.
     pub(super) fn imported_prefix(&self, durable_seq: u64) -> u64 {
@@ -1092,21 +1113,31 @@ struct HistoryTurn {
 }
 
 #[derive(Default, Deserialize)]
-#[serde(default)]
 struct HistoryIndex {
+    #[serde(rename = "o")]
+    origin_first_fact: FirstFactKind,
+    #[serde(default)]
     page_count: u64,
+    #[serde(default)]
     page_bounds: Vec<PageBounds>,
+    #[serde(default)]
     first_turn_ord: u32,
+    #[serde(default)]
     base_fact_seq: u64,
+    #[serde(default)]
     base_control_seq: u64,
+    #[serde(default)]
     segments: Vec<LogSegmentMeta>,
+    #[serde(default)]
     tail: TailMeta,
+    #[serde(default)]
     turns: Vec<HistoryTurn>,
 }
 
 impl From<HistoryIndex> for SessionIndex {
     fn from(history: HistoryIndex) -> Self {
         Self {
+            origin_first_fact: history.origin_first_fact,
             page_count: history.page_count,
             page_bounds: history.page_bounds,
             first_turn_ord: history.first_turn_ord,
@@ -1167,6 +1198,11 @@ fn read_session_index(blob: &[u8], access: IndexAccess<'_>) -> Result<DecodedInd
         ));
     }
     let (durable_seq, control_seq) = index.stream_ends()?;
+    if (durable_seq == 0) != (index.origin_first_fact == FirstFactKind::Empty) {
+        return Err(StoreError::Corrupt(
+            "first Fact kind disagrees with the tail".into(),
+        ));
+    }
     validate_tail_meta(&index.tail)?;
     let index = DecodedIndex {
         durable_seq,
@@ -2460,6 +2496,15 @@ fn append_records_to_state(
 ) -> Result<(Option<PendingLogWrite>, TailBuffers)> {
     let index = Arc::make_mut(&mut state.index);
     let mut open = TailBuffers::default();
+    if state.durable_seq == 0 {
+        if let Some(kind) = records.iter().find_map(|row| match row {
+            LogRecord::Fact(fact, _) => Some(FirstFactKind::of(fact)),
+            LogRecord::Claim(..) => Some(FirstFactKind::Native),
+            LogRecord::Control(..) => None,
+        }) {
+            index.origin_first_fact = kind;
+        }
+    }
     let mut next_fact = state.durable_seq + 1;
     let mut next_control = state.control_seq + 1;
     let mut records = records.into_iter();
@@ -4214,6 +4259,27 @@ pub(super) fn drain_null_operation_reclamations(
 
 #[cfg(test)]
 mod frame_tests {
+    #[test]
+    fn first_fact_kind_is_required_for_both_history_and_live_indexes() {
+        for raw in [
+            r#"{}"#,
+            r#"{"o":"1"}"#,
+            r#"{"o":"0","base_fact_seq":1}"#,
+            r#"{"o":"unknown"}"#,
+        ] {
+            let mut frame = vec![];
+            append_index_frame(&mut frame, &[], raw.as_bytes()).unwrap();
+            assert!(matches!(
+                read_session_index(&frame, IndexAccess::Read),
+                Err(StoreError::Corrupt(_))
+            ));
+            assert!(matches!(
+                read_session_index(&frame, IndexAccess::Scan(&mut HistoryScan::default())),
+                Err(StoreError::Corrupt(_))
+            ));
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -4689,7 +4755,7 @@ mod frame_tests {
             &mut frame,
             &[],
             br#"{
-                "page_count":1, "page_bounds":[[1,2,1,1]],
+                "o":"2", "page_count":1, "page_bounds":[[1,2,1,1]],
                 "first_turn_ord":1, "base_fact_seq":2, "base_control_seq":1,
                 "turns":[
                     {"turn_id":"new","accepted_seq":3,"model_effects":{"pending":1}},
@@ -4732,16 +4798,16 @@ mod frame_tests {
             ..Default::default()
         };
         let mut frame = Vec::new();
-        append_index_frame(&mut frame, &[], b"{}").unwrap();
+        append_index_frame(&mut frame, &[], br#"{"o":"0"}"#).unwrap();
         read_session_index(&frame, IndexAccess::Scan(&mut scan)).unwrap();
-        assert_eq!(scan.raw_tail, b"{}xxxxxxxxxxxxxx");
+        assert_eq!(scan.raw_tail, br#"{"o":"0"}xxxxxxx"#);
         frame[..4].copy_from_slice(&1_u32.to_le_bytes());
         assert!(matches!(
             read_session_index(&frame, IndexAccess::Scan(&mut scan)),
             Err(StoreError::Corrupt(_))
         ));
         let mut bigger = Vec::new();
-        append_index_frame(&mut bigger, &[], br#"{"base_fact_seq":1}"#).unwrap();
+        append_index_frame(&mut bigger, &[], br#"{"o":"2","base_fact_seq":1}"#).unwrap();
         let index = read_session_index(&bigger, IndexAccess::Scan(&mut scan)).unwrap();
         assert_eq!(index.durable_seq, 1);
         assert_eq!(scan.raw_tail.len(), 16);

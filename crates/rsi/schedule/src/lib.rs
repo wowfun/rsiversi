@@ -192,14 +192,20 @@ impl ScheduleService {
         clock: Arc<dyn ScheduleClock>,
     ) -> rsi_meta::Result<Self> {
         let stop = CancellationToken::new();
+        let store = plan.local::<SessionStoreContract>()?;
+        let workspace = workspace::WorkspaceSchedules::open(plan).await?;
+        workspace
+            .reconcile(store.as_ref())
+            .await
+            .map_err(|e| MetaError::Activation(e.to_string()))?;
         Ok(Self {
             inner: Arc::new(Inner {
                 context: plan.context().clone(),
-                workspace: workspace::WorkspaceSchedules::open(plan).await?,
+                workspace,
                 holds: Holds::default(),
                 turns: plan.local::<TurnServiceContract>()?,
                 execution: plan.local::<TurnExecutionContract>()?,
-                store: plan.local::<SessionStoreContract>()?,
+                store,
                 continuations: plan.local::<SessionContinuationsContract>()?,
                 projections: plan.local::<SessionProjectionsContract>()?,
                 clock,
@@ -546,6 +552,20 @@ impl ScheduleService {
 }
 #[async_trait]
 impl ScheduleController for ScheduleService {
+    async fn retire_sessions(&self, sessions: &[SessionId]) {
+        self.inner.workspace.retire(sessions).await;
+        let _gate = self.inner.gate.lock().unwrap();
+        for session in sessions {
+            self.inner.calendar.lock().unwrap().pending.remove(session);
+            self.inner.failures.lock().unwrap().remove(session);
+            self.inner.holds.release(
+                session,
+                self.inner.holds.counts(session),
+                &self.inner.changed,
+            );
+        }
+        self.inner.changed.notify_one();
+    }
     fn delivery_holds(&self) -> watch::Receiver<DeliveryHolds> {
         self.inner.holds.session.subscribe()
     }
@@ -845,6 +865,16 @@ impl ScheduleService {
 
     async fn dispatch(&self, failed: &mut BTreeMap<DomainRequestId, u64>) {
         while !self.inner.stop.is_cancelled() {
+            if self
+                .inner
+                .workspace
+                .reconcile(self.inner.store.as_ref())
+                .await
+                .is_err()
+            {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                continue;
+            }
             let (next, workspace, mut archives_changed) = {
                 let (changes, archived) = self.archive_view().unzip();
                 let calendar = self.inner.calendar.lock().unwrap();

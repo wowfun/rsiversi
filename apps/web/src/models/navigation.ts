@@ -369,3 +369,32 @@ export function workspaceParents(workspaces: Iterable<WorkspaceItem>): Map<strin
   }
   return parents;
 }
+
+type DeletionStatus =
+  | {kind:"not_admitted" | "in_progress" | "retired_cleanup_pending" | "completed"}
+  | {kind:"confirmed_refusal"; reason:"busy" | "unavailable"};
+
+// A missing reply can never justify submitting a second mutation.
+export async function deleteConversation(mux:MuxClient, session:string, operation_id:string, disposed:()=>boolean) {
+  const body = {session, operation_id};
+  let reply = await mux.call<DeletionStatus>(api + "delete-session/1/mutation", body).catch(() => undefined);
+  let delay = 125;
+  while (!disposed()) {
+    switch (reply?.kind) {
+      case "not_admitted": throw Error(t("delete.notAdmitted"));
+      case "confirmed_refusal": throw Error(t(reply.reason === "busy" ? "delete.busy" : "nav.conversationUnavailable"));
+      case "completed": case "retired_cleanup_pending": return true;
+      case "in_progress": await new Promise(resolve => setTimeout(resolve, delay)); break;
+      default: if (reply) throw Error(t("delete.unknown"));
+    }
+    try {
+      reply = await mux.call<DeletionStatus>(api + "delete-session-status/1/read", body);
+    } catch {
+      if (delay >= 2000) throw Error(t("delete.unknown"));
+      await new Promise(resolve => setTimeout(resolve,delay));
+      reply = undefined;
+    }
+    delay = Math.min(2000, delay * 2);
+  }
+  return false;
+}

@@ -2638,3 +2638,55 @@ async fn workspace_reuses_only_its_own_destination_and_records_manual_runs() {
     assert!(running.shutdown().await.is_clean());
     provider.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn permanent_deletion_reconciles_active_and_paused_reusable_workspace_tasks() {
+    use super::navigation::wire;
+    use rsi_navigation_api::NavigationOperation::{DeleteSession, DeleteSessionStatus};
+    for active in [true, false] {
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(|_: Bytes| async { response(None) }),
+        );
+        let (fixture, provider, clock) = clock_fixture(app).await;
+        let running = boot_with_clock(&fixture, clock.clone()).await;
+        let (_, id) = create_workspace_task(&running, &fixture, "new_once").await;
+        let mut stream = workspace_stream(&running).await;
+        workspace_change(
+            &running,
+            json!({"action":"edit","id":id,"revision":1,"patch":{
+                "rule":{"kind":"every","interval_ms":60000}
+            }}),
+        )
+        .await;
+        clock.advance(60000);
+        let first = workspace_update(&mut stream, workspace_idle).await;
+        let session = first[0]["reused_session_id"].as_str().unwrap();
+        if !active {
+            workspace_change(&running,json!({"action":"edit","id":id,"revision":first[0]["revision"],"patch":{"active":false}})).await;
+            workspace_update(&mut stream, |row| row[0]["reminder"]["active"] == false).await;
+        }
+        let request = json!({"operation_id":"delete-reservation","session":session});
+        let before = wire(
+            &running,
+            CallOrigin::Local,
+            DeleteSessionStatus,
+            request.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(before, json!({"kind":"not_admitted"}));
+        let status = wire(&running, CallOrigin::Local, DeleteSession, request.clone())
+            .await
+            .unwrap();
+        assert_eq!(status, json!({"kind":"completed"}));
+        workspace_update(&mut stream, |rows| rows == &json!([])).await;
+        let after = wire(&running, CallOrigin::Local, DeleteSessionStatus, request)
+            .await
+            .unwrap();
+        assert_eq!(after, status);
+        drop(stream);
+        assert!(running.shutdown().await.is_clean());
+        provider.abort();
+    }
+}

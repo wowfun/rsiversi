@@ -54,6 +54,7 @@ async fn generation_selections_survive_reopen_with_complete_historical_membershi
     let store = SqliteStore::open(&root).unwrap();
     let id = header().session_id().clone();
     let current = store.read_domain_states(&id, None, None).await.unwrap();
+    assert!(!current.has_imported_exchange);
     assert!(current.states.is_empty());
     assert_eq!(
         current.generation.as_ref().map(|entry| entry.control_seq),
@@ -702,6 +703,9 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
             .turns
             .is_empty()
     );
+    let projection = store.read_domain_states(&id, None, None).await.unwrap();
+    assert!(projection.has_imported_exchange);
+    assert_eq!(projection.durable_fact_seq, 2);
     let page = store.read_facts(&id, 0, 3, 8192).await.unwrap();
     assert_eq!(page.facts.len(), 2);
     assert_eq!(page.facts[1].body(), exchange(2, 4).body());
@@ -727,6 +731,9 @@ async fn imported_prefix_reopens_without_open_turns_and_joins_selected_fork_inte
         })
         .await
         .unwrap();
+    let projection = store.read_domain_states(&id, None, None).await.unwrap();
+    assert!(projection.has_imported_exchange);
+    assert_eq!(projection.durable_fact_seq, 3);
     let point = ForkPoint::BeforeTurn {
         turn_id: TurnId::new("one").unwrap(),
     };

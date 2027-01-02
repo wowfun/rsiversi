@@ -28,7 +28,7 @@ import {
 } from "../kernel/mux-client.ts";
 import {
   archiveWorkspaceSessions,
-  changeArchive,
+  changeArchive, deleteConversation,
   changePin,
   navigationRow,
   observeNavigation,
@@ -3029,6 +3029,11 @@ export class WorkbenchController {
           && !entries.some(entry => entry.session === active)) {
           missing = new Set([active]);
         }
+        for (const buffer of this.documents.dirty) {
+          if (!buffer.retired && !entries.some(entry => entry.session === buffer.target)) {
+            (missing ??= new Set()).add(buffer.target);
+          }
+        }
         if (this.#sideViews.size) {
           missing ??= new Set();
           for (const view of this.#sideViews.values()) missing.add(view.archiveRoot);
@@ -3056,6 +3061,7 @@ export class WorkbenchController {
       }
       this.#pendingDirectoryRevision = undefined;
       this.hostOwner.setState(can_archive === true);
+      if (offPage) for (const [id,row] of offPage) if (!row && !this.deletingSessionIds.has(id)) this.documents.retire(id);
       const unavailable = active && selection === this.#selectionSeq && offPage?.get(active) === null;
       if (unavailable) {
         this.#localDrafts.delete(active);
@@ -3076,7 +3082,9 @@ export class WorkbenchController {
         rows.set(entry.session, navigationRow(entry, published));
       }
       this.store.setState(s => ({...s, sessions:[...rows.values()], recentNext:next, recentError:null, canArchive:can_archive === true,
-        lastError: unavailable ? t("nav.conversationUnavailable") : s.lastError,
+        lastError: unavailable && !this.deletingSessionIds.has(active)
+          && !this.documents.dirty.some(b=>b.target===active && b.retired)
+          ? t("nav.conversationUnavailable") : s.lastError,
         activeSummary:s.activeSessionId ? rows.get(s.activeSessionId) ??
           offPage?.get(s.activeSessionId) ?? s.activeSummary : undefined}));
       for (const view of this.#sideViews.values()) {
@@ -3157,6 +3165,30 @@ export class WorkbenchController {
       throw error;
     }
     if (!this.#stopNavigationObserve) await this.refreshRecentSessions();
+  }
+
+  readonly deletingSessionIds = new Set<string>();
+
+  async deleteSession(session:string) {
+    const pending = this.deletingSessionIds;
+    if (pending.has(session) || !await this.beforeSessionDelete(session) || pending.has(session)) return;
+    const discard = this.documents.dirty.filter(b => b.target === session).map(b => [b,b.revision] as const);
+    pending.add(session);
+    const redraw = () => this.store.setState(s => ({...s,sessions:s.sessions.slice()}));
+    redraw();
+    try {
+      if (!await deleteConversation(this.mux,session,randomHex(16),() => this.#disposed)) return;
+      for (const [buffer,revision] of discard) if (buffer.revision === revision) this.documents.release(buffer);
+      this.documents.retire(session);
+      const state = this.store.getSnapshot();
+      if (state.activeSessionId === session) this.selectWorkspace(state.activeWorkspaceId,"blank");
+    } catch (error) {
+      if (!this.#disposed) this.store.setState(s => ({...s,lastError:error instanceof Error ? error.message : t("delete.unknown")}));
+    } finally {
+      if (!this.#disposed) await this.refreshRecentSessions();
+      pending.delete(session);
+      if (!this.#disposed) redraw();
+    }
   }
 
   async archiveSession(session: string, action: ArchiveAction) {
@@ -5314,10 +5346,10 @@ export class WorkbenchController {
     if (reply.target !== target || reply.body?.type !== "done") throw new Error(t("terminal.closeUnknown"));
   }
 
-  observeCommandRevision(target: string, revision: CommandRevisionWire | null | undefined, preset?: string | null): void {
+  observeCommandRevision(target: string, revision: CommandRevisionWire | null | undefined, preset: string | null | undefined = undefined, imported = false): void {
     const state = this.store.getSnapshot();
     if (!revision || target !== state.activeSessionId) return;
-    if (preset === "chat" || (preset === null && state.entries.at(0)?.imported)) this.preferences.rememberChat();
+    if (preset === "chat" || (preset === null && imported)) this.preferences.rememberChat();
     this.#observeRevision(revision);
   }
 

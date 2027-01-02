@@ -1,4 +1,6 @@
-use super::{ForkTurnSelection, SessionHeader, SessionStore, SessionValidationLease, StoreError};
+use super::{
+    ForkTurnSelection, SessionHeader, SessionId, SessionStore, SessionValidationLease, StoreError,
+};
 
 /// One validated parent interval. The source Header owns the exact selected cut.
 #[derive(Debug)]
@@ -9,7 +11,9 @@ pub struct InheritedInterval {
     pub parent: SessionHeader,
     /// Retains the parent's validation proof throughout the consumer's operation.
     /// Does not prevent retirement; readers still check current availability.
-    pub lease: SessionValidationLease,
+    pub lease: Option<SessionValidationLease>,
+    /// Sealed authority for pages within this one interval.
+    pub access: InheritedAccess,
 }
 
 /// Failure to bind an inherited history read to its original selection.
@@ -40,21 +44,12 @@ pub async fn capture_inherited_intervals(
         if intervals.len() >= rsi_agent_session_protocol::MAXIMUM_FORK_HISTORY_DEPTH {
             return Err(InheritedReadError::Depth);
         }
-        let lease = store.prepare_session(&origin.parent_session_id).await?;
-        let parent = store.header(&origin.parent_session_id).await?;
-        let boundary = store
-            .resolve_fork_boundary(
-                &origin.parent_session_id,
-                &origin.point,
-                origin.requested_turns,
-            )
-            .await?;
-        if parent.fingerprint() != origin.parent_header_fingerprint
-            || boundary.resolved_after_seq != origin.resolved_after_seq
-            || boundary.resolved_fact_seq != origin.resolved_fact_seq
-            || boundary.resolved_control_seq != origin.resolved_control_seq
-            || boundary.effective_turns != origin.effective_turns
-        {
+        let access = InheritedAccess {
+            descendant: header.session_id().clone(),
+            source: source.clone(),
+        };
+        let (parent, lease) = store.read_inherited_header(&access).await?;
+        if parent.fingerprint() != origin.parent_header_fingerprint {
             return Err(InheritedReadError::Binding);
         }
         let next = (matches!(origin.requested_turns, ForkTurnSelection::All)
@@ -64,10 +59,85 @@ pub async fn capture_inherited_intervals(
             source,
             parent,
             lease,
+            access,
         });
         let Some(next) = next else { break };
         source = next;
     }
     intervals.reverse();
     Ok(intervals)
+}
+
+/// Constructed only while walking an authenticated descendant's All chain.
+#[derive(Debug, Clone)]
+pub struct InheritedAccess {
+    descendant: SessionId,
+    source: SessionHeader,
+}
+
+/// Exclusive coordinate of an inherited page.
+#[derive(Clone, Copy, Debug)]
+pub enum InheritedCursor {
+    /// Forward in Fact order.
+    After(u64),
+    /// Backward, with results still in ascending order.
+    Before(u64),
+}
+impl InheritedAccess {
+    /// Live owner authorizing the read.
+    pub fn descendant(&self) -> &SessionId {
+        &self.descendant
+    }
+    /// Immediate child with the recorded cut.
+    pub fn source(&self) -> &SessionHeader {
+        &self.source
+    }
+    /// Contiguous parent Fact interval.
+    pub fn origin(&self) -> &rsi_agent_session_protocol::HistoryOrigin {
+        self.source
+            .history_origin()
+            .expect("constructed for a history origin")
+    }
+    /// Validate the caller's cursor before reading and clamp the page to the selected cut.
+    pub fn limit(
+        &self,
+        cursor: InheritedCursor,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> super::Result<usize> {
+        super::validate_page_limits(limit, maximum_bytes)?;
+        let origin = self.origin();
+        let available = match cursor {
+            InheritedCursor::After(seq) if seq >= origin.resolved_after_seq => {
+                origin.resolved_fact_seq.checked_sub(seq)
+            }
+            InheritedCursor::Before(seq) if seq <= origin.resolved_fact_seq + 1 => {
+                seq.checked_sub(origin.resolved_after_seq + 1)
+            }
+            _ => None,
+        }
+        .ok_or_else(|| StoreError::Invalid("outside inherited interval".into()))?;
+        Ok(available.min(limit as u64) as usize)
+    }
+    /// Stores without retained ancestors authenticate the live boundary directly.
+    pub async fn live<S: SessionStore + ?Sized>(
+        &self,
+        store: &S,
+    ) -> Result<(SessionHeader, Option<SessionValidationLease>), InheritedReadError> {
+        let origin = self.origin();
+        let id = &origin.parent_session_id;
+        let lease = store.prepare_session(id).await?;
+        let parent = store.header(id).await?;
+        let cut = store
+            .resolve_fork_boundary(id, &origin.point, origin.requested_turns)
+            .await?;
+        if cut.resolved_after_seq != origin.resolved_after_seq
+            || cut.resolved_fact_seq != origin.resolved_fact_seq
+            || cut.resolved_control_seq != origin.resolved_control_seq
+            || cut.effective_turns != origin.effective_turns
+        {
+            return Err(InheritedReadError::Binding);
+        }
+        Ok((parent, Some(lease)))
+    }
 }

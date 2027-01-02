@@ -656,6 +656,7 @@ async fn spilling_keeps_current_turn_requests_and_feedback_suffix() {
     store
         .with_writer(move |db| {
             let mut index: SessionIndex = serde_json::from_value(serde_json::json!({
+                "o":"0",
                 "segments": [
                     {"byte_offset": 1, "byte_len": 12, "raw_len": 20,
                      "first_fact_seq": 1, "first_control_seq": 1, "controls": [[0,10]]},

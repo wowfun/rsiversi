@@ -36,22 +36,21 @@ async fn publish_observed_source(
     source
 }
 
-#[tokio::test]
-async fn fork_draft_blocks_source_purge_then_hands_retention_to_its_durable_header() {
-    use rsi_agent_store_protocol::PurgeBlocker;
-    use rsi_agent_turn_protocol::TurnExecution;
-    use rsi_session_protocol::SessionDraftControl;
-    let directory = tempfile::tempdir().unwrap();
-    let store = Arc::new(
-        rsi_agent_store_sqlite::SqliteStore::open(directory.path().join("store")).unwrap(),
-    );
+async fn running_service(
+    directory: &std::path::Path,
+) -> (
+    LocalSessionService,
+    Arc<rsi_agent_kernel::AgentKernel>,
+    Arc<rsi_agent_store_sqlite::SqliteStore>,
+) {
+    let store =
+        Arc::new(rsi_agent_store_sqlite::SqliteStore::open(directory.join("store")).unwrap());
     let composition = Arc::new(AvailableComposition);
     let kernel = Arc::new(
         rsi_agent_kernel::AgentKernel::recover(store.clone(), composition.clone())
             .await
             .unwrap(),
     );
-    let workers = kernel.start_workers();
     let service = LocalSessionService::new(
         rsi_meta::Execution::native(tokio::runtime::Handle::current()),
         kernel.clone(),
@@ -60,13 +59,88 @@ async fn fork_draft_blocks_source_purge_then_hands_retention_to_its_durable_head
         store.clone(),
         rsi_agent_context::ContextBudget::default(),
         composition,
-        Arc::new(AvailableWorkspace::at(directory.path())),
+        Arc::new(AvailableWorkspace::at(directory)),
         Arc::new(TextSettings),
         Arc::new(AvailableLanguage),
         Arc::new(UnavailableImage),
         Arc::new(UnavailableMedia),
         Arc::new(NoApprovalControl),
     );
+    (service, kernel, store)
+}
+
+#[tokio::test]
+async fn tree_delete_timeout_leaves_the_held_turn_cancelled_and_allows_retry() {
+    use rsi_agent_turn_protocol::TurnExecution;
+    let directory = tempfile::tempdir().unwrap();
+    let (service, kernel, store) = running_service(directory.path()).await;
+    let workers = kernel.start_workers();
+    let id = SessionId::new("held-turn").unwrap();
+    let source = publish_observed_source(&service, &id).await;
+    let executor = kernel.register("delayed-executor".into()).unwrap();
+    let claim = kernel
+        .claim("delayed-executor", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    let stop = kernel.cancellation(&claim).unwrap();
+    let op = || rsi_agent_store_protocol::MaintenanceOperationId::new("retire-held").unwrap();
+    let delete = tokio::spawn({
+        let service = service.clone();
+        let id = id.clone();
+        async move { service.delete_tree(&id, op()).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), stop.cancelled())
+        .await
+        .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_millis(3001)).await;
+    assert!(matches!(delete.await.unwrap(), Err(SessionError::Capacity)));
+    tokio::time::resume();
+    assert!(service.purge_status("retire-held").await.unwrap().is_none());
+    assert!(matches!(
+        source.header().await,
+        Err(SessionError::ShuttingDown)
+    ));
+    let reopened = service.attach(&id).await.unwrap();
+    assert_eq!(reopened.header().await.unwrap().session_id(), &id);
+    assert!(stop.is_cancelled());
+    kernel
+        .finish_turn(&claim, &TurnOutcome::Cancelled)
+        .await
+        .unwrap();
+    let facts = store
+        .read_facts(
+            &id,
+            0,
+            16,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        facts.facts.last().unwrap().body(),
+        SessionFactBody::TurnTerminal {
+            outcome: TurnOutcome::Cancelled,
+            ..
+        }
+    ));
+    let receipt = service.delete_tree(&id, op()).await.unwrap();
+    assert!(receipt.store.complete);
+    assert!(store.header(&id).await.is_err());
+    drop(executor);
+    service.stop().await.unwrap();
+    kernel.shutdown(workers).await.unwrap();
+}
+
+#[tokio::test]
+async fn fork_draft_blocks_source_purge_then_hands_retention_to_its_durable_header() {
+    use rsi_agent_store_protocol::PurgeBlocker;
+    use rsi_agent_turn_protocol::TurnExecution;
+    use rsi_session_protocol::SessionDraftControl;
+    let directory = tempfile::tempdir().unwrap();
+    let (service, kernel, store) = running_service(directory.path()).await;
+    let workers = kernel.start_workers();
     let source_id = SessionId::new("fork-retention-source").unwrap();
     let source = publish_observed_source(&service, &source_id).await;
     let executor = kernel.register("fork-retention".into()).unwrap();
@@ -131,7 +205,7 @@ async fn fork_draft_blocks_source_purge_then_hands_retention_to_its_durable_head
         .await
         .unwrap();
     let preview = service.preview_purge(purge).await.unwrap();
-    assert!(preview.blockers.iter().any(|blocker| matches!(blocker, PurgeBlocker::Referenced {source: Some(source), target} if source.as_str() == "published-fork" && target == &source_id)));
+    assert!(preview.blockers.is_empty(), "{preview:?}");
     drop(executor);
     service.stop().await.unwrap();
     kernel.shutdown(workers).await.unwrap();
@@ -164,6 +238,10 @@ impl rsi_execution::ExecutionResolver for RemovedExecution {
 #[tokio::test]
 async fn purge_cancels_soft_reads_but_waits_for_actual_ownership_and_fences_old_handles() {
     purge_scenario(0).await;
+}
+#[tokio::test]
+async fn tree_delete_timeout_releases_fence_and_retry_retires_once() {
+    purge_scenario(6).await;
 }
 #[tokio::test]
 async fn purge_drain_timeout_is_a_known_refusal_before_the_response_deadline() {
@@ -381,6 +459,37 @@ async fn purge_scenario(scenario: u8) {
         unavailable.attach(header.session_id()).await,
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
     ));
+    if scenario == 6 {
+        let op = || rsi_agent_store_protocol::MaintenanceOperationId::new("delete-tree").unwrap();
+        let id = header.session_id();
+        let read = service
+            .acquire(rsi_api_protocol::CallOrigin::Local, id)
+            .await
+            .unwrap();
+        assert!(device.delete_tree(id, op()).await.is_err());
+        assert!(!read.is_retiring());
+        let task = tokio::spawn({
+            let service = service.clone();
+            let id = id.clone();
+            async move { service.delete_tree(&id, op()).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), read.fence().retired())
+            .await
+            .unwrap();
+        tokio::time::pause();
+        tokio::time::advance(std::time::Duration::from_millis(3001)).await;
+        assert!(matches!(task.await.unwrap(), Err(SessionError::Capacity)));
+        tokio::time::resume();
+        assert!(service.purge_status("delete-tree").await.unwrap().is_none());
+        assert!(service.attach(id).await.is_ok());
+        drop(read);
+        let receipt = service.delete_tree(id, op()).await.unwrap();
+        assert!(receipt.store.complete);
+        assert!(store.header(id).await.is_err());
+        assert_eq!(service.delete_tree(id, op()).await.unwrap(), receipt);
+        service.stop().await.unwrap();
+        return;
+    }
     let mut exporting = handle
         .export(rsi_session_protocol::export::ExportOptions::default())
         .await

@@ -156,3 +156,9 @@ can carry `schedule`, the earliest armed task's identity, optional explicit
 title, source (Workspace or Session) and UTC deadline. The clock mark grants
 no ability to mutate a task. Archived conversations and inactive tasks have
 no mark. It is absent on a Host without the scheduling service.
+
+Version 26 exposes delete-session/1 mutation and delete-session-status/1 read.
+Both use operation_id and session. Status is NotAdmitted for an unseen operation,
+ConfirmedRefusal for a rejected selection, InProgress during admission,
+RetiredCleanupPending after durable admission and Completed after settlement.
+The operation remains bound to the original selection and authorized caller.

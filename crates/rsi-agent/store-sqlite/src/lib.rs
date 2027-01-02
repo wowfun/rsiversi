@@ -444,6 +444,9 @@ impl StoreInner {
         }
         session_log::reconcile_staged_log_intents(root, &writer_connection)?;
         session_log::drain_null_operation_reclamations(&writer_connection, root)?;
+        if !may_initialize {
+            maintenance::drain_offline(&mut writer_connection, root)?;
+        }
         let reader_connection = open_reader(&database_path)?;
         #[cfg(windows)]
         self.namespace.sync_all().map_err(io_error)?;
@@ -1124,6 +1127,7 @@ pub use inspection::{
     CasInspectionCompletion, CasInspectionError, CasInspectionEvent, CasInspectionIssue,
     CasInspectionLocation, CasInspectionMode, CasInspectionStream, CasInspectionSummary,
 };
+mod lineage;
 mod maintenance;
 mod offline_maintenance;
 pub use offline_maintenance::CompactReceipt;

@@ -453,6 +453,8 @@ impl AgentKernel {
                 cancellation,
             )
             .await
+            .map_err(|error| TurnError::Invalid(error.to_string()))?
+            .with_import_origin(page.has_imported_exchange)
             .map_err(|error| TurnError::Invalid(error.to_string()))
     }
 }

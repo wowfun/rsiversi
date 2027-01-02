@@ -960,3 +960,5 @@ Authentication, credential and private provider diagnostics are redacted on
 the Host before projection. The mode catalog reports Auto only while the
 review service is available. A response fallback settles the whole named
 batch once. It has no save or remember operation.
+
+The surface observation carries has_imported_exchange from the kernel's durable projection cut, independent of the loaded conversation page.

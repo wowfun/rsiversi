@@ -741,6 +741,13 @@ impl SessionService for LocalSessionService {
             .map_err(map_store_error)
     }
 
+    async fn delete_tree(
+        &self,
+        root: &SessionId,
+        operation: rsi_agent_store_protocol::MaintenanceOperationId,
+    ) -> Result<rsi_session_protocol::SessionPurgeReceipt> {
+        self.delete_agent_tree(root, operation).await
+    }
     async fn preview_purge(
         &self,
         request: rsi_agent_store_protocol::PurgeRequest,
@@ -3555,7 +3562,9 @@ async fn published_preset(
 
 fn map_store_error(error: StoreError) -> SessionError {
     match error {
-        StoreError::ReadCapacity | StoreError::ValidationBusy => SessionError::Capacity,
+        StoreError::Capacity | StoreError::ReadCapacity | StoreError::ValidationBusy => {
+            SessionError::Capacity
+        }
         StoreError::Unsupported(_) => SessionError::Api(rsi_api_protocol::ApiError::Unavailable),
         StoreError::Invalid(message) => SessionError::Invalid(message),
         StoreError::NotFound(value) => SessionError::NotFound(value),

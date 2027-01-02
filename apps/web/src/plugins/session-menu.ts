@@ -1,3 +1,4 @@
+import { confirmDelete } from "./archive-session.ts";
 import type { CopyText } from "../primitives/copy-button.ts";
 import { t } from "../kernel/i18n.ts";
 import { createSlotRefresh, type SlotRegistry } from "../kernel/slots.ts";
@@ -16,7 +17,7 @@ interface MenuRow {
 const icons: Record<string, WorkbenchIcon> = {
   "move-up":"chevron-up", "move-down":"chevron-down",
   pin:"pin", unpin:"pin-fill", rename:"edit", "mark-read":"mail-open", "mark-unread":"mail",
-  fork:"fork", "copy-id":"copy", "open-in":"open-external", archive:"archive", unarchive:"archive-off",
+  fork:"fork", "copy-id":"copy", "open-in":"open-external", archive:"archive", unarchive:"archive-off", delete:"trash",
 };
 type SessionValue = {sessionId: string; displayTitle: string};
 
@@ -56,6 +57,9 @@ export function sessionMenu(root: HTMLElement, slots: SlotRegistry, handles: Ins
     if (submenu) actions.push(submenu);
     if (archive) actions.push({id:item.archived ? "unarchive" : "archive",
       label:item.archived ? t("nav.unarchive") : t("archive.title"), separatorBefore:true, onSelect:() => archive.click()});
+
+    if (archive) actions.push({id:"delete", label:t("delete.action"), danger:true,
+      onSelect:() => confirmDelete(root, controller, item)});
 
     menu ??= createContextMenu(doc);
     menu.open(trigger, actions, point, (host, dismiss) => {

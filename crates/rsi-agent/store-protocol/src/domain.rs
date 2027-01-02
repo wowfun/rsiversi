@@ -275,6 +275,8 @@ impl StoreDomainAdmissionSnapshot {
 /// Selected domain states and executable identity at one Store snapshot.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StoreDomainStatePage {
+    /// Whether Fact 1 at this durable watermark is an imported exchange.
+    pub has_imported_exchange: bool,
     /// Durable Fact tail of the same read snapshot.
     pub durable_fact_seq: u64,
     /// Durable control tail of the same read snapshot.

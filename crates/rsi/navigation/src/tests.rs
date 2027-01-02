@@ -575,6 +575,7 @@ async fn owner_with_store(store: Arc<dyn SessionStore>) -> FixtureOwner {
         archive_changes: tokio::sync::watch::channel(()).0,
         writer: Arc::new(Semaphore::new(1)),
         pending_attaches: Mutex::new(Vec::new()),
+        deletions: Mutex::default(),
         admission: Admission::new(
             8,
             rsi_meta::Execution::native(tokio::runtime::Handle::current()),

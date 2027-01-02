@@ -288,7 +288,18 @@ impl ScheduleService {
             task
         };
         // The pending row excludes concurrent edits while Session ingress runs.
-        match self.submit_workspace(&task).await {
+        let result = self.submit_workspace(&task).await;
+        // Retirement can delete or rotate the reservation while ingress is in flight.
+        let _guard = workspace.writer.lock().await;
+        if workspace
+            .table
+            .get(id.as_str())
+            .map_err(|_| task.revision)?
+            .is_none_or(|row| row.revision != task.revision)
+        {
+            return Ok(());
+        }
+        match result {
             Ok(()) => {
                 #[cfg(feature = "test-support")]
                 if let Some(probe) = crate::DELIVERY_PHASE.get() {
@@ -305,7 +316,6 @@ impl ScheduleService {
                 }
             }
         }
-        let _guard = workspace.writer.lock().await;
         let revision = task.revision;
         workspace.save(task).await.map_err(|_| revision)?;
         Ok(())

@@ -377,6 +377,8 @@ pub(super) fn read_states_cached(
         states
             .sort_unstable_by(|left, right| left.head.identity.id().cmp(right.head.identity.id()));
         let page = StoreDomainStatePage {
+            has_imported_exchange: state.index.origin_first_fact
+                == session_log::FirstFactKind::ImportedExchange,
             durable_fact_seq: state.durable_seq,
             durable_control_seq,
             selected_control_seq,

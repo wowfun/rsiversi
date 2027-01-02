@@ -89,3 +89,5 @@ automatic round uses the ordinary durable reserve transaction once idle.
 Execution outcome uncertainty remains a distinct error through the Goal and
 Session adapters, even when no domain-command request identity is available.
 It never becomes a definite backend rejection or authorizes replay.
+
+Disarm continuation before [tree deletion](../session/README.md#interactive-tree-deletion) waits for settlement. A timeout leaves the goal stopped.

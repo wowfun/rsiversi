@@ -229,7 +229,7 @@ async fn completed_purge_retains_only_execution_locations_for_recovery() {
         .unwrap();
     assert_eq!(
         tombstones,
-        vec![serde_json::json!({"op":request.operation_id.as_str(),"st":"purged"}); 2]
+        request.targets.iter().map(|t|serde_json::json!({"op":request.operation_id.as_str(),"st":"purged","pf":t.fact_seq,"pc":t.control_seq})).collect::<Vec<_>>()
     );
     drop(store);
     let reopened = SqliteStore::open(root.path()).unwrap();
@@ -2455,4 +2455,222 @@ async fn first_purge_admission_does_not_release_the_writer_after_cold_audit() {
         .progress_handler(0, None::<fn() -> bool>)
         .unwrap();
     assert_eq!(store.inner.reference_audits.load(Ordering::Relaxed), 1);
+}
+
+fn independent(parent: &SessionHeader, name: &str, all: bool) -> SessionHeader {
+    use rsi_agent_session_protocol::{ForkPoint, ForkTurnSelection, HistoryOrigin};
+    parent
+        .forked_independent(
+            SessionId::new(name).unwrap(),
+            1,
+            HistoryOrigin {
+                parent_session_id: parent.session_id().clone(),
+                parent_header_fingerprint: parent.fingerprint().into(),
+                point: ForkPoint::ThroughTurn {
+                    turn_id: TurnId::new("turn-0").unwrap(),
+                },
+                requested_turns: if all {
+                    ForkTurnSelection::All
+                } else {
+                    ForkTurnSelection::None
+                },
+                resolved_after_seq: 0,
+                resolved_fact_seq: if all { 2 } else { 0 },
+                resolved_control_seq: u64::from(all),
+                effective_turns: u64::from(all),
+            },
+        )
+        .unwrap()
+}
+
+#[tokio::test]
+async fn retained_all_chain_survives_reopen_rebuild_and_prunes_at_the_first_non_all_cut() {
+    use rsi_agent_store_protocol::{InheritedCursor, capture_inherited_intervals};
+    for all in [true, false] {
+        let root = private_tempdir();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let a = test_header("a");
+        let b = independent(&a, "b", true);
+        let c = independent(&b, "c", all);
+        let a_request = seed_header(&store, a.clone(), 1).await;
+        let b_request = seed_header(&store, b.clone(), 1).await;
+        let c_request = seed_header(&store, c.clone(), 1).await;
+        let purge = |store: SqliteStore, request: PurgeRequest| async move {
+            let op = request.operation_id.clone();
+            let mut receipt = store.begin_purge(request).await.unwrap().unwrap();
+            while !receipt.complete {
+                receipt = store.purge_batch(op.as_str()).await.unwrap();
+            }
+            receipt
+        };
+        let receipt = purge(store.clone(), a_request.clone()).await;
+        assert_eq!(receipt.retained_lineage_sessions, 1);
+        assert!(receipt.retained_lineage_bytes > 0);
+        assert!(store.header(a.session_id()).await.is_err());
+        purge(store.clone(), b_request).await;
+        drop(store);
+        SqliteStore::verify(root.path()).unwrap();
+        SqliteStore::rebuild_reference_index(root.path()).unwrap();
+        SqliteStore::verify(root.path()).unwrap();
+        let store = SqliteStore::open(root.path()).unwrap();
+        let intervals = capture_inherited_intervals(&store, &c).await.unwrap();
+        assert_eq!(intervals.len(), if all { 2 } else { 1 });
+        if all {
+            let access = &intervals[0].access;
+            for cursor in [InheritedCursor::After(0), InheritedCursor::Before(3)] {
+                assert!(matches!(
+                    store.read_inherited_facts(access, cursor, 32, 1).await,
+                    Err(StoreError::ReadRequiresCapacity { minimum_bytes }) if minimum_bytes > 1
+                ));
+            }
+            let read = store
+                .read_inherited_facts(
+                    &intervals[0].access,
+                    InheritedCursor::After(0),
+                    32,
+                    1024 * 1024,
+                )
+                .await
+                .unwrap();
+            assert_eq!(read.len(), 2);
+            assert_eq!(intervals[0].parent.session_id(), a.session_id());
+        }
+        let remaining = |store: SqliteStore| async move {
+            store
+                .with_reader(|db| {
+                    db.query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+                        .map_err(sql_error)
+                })
+                .await
+                .unwrap()
+        };
+        assert_eq!(remaining(store.clone()).await, if all { 3 } else { 2 });
+        purge(store.clone(), c_request).await;
+        assert_eq!(remaining(store.clone()).await, 0);
+        assert!(
+            store
+                .read_inherited_facts(
+                    &intervals[0].access,
+                    InheritedCursor::After(0),
+                    32,
+                    1024 * 1024
+                )
+                .await
+                .is_err()
+        );
+        let frozen = store
+            .purge_status(a_request.operation_id.as_str())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            receipt.retained_lineage_sessions,
+            frozen.retained_lineage_sessions
+        );
+        assert_eq!(
+            receipt.retained_lineage_bytes,
+            frozen.retained_lineage_bytes
+        );
+        drop(store);
+        SqliteStore::verify(root.path()).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn independent_fork_257_is_refused_before_publication() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let a = test_header("parent");
+    seed_header(&store, a.clone(), 1).await;
+    for n in 0..=256 {
+        let child = independent(&a, &format!("fork-{n}"), true);
+        let id = child.session_id().clone();
+        let result = store
+            .commit_agent(AtomicAgentCommit {
+                sessions: vec![AtomicSessionAppend {
+                    session_id: id.clone(),
+                    expected_fact_seq: 0,
+                    expected_control_seq: 0,
+                    header: Some(child),
+                    facts: vec![],
+                    controls: vec![
+                        AgentControlRecord::new(
+                            1,
+                            1,
+                            AgentControlRecordBody::WorkingDirectoryChanged {
+                                cwd: "/workspace".into(),
+                            },
+                        )
+                        .unwrap(),
+                    ],
+                }],
+                required_active_activations: vec![],
+                quiescent_descendants_of: None,
+            })
+            .await;
+        if n == 256 {
+            assert!(matches!(result, Err(StoreError::Capacity)), "{result:?}");
+            assert!(store.header(&id).await.is_err());
+        } else {
+            result.unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn retained_log_claim_survives_interrupted_unlink_and_reopens_without_grants() {
+    let root = private_tempdir();
+    let store = SqliteStore::open(root.path()).unwrap();
+    let a = test_header("retained");
+    let b = independent(&a, "last-child", true);
+    let parent = seed_header(&store, a.clone(), 1).await;
+    let child = seed_header(&store, b, 1).await;
+    let op = parent.operation_id.clone();
+    store.begin_purge(parent).await.unwrap().unwrap();
+    let frozen = store.purge_batch(op.as_str()).await.unwrap();
+    assert!(frozen.complete);
+    let path = session_log::session_log_path(root.path(), a.session_id());
+    drop(store);
+
+    let store = SqliteStore::open(root.path()).unwrap();
+    let child_op = child.operation_id.clone();
+    store.begin_purge(child).await.unwrap().unwrap();
+    // Interrupt acknowledgement after durable rf publication and unlink.
+    let original = std::fs::read(&path).unwrap();
+    {
+        let mut slot = store.test_catalog().writer.lock().unwrap();
+        slot.connection
+            .as_mut()
+            .unwrap()
+            .execute_batch(
+                "CREATE TEMP TRIGGER interrupt_ack BEFORE DELETE ON store_records
+             WHEN OLD.record_key LIKE 'rf:%' BEGIN SELECT RAISE(ABORT,'lost ack'); END;",
+            )
+            .unwrap();
+    }
+    assert!(store.purge_batch(child_op.as_str()).await.is_err());
+    assert!(!path.exists());
+    let claimed = store
+        .with_reader(|db| {
+            db.query_row(
+                "SELECT count(*) FROM store_records WHERE record_key LIKE 'rf:%'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .map_err(sql_error)
+        })
+        .await
+        .unwrap();
+    assert_eq!(claimed, 1);
+    drop(store);
+    // The file may reappear after a crash before directory sync.
+    std::fs::write(&path, original).unwrap();
+    let store = SqliteStore::open(root.path()).unwrap();
+    assert!(!path.exists());
+    assert_eq!(
+        store.purge_status(op.as_str()).await.unwrap().unwrap(),
+        frozen
+    );
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
 }

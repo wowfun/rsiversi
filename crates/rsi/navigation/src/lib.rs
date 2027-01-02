@@ -30,6 +30,7 @@ use tokio::sync::Semaphore;
 mod admission;
 mod archive;
 mod attention;
+mod delete;
 use admission::Admission;
 mod endpoint;
 mod order;
@@ -355,6 +356,7 @@ pub struct Navigation {
     store: Arc<dyn SessionStore>,
     protection: Option<Arc<dyn rsi_session_protocol::SessionProtection>>,
     cursors: Mutex<CursorBook>,
+    deletions: Mutex<delete::Deletions>,
     workspace: Arc<dyn WorkspaceRegistry>,
     epoch: HostEpoch,
     state: Mutex<State>,
@@ -371,6 +373,7 @@ impl rsi_meta::ContainedEmitEventHandler<rsi_agent_turn_protocol::SessionActivit
         if matches!(
             event,
             rsi_agent_turn_protocol::SessionActivityEvent::TurnStarted { first_fact: true }
+                | rsi_agent_turn_protocol::SessionActivityEvent::Retired(_)
         ) {
             let _ = self.directory_changes.send(DirectoryChange::FirstTurn);
         }
@@ -1276,6 +1279,7 @@ impl PluginFactory for NavigationFactory {
             resolver: plan.local::<rsi_execution::ExecutionResolverContract>()?,
             store: plan.local::<SessionStoreContract>()?,
             cursors: Mutex::new(CursorBook::default()),
+            deletions: Mutex::default(),
             protection: Some(Arc::new({
                 let context = plan.context().clone();
                 rsi_session_protocol::SessionProtectionLookup::new(move || {

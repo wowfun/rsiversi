@@ -792,7 +792,11 @@ fn validate_store_records_integrity(
         )
         .map_err(sql_error)?
         .ok_or_else(|| StoreError::Corrupt("store_records payload exceeds bound".into()))?;
-        validate_store_record(key, payload, &mut check_session, &mut check_purge_op)?;
+        if key.starts_with("ig:") || key.starts_with("ro:") || key.starts_with("rf:") {
+            lineage::validate_record(connection, key, payload)?;
+        } else {
+            validate_store_record(key, payload, &mut check_session, &mut check_purge_op)?;
+        }
     }
     Ok(())
 }
@@ -1286,6 +1290,12 @@ fn validate_canonical_facts(
     let imported = state.index.imported_prefix(state.durable_seq);
     session_log::stream_merged_facts(root, connection, session_id, state, |fact, turn_ord| {
         observer.checkpoint()?;
+        if fact.seq() == 1 && state.index.origin_first_fact != session_log::FirstFactKind::of(&fact)
+        {
+            return Err(StoreError::Corrupt(
+                "first Fact kind differs from canonical history".into(),
+            ));
+        }
         if (fact.seq() <= imported)
             != matches!(fact.body(), SessionFactBody::ImportedExchange { .. })
         {

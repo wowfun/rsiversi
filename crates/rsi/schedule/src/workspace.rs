@@ -36,6 +36,7 @@ pub(super) struct WorkspaceSchedules {
     pub domain: Domain,
     pub table: Table<Task>,
     writer: AsyncMutex<()>,
+    retry: std::sync::atomic::AtomicBool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -306,6 +307,15 @@ impl Task {
     fn last(&self) -> Option<&ReminderDelivery> {
         self.records.last().map(|row| &row.delivery)
     }
+    fn after_retirement(&self) -> Result<Option<Self>, String> {
+        if self.target == Target::NewOnce {
+            return Ok(None);
+        }
+        let mut next = self.clone();
+        next.pending = None;
+        (next.reserved_session_id, next.first_delivery_message_id) = destination()?;
+        Ok(Some(next))
+    }
     fn last_session(&self) -> Option<&SessionId> {
         self.last()?.target_session_id.as_ref()
     }
@@ -507,7 +517,67 @@ impl WorkspaceSchedules {
             domain,
             table,
             writer: AsyncMutex::new(()),
+            retry: std::sync::atomic::AtomicBool::new(true),
         })
+    }
+
+    async fn remove_retired(&self, sessions: &[SessionId]) -> ApiResult<()> {
+        let snapshot = self.table.snapshot().map_err(storage_error)?;
+        let mut remove = Vec::new();
+        for (id, task) in snapshot.entries() {
+            if !sessions.contains(task.destination()) {
+                continue;
+            }
+            match task.after_retirement().map_err(ApiError::Backend)? {
+                None => remove.push(id),
+                Some(next) => {
+                    self.save(next).await?;
+                }
+            }
+        }
+        if !remove.is_empty() {
+            self.table
+                .delete_many(remove)
+                .await
+                .map_err(storage_error)?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn retire(&self, sessions: &[SessionId]) {
+        let _guard = self.writer.lock().await;
+        if self.remove_retired(sessions).await.is_err() {
+            self.retry.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub(super) async fn reconcile(
+        &self,
+        store: &dyn rsi_agent_store_protocol::SessionStore,
+    ) -> ApiResult<()> {
+        use std::sync::atomic::Ordering;
+        if !self.retry.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let _guard = self.writer.lock().await;
+        let candidates = self
+            .table
+            .snapshot()
+            .map_err(storage_error)?
+            .entries()
+            .map(|(_, task)| task.destination().clone())
+            .collect();
+        if let Some(maintenance) = store.maintenance() {
+            let retired = maintenance
+                .retired_sessions(candidates)
+                .await
+                .map_err(|_| ApiError::Unavailable)?;
+            if !retired.is_empty() {
+                self.remove_retired(&retired).await?;
+            }
+        }
+        self.retry.store(false, Ordering::Release);
+        Ok(())
     }
 
     pub(super) fn archive_activity(
@@ -659,6 +729,7 @@ impl ScheduleService {
         change: Change,
     ) -> ApiResult<ChangeReceipt> {
         let workspace = &self.inner.workspace;
+        workspace.reconcile(self.inner.store.as_ref()).await?;
         // Creation assigns a fresh identity and cannot race a revisioned write.
         let _guard = match change {
             Change::Create(_) => None,
@@ -925,4 +996,35 @@ fn repeated_instructions_share_one_saved_prompt_and_trim_releases_unused_text() 
     task.validate("check").unwrap();
     task.records[0].prompt = Some(0);
     assert!(task.validate("check").is_err());
+}
+
+#[cfg(test)]
+#[test]
+fn retirement_removes_reused_destinations_and_rotates_pending_new_deliveries() {
+    for active in [true, false] {
+        let mut task = sample();
+        task.reminder.active = active;
+        assert!(task.after_retirement().unwrap().is_none());
+    }
+    let mut task = sample();
+    task.edit(Some(Target::New), None, ReminderEdit::default(), 2_000)
+        .unwrap();
+    task.reserve(61_000, false).unwrap();
+    task.confirm(61_100).unwrap();
+    task.reserve(121_100, false).unwrap();
+    assert!(task.pending.is_some());
+    task.validate("check").unwrap();
+    let mut next = task.after_retirement().unwrap().unwrap();
+    assert!(next.pending.is_none());
+    assert_ne!(next.destination(), task.destination());
+    assert_ne!(
+        next.first_delivery_message_id,
+        task.first_delivery_message_id
+    );
+    assert_eq!(next.last_session(), task.last_session());
+    assert_eq!(next.reminder.due_ms, task.reminder.due_ms);
+    next.validate("check").unwrap();
+    next.reserve(121_200, false).unwrap();
+    next.confirm(121_300).unwrap();
+    assert_ne!(next.last_session(), Some(task.destination()));
 }

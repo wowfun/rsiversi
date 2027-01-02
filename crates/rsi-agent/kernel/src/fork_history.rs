@@ -11,7 +11,10 @@ struct Reader {
     claim: TurnClaim,
     checkpoint: bool,
     sources: Vec<SessionHeader>,
-    _leases: Vec<SessionValidationLease>,
+    intervals: Vec<(
+        rsi_agent_store_protocol::InheritedAccess,
+        Option<SessionValidationLease>,
+    )>,
 }
 
 async fn admitted(kernel: &AgentKernel, claim: &TurnClaim, checkpoint: bool) -> TurnResult<bool> {
@@ -48,14 +51,14 @@ pub(super) async fn open(
     }
     let (sources, leases) = intervals
         .into_iter()
-        .map(|interval| (interval.source, interval.lease))
+        .map(|interval| (interval.source, (interval.access, interval.lease)))
         .unzip();
     Ok(Some(Arc::new(Reader {
         kernel: Arc::downgrade(&kernel.inner),
         claim: claim.clone(),
         checkpoint,
         sources,
-        _leases: leases,
+        intervals: leases,
     })))
 }
 
@@ -82,14 +85,14 @@ impl ForkHistoryReader for Reader {
         if !admitted(&kernel, &self.claim, self.checkpoint).await? {
             return Ok(None);
         }
-        let header = self
+        let index = self
             .sources
             .iter()
-            .find(|header| header.session_id() == source)
+            .position(|header| header.session_id() == source)
             .ok_or_else(|| {
                 TurnError::Invalid("fork source is outside the immutable selection".into())
             })?;
-        let origin = header
+        let origin = self.sources[index]
             .history_origin()
             .expect("captured source has an origin");
         if after_parent_seq < origin.resolved_after_seq
@@ -99,38 +102,41 @@ impl ForkHistoryReader for Reader {
                 "fork parent cursor is outside the immutable inherited interval".into(),
             ));
         }
-        // A proof lease prevents cache eviction, not Session retirement. Recheck
-        // availability for the complete chain without decoding or rehashing Headers.
-        for source in &self.sources {
-            kernel
-                .inner
-                .store
-                .read_watermarks(
-                    &source
-                        .history_origin()
-                        .expect("captured origin")
-                        .parent_session_id,
-                )
-                .await
-                .map_err(turn_store_error)?;
+        // The Store checks the selected source with its page. Only live leases
+        // on the rest of the chain require a separate availability check.
+        for (i, (access, lease)) in self.intervals.iter().enumerate() {
+            if i != index && lease.is_some() {
+                kernel
+                    .inner
+                    .store
+                    .read_watermarks(&access.origin().parent_session_id)
+                    .await
+                    .map_err(turn_store_error)?;
+            }
         }
-        let facts = if after_parent_seq == origin.resolved_fact_seq {
-            Vec::new()
-        } else {
-            let (page, _) = read_facts_bounded(
-                &kernel.inner,
-                &origin.parent_session_id,
-                after_parent_seq,
-                limit,
-            )
-            .await
-            .map_err(turn_store_error)?;
-            page.facts
-                .into_iter()
-                .take_while(|fact| fact.seq() <= origin.resolved_fact_seq)
-                .map(Arc::new)
-                .collect::<Vec<_>>()
-        };
+        let (access, lease) = self.intervals[index].clone();
+        let ((page, _), _, _) = store_reads::page_prepared(
+            &kernel.inner,
+            self.claim.session_id(),
+            limit,
+            lease,
+            move |store, _, count, bytes| {
+                let access = access.clone();
+                async move {
+                    store
+                        .read_inherited_facts(
+                            &access,
+                            rsi_agent_store_protocol::InheritedCursor::After(after_parent_seq),
+                            count,
+                            bytes,
+                        )
+                        .await
+                }
+            },
+        )
+        .await
+        .map_err(turn_store_error)?;
+        let facts = page.into_iter().map(Arc::new).collect::<Vec<_>>();
         if !admitted(&kernel, &self.claim, self.checkpoint).await? {
             return Ok(None);
         }

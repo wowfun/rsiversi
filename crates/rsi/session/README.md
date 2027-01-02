@@ -708,3 +708,14 @@ resolve the current primary model and the immutable Header from one
 reconciled Session state. Only the reviewer route needs a provider profile.
 Disabled review reads no model state. Approval rules continue to cover
 individual prepared actions only.
+
+### Interactive tree deletion
+
+An owner authorized for archiving can request deletion of an unprotected root.
+Resolve the entire Agent tree and authorize every execution location and
+protection scope before stopping work. Reserve every member together.
+An unpublished fork or competing hard owner refuses the operation before any
+stop. Quiescence fences fresh work, disarms goals and cancels Turns, jobs and
+terminal scopes. The three-second settlement deadline releases this fence
+on expiry and returns Busy without admitting a Store purge. Already stopped
+work stays stopped. After admission ordinary purge recovery owns cleanup.

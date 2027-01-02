@@ -123,6 +123,11 @@ impl PluginFactory for SessionBrowserFactory {
         let owner =
             SessionBrowser::new(runtime, plan.local::<rsi_media_protocol::MediaContract>()?)
                 .map_err(meta)?;
+        plan.context()
+            .on_contained_emit::<rsi_agent_turn_protocol::SessionActivityEvent, _>(
+                owner.clone(),
+                rsi_meta::LocalEventOptions::default(),
+            )?;
         plan.provide_local::<SessionBrowserContract>(owner.clone())?;
         plan.defer(
             "retire Session browsers",

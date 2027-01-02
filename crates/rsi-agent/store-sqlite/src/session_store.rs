@@ -11,8 +11,8 @@ use rsi_agent_session_protocol::{
     MAXIMUM_PENDING_AGENT_MESSAGES, MessageDelivery, QueueSlot, auto_review::TranscriptPage,
 };
 use rsi_agent_store_protocol::{
-    MailboxRead, MailboxSelection, StoreAttachment, StoreInboxControlState, StoreMailboxSelection,
-    StoreSelectedMessage, admit_page_record,
+    InheritedAccess, InheritedCursor, MailboxRead, MailboxSelection, StoreAttachment,
+    StoreInboxControlState, StoreMailboxSelection, StoreSelectedMessage, admit_page_record,
 };
 use std::ops::ControlFlow;
 
@@ -795,6 +795,93 @@ fn unbalanced_fork() -> StoreError {
 #[async_trait]
 #[allow(clippy::too_many_lines)]
 impl SessionStore for SqliteStore {
+    async fn read_inherited_header(
+        &self,
+        access: &InheritedAccess,
+    ) -> std::result::Result<
+        (
+            SessionHeader,
+            Option<rsi_agent_store_protocol::SessionValidationLease>,
+        ),
+        rsi_agent_store_protocol::InheritedReadError,
+    > {
+        if access.source().fork_origin().is_some() {
+            return access.live(self).await;
+        }
+        let grant = access.clone();
+        let retained = self
+            .with_reader(move |db| {
+                let tx = read_snapshot(db)?;
+                if !lineage::authorize(&tx, &grant)? {
+                    return Ok(None);
+                }
+                let parent = &grant.origin().parent_session_id;
+                let summary = validation::read_session_summary(&tx, parent)?;
+                if summary.durable_fact_seq < grant.origin().resolved_fact_seq
+                    || summary.durable_control_seq < grant.origin().resolved_control_seq
+                {
+                    return Err(StoreError::Corrupt("short inherited prefix".into()));
+                }
+                Ok(Some(summary.header))
+            })
+            .await?;
+        match retained {
+            Some(parent) => Ok((parent, None)),
+            None => access.live(self).await,
+        }
+    }
+    async fn read_inherited_facts(
+        &self,
+        access: &InheritedAccess,
+        cursor: InheritedCursor,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<Vec<SessionFact>> {
+        let limit = access.limit(cursor, limit, maximum_bytes)?;
+        let access = access.clone();
+        let owner = Arc::clone(&self.inner);
+        self.with_reader_named(StoreOperation::FactPage, move |db| {
+            let tx = read_snapshot(db)?;
+            let id = &access.origin().parent_session_id;
+            if !lineage::authorize(&tx, &access)? {
+                reference_index::available(&tx, id)?;
+            }
+            if limit == 0 {
+                return Ok(Vec::new());
+            }
+            let state = session_log::load_any_session_log_state(&tx, id)?;
+            let mut cache = PagedIndexCache::default();
+            let mut remaining = maximum_bytes;
+            let positions = match cursor {
+                InheritedCursor::Before(before) => {
+                    backward_positions(&tx, id, state.view(), &mut cache, before, limit, remaining)?
+                        .1
+                }
+                InheritedCursor::After(after) => {
+                    let mut positions = Vec::new();
+                    visit_fact_positions_forward(
+                        &tx,
+                        id,
+                        &state.index,
+                        &mut cache,
+                        after + 1,
+                        after + limit as u64,
+                        |position| admit_fact(&mut positions, &mut remaining, position),
+                    )?;
+                    positions
+                }
+            };
+            session_log::read_fact_positions(
+                &mut session_log::FactReader::new(&owner.root, &tx),
+                id,
+                state.view(),
+                &mut cache,
+                &positions,
+                session_log::FactReadMode::All,
+            )
+        })
+        .await
+    }
     async fn save_blank(
         &self,
         header: SessionHeader,
@@ -1416,6 +1503,7 @@ impl SessionStore for SqliteStore {
         if self.is_blank_for_indexed_read(session_id).await? {
             rsi_agent_store_protocol::select_domain_horizon(0, at_control_seq)?;
             return Ok(rsi_agent_store_protocol::StoreDomainStatePage {
+                has_imported_exchange: false,
                 durable_fact_seq: 0,
                 durable_control_seq: 0,
                 selected_control_seq: 0,

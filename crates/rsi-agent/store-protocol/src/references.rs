@@ -36,10 +36,6 @@ fn contents(
         match item {
             AgentMessageContent::Reference { reference } => {
                 output.cas(&reference.snapshot.sha256, reference.snapshot.byte_len)?;
-                output.session(&reference.metadata.target.session_id)?;
-                if let Some(source) = reference.metadata.source.native() {
-                    output.session(&source.session_id)?;
-                }
             }
             AgentMessageContent::Text { .. }
             | AgentMessageContent::Image { .. }

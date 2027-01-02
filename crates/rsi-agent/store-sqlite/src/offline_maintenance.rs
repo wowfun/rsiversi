@@ -48,6 +48,8 @@ fn writable(offline: &mut filesystem::OfflineStore) -> Result<Connection> {
     )
     .map_err(sql_error)?;
     filesystem::configure_writer(&connection)?;
+    let mut connection = connection;
+    super::maintenance::drain_offline(&mut connection, &offline.root)?;
     Ok(connection)
 }
 

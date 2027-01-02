@@ -28,7 +28,10 @@ pub use claim::{
     StoreSelectedMessage,
 };
 mod inherited;
-pub use inherited::{InheritedInterval, InheritedReadError, capture_inherited_intervals};
+pub use inherited::{
+    InheritedAccess, InheritedCursor, InheritedInterval, InheritedReadError,
+    capture_inherited_intervals,
+};
 mod maintenance;
 mod maintenance_id;
 pub use maintenance_id::MaintenanceOperationId;
@@ -93,7 +96,10 @@ pub fn validate_feedback_append(
 }
 
 /// Exact `SQLite` and in-memory Store schema version.
-pub const AGENT_STORE_SCHEMA_VERSION: u32 = 80;
+pub const AGENT_STORE_SCHEMA_VERSION: u32 = 81;
+
+/// Limits the number of independently retained grants at each parent.
+pub const MAXIMUM_DIRECT_INDEPENDENT_FORKS: usize = 256;
 /// Maximum Facts in one atomic append.
 pub const MAXIMUM_STORE_BATCH_FACTS: usize = 512;
 /// Maximum encoded bytes in one atomic append.
@@ -2422,6 +2428,40 @@ pub trait SessionStore: fmt::Debug + Send + Sync + 'static {
     async fn validate_session(&self, session_id: &SessionId) -> Result<()>;
     /// Reads bounded immutable metadata without scanning session history.
     async fn header(&self, session_id: &SessionId) -> Result<SessionHeader>;
+
+    /// Authenticate the direct parent in a descendant's selected history.
+    async fn read_inherited_header(
+        &self,
+        access: &InheritedAccess,
+    ) -> std::result::Result<(SessionHeader, Option<SessionValidationLease>), InheritedReadError>
+    {
+        access.live(self).await
+    }
+    /// Read only the selected inherited interval while its descendant is live.
+    async fn read_inherited_facts(
+        &self,
+        access: &InheritedAccess,
+        cursor: InheritedCursor,
+        limit: usize,
+        maximum_bytes: usize,
+    ) -> Result<Vec<SessionFact>> {
+        let limit = access.limit(cursor, limit, maximum_bytes)?;
+        let id = &access.origin().parent_session_id;
+        // A validation lease can outlive the live parent, even on the terminal empty page.
+        self.read_watermarks(id).await?;
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
+        match cursor {
+            InheritedCursor::After(seq) => {
+                Ok(self.read_facts(id, seq, limit, maximum_bytes).await?.facts)
+            }
+            InheritedCursor::Before(seq) => Ok(self
+                .read_facts_before(id, seq, limit, maximum_bytes)
+                .await?
+                .facts),
+        }
+    }
     /// Selects one live Header and its publication state without reading transcript data.
     async fn attachment_header(&self, session_id: &SessionId) -> Result<StoreAttachment> {
         self.session_summary(session_id).await.map(Into::into)
@@ -3137,6 +3177,9 @@ impl LocalContract for SessionStoreContract {
 /// Closed Store failure taxonomy.
 #[derive(Clone, Debug, Error, Eq, PartialEq)]
 pub enum StoreError {
+    /// No room remains in the direct independent fork set.
+    #[error("independent fork capacity exhausted")]
+    Capacity,
     /// A required provider or platform capability is unavailable before Store admission.
     #[error("Agent Store capability unsupported: {0}")]
     Unsupported(String),

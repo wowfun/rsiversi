@@ -131,7 +131,7 @@ test("opening Chat or presetless imported history enables Chat once, preserving 
     const view = observeSession(controller, "one");
     view.setScope("published");
     for (const fact_seq of [150,151]) onItem({target:"one",source:"projections",body:{
-      cursor:{kind:"durable",control_seq:2,fact_seq}, selected_preset:selected, entries:[],
+      cursor:{kind:"durable",control_seq:2,fact_seq}, selected_preset:selected ?? null, has_imported_exchange:imported, entries:[],
     }});
     await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(writes, shouldSave ? [{chat_enabled:true}] : []);
@@ -159,4 +159,38 @@ test("an explicit Chat opt-out wins during initial preference loading and queued
   assert.deepEqual(writes,[{chat_enabled:false}]);
   assert.equal(prefs.store.getSnapshot().chat_enabled,false);
   prefs.disconnect();
+});
+
+test("preset observation and paged history may arrive in either order without guessing imports",async t=>{
+  for (const imported of [true,false]) for (const historyFirst of [true,false]) {
+    const writes=[];
+    let emit;
+    const controller=new WorkbenchController({
+      onStatusChange(){}, close(){},
+      subscribe(_path,_request,handler){emit=handler.onItem;return ()=>{};},
+      async call(_path,request){
+        writes.push(request.fields);
+        return {...revision(2),value:{web,...request.fields}};
+      },
+    },{...revision(1),value:{web}});
+    t.after(()=>controller.dispose());
+    controller.store.setState(s=>({...s,activeSessionId:"one"}));
+    const view=observeSession(controller,"one");
+    view.setScope("published");
+    const surface=()=>emit({target:"one",source:"projections",body:{
+      cursor:{kind:"durable",control_seq:2,fact_seq:501},selected_preset:null,has_imported_exchange:imported,entries:[],
+    }});
+    const history=()=>controller.store.setState(s=>({...s,entries:transcript(Array(150).fill({}))}));
+    if(historyFirst) history();
+    controller.observeCommandRevision("one",{kind:"durable",control_seq:2});
+    assert.deepEqual(writes,[]);
+    surface();
+    if(!historyFirst) history();
+    view.dispose();
+    emit({target:"one",source:"projections",body:{
+      cursor:{kind:"durable",control_seq:3,fact_seq:502},selected_preset:"chat",has_imported_exchange:true,entries:[],
+    }});
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(writes,imported?[{chat_enabled:true}]:[]);
+  }
 });

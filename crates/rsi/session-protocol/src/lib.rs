@@ -1568,6 +1568,14 @@ impl rsi_meta_contract::LocalContract for SessionRetirementCleanupContract {
 /// Transport-independent Session domain service.
 #[async_trait]
 pub trait SessionService: fmt::Debug + Send + Sync + 'static {
+    /// Host-local owner operation. Closes the current Agent tree before admitting a purge.
+    async fn delete_tree(
+        &self,
+        _root: &SessionId,
+        _operation: rsi_agent_store_protocol::MaintenanceOperationId,
+    ) -> Result<SessionPurgeReceipt> {
+        Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))
+    }
     /// Queues an operator-requested delivery in the linked Session.
     async fn run_scheduled_task(&self, _task: ScheduledTaskId) -> Result<bool> {
         Err(SessionError::Api(rsi_api_protocol::ApiError::Unavailable))

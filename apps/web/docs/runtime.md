@@ -1391,3 +1391,5 @@ patches at 8 MiB per document. Oversized edits can clear history. No document
 or composer expansion state is written to browser storage. Saves use the
 version from the same complete file read as the original bytes. A newer
 revision stays dirty during a save. A retired owner can no longer write.
+
+A pending deletion hides the selected row. Resolve a lost reply through status with the original operation and Session. Restore a still-live row on NotAdmitted or ConfirmedRefusal. Retirement in another window invalidates the same Session.

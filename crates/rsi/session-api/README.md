@@ -1,6 +1,6 @@
 # rsi-session-api
 
-Version 89 requires a matching Web interface. Programs are foreground Tool calls.
+Version 90 requires a matching Web interface. Programs are foreground Tool calls.
 History and normal Tool settlement carry their results.
 
 Credential-scoped `chat-import-limits` v1 takes null and returns the
@@ -559,3 +559,5 @@ delivery targets and promotions, review summaries and sanitized failures.
 `permission/catalog/1` reports available modes and the review model for the attached Session. `answer-response/1` accepts only the matching claim, source effect and decision. Both require the Host owner. The one-time response
 fallback is visible and answerable only within the live owner interaction.
 It is separate from Tool approval and cannot write an approval rule.
+
+Version 90 carries the [import origin](../session-protocol/README.md) in surface observation. Recorded reference reads authenticate the entire selected ancestor chain.

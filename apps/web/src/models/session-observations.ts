@@ -97,7 +97,8 @@ export interface ProjectedPermission {value: SessionPermission; revision: Comman
 
 type Projection<Producer, Value> = {producer: Producer; content:{kind:string; value?:Value | null}};
 type ProjectionFrame = {
-  selected_preset?: string;
+  selected_preset: string | null;
+  has_imported_exchange:boolean;
   preset_selectable?: boolean;
   cursor: {kind:"draft"; revision:number} | {kind:"durable"; control_seq:number; fact_seq:number};
   entries: (
@@ -134,7 +135,9 @@ export function observeSession(controller: WorkbenchController, target: string) 
     team.setState(null);
     permission.setState(null);
   }
+  let generation=0;
   function disconnect() {
+    ++generation;
     unsubscribe?.();
     unsubscribe = undefined;
     jobs.setState(null);
@@ -146,6 +149,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
   function connect() {
     disconnect();
     if (!scope) return;
+    const observedGeneration=generation;
     // An initially empty view can retire a linked clock loaded by navigation.
     let mayHaveLinkedClock=true;
     // Projections (3), background jobs (5) and Agent terminal openings (6).
@@ -160,6 +164,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
         {target, input:{records:{sources, cursor:{control_seq:0, fact_seq:0}}}},
         {
           onItem: frame => {
+            if(observedGeneration!==generation) return;
             if (frame.target !== target) throw Error("Observation target mismatch");
             if (frame.source === "agent_terminals") {
               if (!frame.stopped) void controller.observeAgentTerminals(target, frame.body);
@@ -170,7 +175,7 @@ export function observeSession(controller: WorkbenchController, target: string) 
               }
               const {cursor, entries, selected_preset} = frame.body;
               const revision: CommandRevisionWire = cursor.kind === "draft" ? cursor : {kind:"durable", control_seq:cursor.control_seq};
-              controller.observeCommandRevision(target, revision, selected_preset ?? null);
+              controller.observeCommandRevision(target,revision,selected_preset,frame.body.has_imported_exchange);
               if (selected_preset && cursor.kind === "durable" && (cursor.fact_seq || frame.body.preset_selectable)) {
                 const current = preset.getSnapshot();
                 const editable = cursor.fact_seq === 0 ? revision : null;

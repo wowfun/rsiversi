@@ -68,3 +68,20 @@ test("lost sockets before and after CallFinish distinguish admission without rep
     } finally {client.close();}
   }
 });
+
+test("deletion queries the exact pending id after a lost reply and never replays",async()=>{
+  const {deleteConversation}=await import("../src/models/navigation.ts");
+  for(const kind of ["not_admitted","confirmed_refusal","retired_cleanup_pending","completed"]){
+    const calls=[];
+    const mux={async call(path,body){
+      assert.deepEqual(body,{session:"root",operation_id:"op"});
+      calls.push(path.split("/").at(-1));
+      if(calls.length===1)throw Error("connection lost");
+      return calls.length===2 && kind==="completed"?{kind:"in_progress"}:{kind,reason:"busy"};
+    }};
+    const pending=deleteConversation(mux,"root","op",()=>false);
+    if(kind==="not_admitted" || kind==="confirmed_refusal")await assert.rejects(pending);
+    else assert.equal(await pending,true);
+    assert.deepEqual(calls,kind==="completed"?["mutation","read","read"]:["mutation","read"]);
+  }
+});

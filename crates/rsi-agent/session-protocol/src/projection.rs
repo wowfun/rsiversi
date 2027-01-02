@@ -195,7 +195,7 @@ pub struct SessionProjectionSnapshot {
     session_id: SessionId,
     header_sha256: String,
     generation_sha256: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    has_imported_exchange: bool,
     selected_preset: Option<crate::AgentPresetId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     preset_selectable: bool,
@@ -269,6 +269,7 @@ impl SessionProjectionSnapshot {
             session_id,
             header_sha256,
             generation_sha256,
+            has_imported_exchange: false,
             selected_preset,
             preset_selectable,
             cursor,
@@ -300,6 +301,20 @@ impl SessionProjectionSnapshot {
     /// Returns the immutable composition's source digest.
     pub fn generation_sha256(&self) -> &str {
         &self.generation_sha256
+    }
+    /// Attach the validated, immutable first Fact classification at this cursor.
+    pub fn with_import_origin(mut self, imported: bool) -> Result<Self> {
+        if imported && !matches!(self.cursor, ProjectionCursor::Durable { fact_seq: 1.., .. }) {
+            return Err(SessionError::Invalid(
+                "imported exchange requires a durable Fact".into(),
+            ));
+        }
+        self.has_imported_exchange = imported;
+        Ok(self)
+    }
+    /// Whether the first Fact is an imported exchange.
+    pub const fn has_imported_exchange(&self) -> bool {
+        self.has_imported_exchange
     }
     /// Returns the effective preset at this projection cut, if supplied.
     pub fn selected_preset(&self) -> Option<&crate::AgentPresetId> {
@@ -370,6 +385,7 @@ impl<'de> Deserialize<'de> for SessionProjectionSnapshot {
             session_id: SessionId,
             header_sha256: String,
             generation_sha256: String,
+            has_imported_exchange: bool,
             selected_preset: Option<crate::AgentPresetId>,
             #[serde(default)]
             preset_selectable: bool,
@@ -390,6 +406,7 @@ impl<'de> Deserialize<'de> for SessionProjectionSnapshot {
         )
         .and_then(|snapshot| {
             snapshot
+                .with_import_origin(wire.has_imported_exchange)?
                 .with_generation_rebuilding(wire.generation_rebuilding)
                 .with_generation_rejection(wire.generation_rejection)
         })

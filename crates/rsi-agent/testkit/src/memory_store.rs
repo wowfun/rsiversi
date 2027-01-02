@@ -821,6 +821,9 @@ impl SessionStore for MemoryStore {
             .copied();
         let states = domain_states_at(session, domain, selected_control_seq, 1)?;
         let page = StoreDomainStatePage {
+            has_imported_exchange: session.facts.first().is_some_and(|fact| {
+                matches!(fact.body(), SessionFactBody::ImportedExchange { .. })
+            }),
             durable_fact_seq: session.facts.last().map_or(0, |fact| fact.seq()),
             durable_control_seq,
             selected_control_seq,

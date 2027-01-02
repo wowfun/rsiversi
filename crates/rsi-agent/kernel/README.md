@@ -50,8 +50,12 @@ Each page still checks the issuing claim and live source availability. A reader
 cannot select a source outside its captured chain or extend its immutable cut;
 checkpoint readers retain the terminal, durable-only maintenance checks before
 and after each page. Source availability covers the whole captured chain even
-when a caller has finished an earlier interval; validation leases do not prevent
-retirement. The [reader contract](../turn-protocol/README.md) owns its lifetime.
+when a caller has finished an earlier interval. A live validation lease cannot
+prevent retirement. The Store checks the selected page and the kernel checks
+the other live parents. Inherited pages use ordinary page admission with the
+captured proof and release it before a checkpoint rechecks its boundary.
+Independent grants survive parent retirement under
+the Store's descendant binding. The [reader contract](../turn-protocol/README.md) owns its lifetime.
 
 The [composition generation contract](../docs/subsystems/composition-generations.md)
 owns candidate preparation, rejection, replacement and cold recovery. Kernel owns
@@ -1176,3 +1180,7 @@ Sessions, check the current selection and, if absent, the immutable Session
 default. Only an Auto selection needs an executable composition to issue the
 permission command. Unobserved, unloaded Sessions require a new selection or reactivation before execution. No background
 scan or list of past Auto Sessions is retained.
+
+A durable projection takes its import flag from the same Store page as its
+Domain states and Fact watermark. The flag is absent from mutable plugin
+inputs. Draft snapshots always report false.

@@ -267,3 +267,8 @@ identifies the registration by ID and the Session's original directory remains
 visible in its summary. Enrollment from another directory requires the original
 Session binding on the same execution location. Registration deletion detaches
 its existing members.
+
+Delete is an owner operation on an unprotected root. Release the Navigation
+writer before requesting [tree deletion](../session/README.md#interactive-tree-deletion).
+Keep the operation identity across an uncertain reply. A durable tombstone
+wins over saved order, search and workspace projections.

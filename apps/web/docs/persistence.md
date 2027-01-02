@@ -263,3 +263,5 @@ The [chat importer](runtime.md#deepseek-chat-archives) retains its file selectio
 only while the settings view is open. No archive, account metadata, file bodies,
 retry ledger or local copy of converted history goes into application storage.
 Only normalized conversations cross to the Host. Reimport creates fresh Sessions.
+
+Only an observed null preset paired with an imported first Fact in the current Session generation selects Chat automatically. A missing observation carries no preset decision. Delete progress remains in memory.

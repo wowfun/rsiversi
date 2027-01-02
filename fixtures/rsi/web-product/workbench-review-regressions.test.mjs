@@ -32837,6 +32837,143 @@ async function checkScheduleDelivery(context, origin, locale) {
   }
 }
 
+if (process.env.RSI_WEB_BINARY && process.env.RSI_WEB_ASSETS) test('Native editor and two-window retirement',async t => {
+  const {startService}=await import('./service.mjs');
+  const {connectWithLocalLaunch,fixtureDefaultWorkspace}=await import('./workbench-browser.mjs');
+  const {stat,chmod,mkdtemp,rm}=await import('node:fs/promises');
+  const {tmpdir}=await import('node:os');
+  const report=process.env.RSI_WEB_REPORT ?? await mkdtemp(join(tmpdir(),'rsi-editor-'));
+  await mkdir(report,{recursive:true});
+  const service=await startService({binary:process.env.RSI_WEB_BINARY,assets:process.env.RSI_WEB_ASSETS,report,localWeb:true,defaultWorkspace:true});
+  t.after(async()=>{await service.close(); if(!process.env.RSI_WEB_REPORT)await rm(report,{recursive:true,force:true});});
+  const browser=await chromium.launch(launchBrowserOptions());
+  const context=await browser.newContext({viewport:{width:1440,height:960}});
+  const page=await context.newPage();
+  t.after(()=>browser.close());
+  page.setDefaultTimeout(30000);
+  const capture=async name=>page.screenshot({path:join(report,name+'.png')});
+  const errors=[];
+  const frames=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('websocket',ws=>ws.on('framesent',({payload})=>{if(Buffer.isBuffer(payload)) frames.push([payload[0],payload.byteLength]);}));
+  try {
+    await connectWithLocalLaunch(page,service.launchUrl);
+    await fixtureDefaultWorkspace(page,service.home);
+    const file=join(service.workspace,'entry.ts');
+    const seed='\ufeffdup\rdup\ndup\r\ndup\n'+('// '+'saved in chunks '.repeat(7)+'\n').repeat(920);
+    await writeFile(file,seed);
+    await chmod(file,0o755);
+    for(let n=1;n<=9;n++) await writeFile(join(service.workspace,'tab'+n+'.ts'),'const i = '+n+';\n');
+    const composer=page.locator('[data-composer-input]');
+    await composer.fill('one\ntwo\nthree\nfour');
+    const resize=page.locator('.rsi-composer-resize-btn');
+    await resize.click();
+    await composer.press('Enter');
+    await page.locator('[data-composer-expanded]').waitFor();
+    await capture('expanded');
+    await resize.click();
+    await composer.fill('Storage corpus turn 01');
+    await page.locator('[data-action="send-prompt"]').click();
+    await page.locator('.rsi-entry-assistant').filter({hasText:'Reviewed:'}).last().waitFor();
+    await page.locator('[data-action="stop-turn"]').waitFor({state:'hidden'});
+    const row=page.locator('.rsi-session-item[data-session-id]').first();
+    const id=await row.getAttribute('data-session-id');
+    const peer=await page.context().newPage();
+    await peer.goto(page.url());
+    const peerRow=peer.locator('[data-session-id="'+id+'"]');
+    await peerRow.first().waitFor();
+    await chooseConversationAction(page,'button[data-dock-tab="files"]');
+    const panel=page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview');
+    await panel.getByRole('button',{name:'entry.ts',exact:true}).click();
+    await page.locator('[data-code-viewer-edit]:visible').click();
+    const text=page.locator('[data-code-viewer-editing]:visible textarea');
+    await text.evaluate(el=>{el.focus();el.setSelectionRange(4,7);});
+    await page.keyboard.insertText('middle');
+    await text.press('Control+z');
+    assert((await text.inputValue()).startsWith('dup\ndup\ndup'));
+    await text.press('Control+Shift+z');
+    await capture('editing');
+    const save=page.locator('[data-code-viewer-save]:visible');
+    await text.dispatchEvent('compositionstart');
+    assert(await save.isDisabled());
+    await text.press('Control+s');
+    assert.equal(await readFile(file,'utf8'),seed);
+    await text.dispatchEvent('compositionend');
+    assert(await save.isEnabled());
+    frames.length=0;
+    await text.press('Control+s');
+    await page.waitForFunction(()=>document.querySelector('[data-code-viewer-save]')?.disabled && document.querySelector('[data-code-viewer-save]')?.ariaBusy==='false');
+    assert.equal((await readFile(file,'utf8'))===seed.replace('dup\rdup','dup\rmiddle'),true);
+    if(process.platform!=='win32') assert.equal((await stat(file)).mode & 0o777,0o755);
+    assert(frames.some(([type])=>type===2) && frames.some(([type])=>type===4) && frames.some(([type,size])=>type===3 && size>60000),JSON.stringify(frames));
+    assert(frames.every(([,size])=>size<=65536));
+    await text.fill('my edit');
+    await writeFile(file,'external');
+    await save.click();
+    const conflict=page.locator('[data-file-dialog="conflict"]');
+    await conflict.waitFor();
+    assert.equal(await readFile(file,'utf8'),'external');
+    await capture('conflict');
+    await conflict.getByText('Force save').click();
+    await page.waitForFunction(()=>document.querySelector('[data-code-viewer-save]')?.ariaBusy==='false');
+    assert.equal(await readFile(file,'utf8'),'\ufeffmy edit');
+    await text.fill('leave unsaved');
+    const askDelete=async()=>{
+      await row.click({button:'right'});
+      await page.locator('[data-menu-action="delete"]:visible').click();
+      const confirm=page.locator('dialog[data-delete-session]');
+      await confirm.waitFor();
+      await capture('delete');
+      await confirm.locator('button').last().click();
+    };
+    await askDelete();
+    const unsaved=page.locator('[data-file-dialog="unsaved"]');
+    await unsaved.waitFor();
+    await capture('unsaved');
+    await unsaved.getByText('Cancel').click();
+    assert.equal(await text.inputValue(),'leave unsaved');
+    const editTab = async (window,number) => {
+      await chooseConversationAction(window,'button[data-dock-tab="files"]');
+      const files=window.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview');
+      await files.getByRole('button',{name:'tab'+number+'.ts',exact:true}).click();
+      await window.locator('[data-code-viewer-edit]:visible').click();
+    };
+    for(let n=1;n<=7;n++) {
+      await editTab(page,n);
+      await text.fill('unsaved '+n);
+    }
+    await editTab(page,8);
+    await page.locator('[data-editor-notice]').filter({hasText:'ninth file'}).waitFor();
+    await capture('limit');
+    await peerRow.first().click();
+    await editTab(peer,9);
+    await peer.locator('[data-code-viewer-editing]:visible textarea').fill('second window');
+    await askDelete();
+    for(let n=0;n<8;n++) {
+      await unsaved.getByText(n?'tab'+n+'.ts':'entry.ts',{exact:false}).waitFor();
+      await unsaved.getByText('Discard').click();
+    }
+    await row.waitFor({state:'detached'});
+    await peerRow.first().waitFor({state:'detached',timeout:12000});
+    const recovered=peer.locator('.rsi-recovered-edits');
+    await recovered.locator('summary').click();
+    await peer.waitForFunction(()=>document.querySelector('.rsi-recovered-edits textarea')?.value==='second window');
+    assert(await recovered.locator('textarea').evaluate(area=>area.readOnly));
+    await peer.screenshot({path:join(report,'recovered.png')});
+    await recovered.getByText('Discard').click();
+    await recovered.waitFor({state:'detached'});
+    await peer.reload();
+    await peer.locator('[data-composer-input]').waitFor();
+    assert.equal(await peerRow.count(),0);
+    assert.deepEqual(errors,[]);
+    await capture('deleted');
+  } catch(error) {
+    await capture('failure').catch(()=>{});
+    console.error(errors);
+    throw error;
+  }
+});
+
 async function conversationFixture(t) {
   const server=http.createServer((req,res)=>{
     if(req.url==='/') {

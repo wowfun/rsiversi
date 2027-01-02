@@ -1,9 +1,7 @@
 //! Read-only transcript windows from the exact ancestors selected by a child.
 use super::{Result, SessionError, SessionHeader, SessionStore, map_store_error};
 use rsi_agent_session_protocol::{ImportedReply, ModelEventPurpose, SessionFact, SessionFactBody};
-use rsi_agent_store_protocol::{
-    InheritedReadError, MAXIMUM_STORE_FACT_PAGE_BYTES, capture_inherited_intervals,
-};
+use rsi_agent_store_protocol::{InheritedReadError, capture_inherited_intervals};
 use rsi_conversation::InputPart;
 use rsi_session_protocol::{
     ImportedRow, InheritedCursor, InheritedMessage, InheritedPage, InheritedRole,
@@ -27,10 +25,10 @@ pub(super) async fn read(
     let mut selected = intervals
         .iter()
         .rev()
-        .map(|row| row.source.history_origin().expect("captured origin"))
-        .filter(|origin| origin.effective_turns != 0);
+        .map(|row| &row.access)
+        .filter(|access| access.origin().effective_turns != 0);
     let invalid = || SessionError::Invalid("cursor is outside the inherited history".into());
-    let Some(origin) = selected.nth(cursor.interval) else {
+    let Some(access) = selected.nth(cursor.interval) else {
         if cursor.interval == 0 && cursor.before.is_none() {
             return Ok(InheritedPage {
                 source: None,
@@ -40,6 +38,7 @@ pub(super) async fn read(
         }
         return Err(invalid());
     };
+    let origin = access.origin();
     let end = origin
         .resolved_fact_seq
         .checked_add(1)
@@ -51,16 +50,18 @@ pub(super) async fn read(
     let count = usize::try_from((before - origin.resolved_after_seq - 1).min(PAGE_FACTS as u64))
         .expect("page count fits usize");
     let id = &origin.parent_session_id;
-    let page = store
-        .read_facts_before(id, before, count, MAXIMUM_STORE_FACT_PAGE_BYTES)
+    let facts = store
+        .read_inherited_facts(
+            access,
+            rsi_agent_store_protocol::InheritedCursor::Before(before),
+            count,
+            rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+        )
         .await
         .map_err(map_store_error)?;
-    let first = page.facts.first().ok_or_else(invalid)?.seq();
+    let first = facts.first().ok_or_else(invalid)?.seq();
     if first <= origin.resolved_after_seq
-        || page
-            .facts
-            .last()
-            .is_none_or(|fact| fact.seq() != before - 1)
+        || facts.last().is_none_or(|fact| fact.seq() != before - 1)
     {
         return Err(invalid());
     }
@@ -76,14 +77,14 @@ pub(super) async fn read(
         })
     };
     let mut messages = Vec::new();
-    for fact in &page.facts {
+    for fact in &facts {
         if let SessionFactBody::ImportedExchange {
             question, reply, ..
         } = fact.body()
         {
             imported(&mut messages, fact.seq(), question, reply);
         } else if let Some(message) =
-            message(store, id, origin.resolved_after_seq, fact, &page.facts).await?
+            message(store, access, origin.resolved_after_seq, fact, &facts).await?
         {
             messages.push(message);
         }
@@ -127,7 +128,7 @@ fn imported(messages: &mut Vec<InheritedMessage>, seq: u64, question: &str, repl
 
 async fn message(
     store: &dyn SessionStore,
-    id: &super::SessionId,
+    access: &rsi_agent_store_protocol::InheritedAccess,
     after: u64,
     fact: &SessionFact,
     facts: &[SessionFact],
@@ -145,10 +146,14 @@ async fn message(
                     return Err(invalid());
                 }
                 Ok(store
-                    .read_facts(id, seq - 1, 1, MAXIMUM_STORE_FACT_PAGE_BYTES)
+                    .read_inherited_facts(
+                        access,
+                        rsi_agent_store_protocol::InheritedCursor::After(seq - 1),
+                        1,
+                        rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+                    )
                     .await
                     .map_err(map_store_error)?
-                    .facts
                     .pop())
             };
             rsi_conversation::visit_inputs(

@@ -19,6 +19,43 @@ pub use order::{
     OrderGroup, OrderMember, OrderMembership, OrderScope, OrderSeed, SummaryPage, SummaryRequest,
 };
 
+/// Caller-chosen identity for an exact root and its Agent tree.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteSessionRequest {
+    /// Reused for status after a lost reply.
+    pub operation_id: rsi_agent_store_protocol::MaintenanceOperationId,
+    /// Published root.
+    pub session: SessionId,
+}
+/// Safe-to-display refusal categories without unauthorized child identities.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteRefusal {
+    /// An owner or unsettled activity prevented admission.
+    Busy,
+    /// The root is unavailable to this caller.
+    Unavailable,
+}
+/// Status of an idempotent tree deletion.
+#[derive(Copy, Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DeleteSessionStatus {
+    /// No live operation or durable admission.
+    NotAdmitted,
+    /// Nothing was tombstoned.
+    ConfirmedRefusal {
+        /// Public reason.
+        reason: DeleteRefusal,
+    },
+    /// Accepted by the Host and awaiting settlement.
+    InProgress,
+    /// Durable retirement committed. Physical or product cleanup remains.
+    RetiredCleanupPending,
+    /// All required cleanup has settled.
+    Completed,
+}
+
 /// Host-owned title, archive and pin state.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(any(test, feature = "schema"), derive(schemars::JsonSchema))]
@@ -394,6 +431,10 @@ pub enum NavigationOperation {
     Rename,
     /// Apply an archive action to one Session's current metadata.
     Archive,
+    /// Permanently retire one complete Agent tree.
+    DeleteSession,
+    /// Look up a request without replaying it.
+    DeleteSessionStatus,
     /// Bulk-archive all active Sessions enrolled in a registered Workspace.
     ArchiveWorkspace,
     /// Apply a pin intent while retaining the other metadata.
@@ -420,6 +461,8 @@ impl NavigationOperation {
                     Self::Replace => "replace",
                     Self::Rename => "rename",
                     Self::Archive => "archive",
+                    Self::DeleteSession => "delete-session",
+                    Self::DeleteSessionStatus => "delete-session-status",
                     Self::ArchiveWorkspace => "archive-workspace",
                     Self::Pin => "pin",
                     Self::ReorderSession => "reorder-session",
@@ -427,7 +470,9 @@ impl NavigationOperation {
                 },
                 match self {
                     Self::Query | Self::Summaries => 6,
-                    Self::Archive
+                    Self::DeleteSession
+                    | Self::DeleteSessionStatus
+                    | Self::Archive
                     | Self::ArchiveWorkspace
                     | Self::Pin
                     | Self::Rename
@@ -437,7 +482,13 @@ impl NavigationOperation {
                 },
             )
             .expect("static navigation operation"),
-            access: if matches!(self, Self::Archive | Self::ArchiveWorkspace) {
+            access: if matches!(
+                self,
+                Self::Archive
+                    | Self::ArchiveWorkspace
+                    | Self::DeleteSession
+                    | Self::DeleteSessionStatus
+            ) {
                 OperationAccess::Credential
             } else {
                 OperationAccess::Authenticated
@@ -448,10 +499,13 @@ impl NavigationOperation {
                 OperationClass::Data
             },
             effect: match self {
-                Self::Query | Self::OrderSeed | Self::Summaries | Self::Observe => {
-                    OperationEffect::Read
-                }
-                Self::Replace
+                Self::Query
+                | Self::OrderSeed
+                | Self::Summaries
+                | Self::DeleteSessionStatus
+                | Self::Observe => OperationEffect::Read,
+                Self::DeleteSession
+                | Self::Replace
                 | Self::Rename
                 | Self::Archive
                 | Self::ArchiveWorkspace
@@ -461,6 +515,7 @@ impl NavigationOperation {
             encoding: RequestEncoding::Json,
             maximum_request_bytes: match self {
                 Self::Observe => 16,
+                Self::DeleteSession | Self::DeleteSessionStatus => 4096,
                 Self::Query
                 | Self::Replace
                 | Self::Rename
@@ -472,7 +527,11 @@ impl NavigationOperation {
                 Self::OrderSeed => 128 * 1024,
             },
             maximum_response_bytes: match self {
-                Self::Pin | Self::Rename | Self::ReorderSession => 128,
+                Self::DeleteSession
+                | Self::DeleteSessionStatus
+                | Self::Pin
+                | Self::Rename
+                | Self::ReorderSession => 128,
                 // Two 16 KiB paths per row, including JSON control escapes.
                 Self::Query | Self::Observe => rsi_api_protocol::MAXIMUM_API_BYTES, // 256 rows + 64 pins
                 Self::Summaries => 13 * 1024 * 1024,
@@ -544,6 +603,34 @@ impl NavigationClient {
             max_entries,
         )?;
         Ok(page)
+    }
+    /// Submit one deletion without retrying an uncertain mutation.
+    pub async fn delete_session(
+        &self,
+        request: &DeleteSessionRequest,
+    ) -> Result<DeleteSessionStatus> {
+        self.deletion(NavigationOperation::DeleteSession, request)
+            .await
+    }
+    /// Resolve a lost reply using the same identity.
+    pub async fn delete_session_status(
+        &self,
+        request: &DeleteSessionRequest,
+    ) -> Result<DeleteSessionStatus> {
+        self.deletion(NavigationOperation::DeleteSessionStatus, request)
+            .await
+    }
+    async fn deletion(
+        &self,
+        op: NavigationOperation,
+        request: &DeleteSessionRequest,
+    ) -> Result<DeleteSessionStatus> {
+        match call_json::<_, DeleteSessionStatus, Never>(self.api.as_ref(), &op.spec(), request)
+            .await?
+        {
+            Ok(status) => Ok(status),
+            Err(never) => match never {},
+        }
     }
     /// Applies a field-specific archive action without reading or replacing another device's title.
     pub async fn archive(&self, request: &ArchiveRequest) -> Result<MetadataEditResult> {

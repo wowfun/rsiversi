@@ -113,3 +113,5 @@ The producer releases reconstruction workspace when rendering finishes and
 holds credit for the output buffer until the consumer advances past it.
 Evidence and request workspace factors provide policy headroom and cannot
 establish allocator bounds or predict RSS.
+
+Inherited intervals use the [descendant authority](../../rsi-agent/store-protocol/README.md) for every page, including after an ancestor retires.

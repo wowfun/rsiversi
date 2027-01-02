@@ -28,11 +28,26 @@ where
 {
     rsi_agent_store_protocol::validate_read_limit(limit)?;
     let lease = inner.store.prepare_session(id).await?;
+    page_prepared(inner, id, limit, Some(lease), operation).await
+}
+
+pub(super) async fn page_prepared<T, F, Fut>(
+    inner: &KernelInner,
+    id: &SessionId,
+    limit: usize,
+    lease: Option<SessionValidationLease>,
+    operation: F,
+) -> std::result::Result<Materialized<(T, usize)>, StoreError>
+where
+    T: Send + 'static,
+    F: Fn(Arc<dyn SessionStore>, SessionId, usize, usize) -> Fut + Clone + Send + 'static,
+    Fut: std::future::Future<Output = std::result::Result<T, StoreError>> + Send + 'static,
+{
     let mut bytes = INITIAL_PAGE_BYTES;
     for attempt in 0..2 {
         let operation = operation.clone();
         let count = if attempt == 0 { limit } else { 1 };
-        let result = read_prepared(inner, id, bytes, Some(lease.clone()), move |store, id| {
+        let result = read_prepared(inner, id, bytes, lease.clone(), move |store, id| {
             operation(store, id, count, bytes)
         })
         .await;

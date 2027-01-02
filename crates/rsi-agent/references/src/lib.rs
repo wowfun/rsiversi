@@ -230,35 +230,49 @@ impl References {
         request: ReferenceReadRequest,
         cancellation: CancellationToken,
     ) -> Result<ReferenceTextPage> {
-        let parent = request
-            .recorded_parent(&target)
-            .map_err(invalid)?
-            .map(str::to_owned);
+        request.validate().map_err(invalid)?;
         let cache = self.cache.clone();
         self.run(cancellation, move |store, stop| async move {
-            let recorded_header = if let Some(fingerprint) = parent {
-                let header = store.header(&request.recorded_session_id).await?;
+            let (recorded_header, facts) = if request.recorded_session_id == *target.session_id() {
+                let _validation = store.prepare_session(target.session_id()).await?;
                 check(&stop)?;
-                if header.fingerprint() != fingerprint {
-                    return Err(invalid("inherited Header changed"));
-                }
-                header
+                let page = store
+                    .read_facts(
+                        target.session_id(),
+                        request.fact_seq - 1,
+                        1,
+                        rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+                    )
+                    .await?;
+                (target, page.facts)
             } else {
-                target
+                let intervals =
+                    rsi_agent_store_protocol::capture_inherited_intervals(&*store, &target)
+                        .await
+                        .map_err(|e| invalid(e.to_string()))?;
+                let interval = intervals
+                    .into_iter()
+                    .find(|row| {
+                        let origin = row.access.origin();
+                        origin.parent_session_id == request.recorded_session_id
+                            && origin.resolved_after_seq < request.fact_seq
+                            && request.fact_seq <= origin.resolved_fact_seq
+                    })
+                    .ok_or_else(|| invalid("recorded Fact outside inherited selection"))?;
+                check(&stop)?;
+                let facts = store
+                    .read_inherited_facts(
+                        &interval.access,
+                        rsi_agent_store_protocol::InheritedCursor::After(request.fact_seq - 1),
+                        1,
+                        rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
+                    )
+                    .await?;
+                (interval.parent, facts)
             };
-            let _validation = store.prepare_session(&request.recorded_session_id).await?;
-            check(&stop)?;
-            let facts = store
-                .read_facts(
-                    &request.recorded_session_id,
-                    request.fact_seq - 1,
-                    1,
-                    rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES,
-                )
-                .await?;
             check(&stop)?;
             let reference = {
-                let [fact] = facts.facts.as_slice() else {
+                let [fact] = facts.as_slice() else {
                     return Err(invalid("recorded reference is unavailable"));
                 };
                 if fact.seq() != request.fact_seq {

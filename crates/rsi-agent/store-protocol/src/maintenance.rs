@@ -27,10 +27,13 @@ pub struct PurgeRequest {
     pub targets: Vec<PurgeTarget>,
 }
 impl PurgeRequest {
+    /// Largest selection a single retirement can fence and commit.
+    pub const MAX_TARGETS: usize = 256;
+
     /// Rejects invalid identities, duplicate/unsorted selections and scalar bounds.
     pub fn validate(&self) -> Result<()> {
         if self.targets.is_empty()
-            || self.targets.len() > 256
+            || self.targets.len() > Self::MAX_TARGETS
             || self
                 .targets
                 .windows(2)
@@ -100,12 +103,16 @@ pub struct PurgePreview {
 pub struct PurgeReceipt {
     /// Original operation identity.
     pub operation_id: MaintenanceOperationId,
-    /// True only after every selected Header is gone and tombstones are final.
+    /// True after the disposition of every selected Session is final.
     pub complete: bool,
     /// Canonical/derived logical rows actually deleted.
     pub deleted_records: u64,
     /// Persisted TEXT/BLOB bytes deleted, including reference rows; excludes numeric storage, indexes and WAL.
     pub deleted_payload_bytes: u64,
+    /// Sessions still needed by independent forks at completion.
+    pub retained_lineage_sessions: u64,
+    /// Persisted bytes attributed to these Sessions at completion.
+    pub retained_lineage_bytes: u64,
     /// `SQLite` free pages at the receipt snapshot; no physical shrink claim.
     pub free_pages: u64,
     /// Store-wide registered Agent-CAS objects at this snapshot; purge deletes none.
@@ -139,6 +146,8 @@ pub trait StoreMaintenance: fmt::Debug + Send + Sync {
     ) -> Result<std::result::Result<PurgeReceipt, PurgePreview>>;
     /// Deletes one bounded transaction; the caller yields before requesting another batch.
     async fn purge_batch(&self, operation_id: &str) -> Result<PurgeReceipt>;
+    /// Select durably retired destinations from at most 256 current reservations.
+    async fn retired_sessions(&self, candidates: Vec<SessionId>) -> Result<Vec<SessionId>>;
     /// Original selection and execution locations for authorization after Header removal.
     async fn purge_binding(
         &self,

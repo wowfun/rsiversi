@@ -1043,7 +1043,7 @@ test("WebCrypto sha256Hex and GovernedModuleLoader live hot-swap work without pa
   assert.equal(slots.contributionsFor("conversation.composer.toolbar").length, 0);
 });
 
-test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays generation_retired or outcome_unknown", async () => {
+test("MuxClient.httpCall retries reads once only on epoch_stale and never replays generation_retired or outcome_unknown", async () => {
   const origFetch = globalThis.fetch;
   const seenEpochs = [];
   const bodies = [];
@@ -1096,19 +1096,18 @@ test("MuxClient.httpCall retries 409 once only on epoch_stale and never replays 
 
   try {
     const client = new MuxClient();
-    const okRes = await client.httpCall(
+    await assert.rejects(client.httpCall(
       `/api/v2/${CONFIG_API}/provider-credentials/set/3/mutation`,
       { provider: "deepseek", slot: "default", secret: "sk-test" },
-    );
-    assert.deepEqual(okRes, { ok: true });
+    ), /epoch_stale/);
+    assert.equal(bodies.length, 1);
     assert.equal(bodies[0], JSON.stringify({ provider: "deepseek", slot: "default", secret: "sk-test" }));
-    assert.equal(bodies[1], bodies[0]);
-    assert.deepEqual(seenEpochs, ["1".padStart(32,"0"), "2".padStart(32,"0")], "epoch_stale must refresh epoch and retry once");
 
     mode = "encoded_epoch_stale";
     callCount = 0;
     bodies.length = 0;
     await client.httpCall("/read", encoded.subarray(1, -1));
+    assert.deepEqual(seenEpochs, [1,2,3].map(n => String(n).padStart(32,"0")));
     assert.equal(new TextDecoder().decode(bodies[0]), '{"text":"界"}');
     assert.equal(bodies[1], bodies[0]);
     assert.equal(mediaTypes.at(-1), "application/octet-stream");

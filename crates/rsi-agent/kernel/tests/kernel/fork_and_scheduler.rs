@@ -545,10 +545,17 @@ async fn fork_reader_authenticates_once_and_reuses_its_immutable_boundary() {
     let store = Arc::new(MemoryStore::new());
     append_terminal_history(&store, "session-fork-page-root", 300).await;
     let faults = Arc::new(FactReadRaceStore::new(store.clone()));
-    let kernel =
-        AgentKernel::recover_with_clock(faults.clone(), composition(), Arc::new(FixedClock))
-            .await
-            .unwrap();
+    let kernel = AgentKernel::recover_with_clock_and_limits(
+        faults.clone(),
+        composition(),
+        Arc::new(FixedClock),
+        KernelLimits {
+            maximum_store_read_bytes: MAXIMUM_SESSION_FACT_BYTES,
+            ..KernelLimits::default()
+        },
+    )
+    .await
+    .unwrap();
     let worker = kernel.start_workers();
     let root_id = SessionId::new("session-fork-page-root").unwrap();
     kernel
@@ -593,11 +600,14 @@ async fn fork_reader_authenticates_once_and_reuses_its_immutable_boundary() {
     assert_eq!(child_claim.session_id(), &child_id);
     let reader = kernel.open_fork_history(&child_claim).await.unwrap();
     let (_, _, header_reads) = store.activity_read_counts();
-    let first = reader
-        .read_facts(child_claim.session_id(), 0, MAXIMUM_FACTS_PER_READ)
-        .await
-        .unwrap()
-        .unwrap();
+    let first = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        reader.read_facts(child_claim.session_id(), 0, MAXIMUM_FACTS_PER_READ),
+    )
+    .await
+    .expect("fork page must fit the minimum read budget")
+    .unwrap()
+    .unwrap();
     assert_eq!(first.facts.len(), MAXIMUM_FACTS_PER_READ);
     assert_eq!(store.fork_boundary_resolution_count(), 2);
     *faults.watermark_read_fault.lock().unwrap() =
@@ -777,7 +787,10 @@ async fn fork_reader_authenticates_once_and_reuses_its_immutable_boundary() {
     faults.release_read.notify_one();
     assert!(
         matches!(
-            checkpoint_page.await.unwrap(),
+            tokio::time::timeout(std::time::Duration::from_secs(2), checkpoint_page)
+                .await
+                .expect("checkpoint boundary must not wait on its own page admission")
+                .unwrap(),
             Err(TurnError::SessionNotFound(_))
         ),
         "the last page must observe child retirement during its Store read"

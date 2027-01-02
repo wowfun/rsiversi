@@ -226,3 +226,7 @@ not run during normal builds.
 Use the package’s unit tests for origin, option and cleanup boundaries, and
 verify a built Desktop against the same admitted Web bundle used by browser
 checks. Native macOS runtime verification requires a native macOS environment.
+
+The [shared source editor](../web/docs/renderers.md#source-editing-and-conversation-images)
+uses the workbench's file authority and save shortcut. Unsaved edits live
+only in the current window.

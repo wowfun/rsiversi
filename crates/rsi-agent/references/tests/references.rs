@@ -143,7 +143,7 @@ fn inherited(parent: &SessionHeader, after: u64, terminal: u64) -> SessionHeader
                     parent_session_id: parent.session_id().clone(),
                     parent_header_fingerprint: parent.fingerprint().to_owned(),
                     point: rsi_agent_session_protocol::ForkPoint::BeforeTurn {
-                        turn_id: TurnId::new("spawn").unwrap(),
+                        turn_id: TurnId::new("prepared-turn").unwrap(),
                     },
                     resolved_after_seq: after,
                     resolved_fact_seq: terminal,
@@ -377,16 +377,10 @@ async fn capture_is_immutable_target_bound_and_only_recorded_references_cross_th
         .await
         .unwrap();
     let roots = rsi_agent_store_protocol::fact_references(&recorded.facts[0]).unwrap();
-    for expected in [
-        DurableReference::Cas {
-            sha256: frozen.snapshot.sha256.clone(),
-            byte_len: frozen.snapshot.byte_len,
-        },
-        DurableReference::Session(source.session_id().clone()),
-        DurableReference::Session(target.session_id().clone()),
-    ] {
-        assert!(roots.iter().any(|root| *root == expected));
-    }
+    assert!(roots.iter().eq([&DurableReference::Cas {
+        sha256: frozen.snapshot.sha256.clone(),
+        byte_len: frozen.snapshot.byte_len,
+    }]));
     let prepared_page = owner
         .read_recorded(
             target.clone(),
@@ -943,6 +937,171 @@ async fn verified_reference_retains_sqlite_publication_after_capture_owner_close
             .await
             .is_err()
     );
+    owner.close().await;
+    assert!(runtime.shutdown().await.is_clean());
+}
+
+#[tokio::test]
+async fn cold_grandchild_reads_a_recorded_quote_across_two_retirements() {
+    use rsi_agent_store_protocol::{
+        MaintenanceOperationId, PurgeRequest, PurgeTarget, StoreMaintenance,
+    };
+    use rsi_agent_store_sqlite::SqliteStore;
+    let runtime = rsi_meta::Runtime::default();
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(SqliteStore::open(root.path()).unwrap());
+    let owner = References::new(store.clone(), runtime.execution().clone());
+    let source = header("source");
+    append(
+        &*store,
+        &source,
+        0,
+        vec![accepted("seed", "reference proof"), terminal("seed")],
+    )
+    .await;
+    let a = header("a");
+    let frozen = owner
+        .capture(
+            selected_context(
+                &ReferenceBinding {
+                    session_id: source.session_id().clone(),
+                    header_sha256: source.fingerprint().to_owned(),
+                },
+                a.clone(),
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let turn = TurnId::new("quoted").unwrap();
+    let step = StepId::new("input").unwrap();
+    append(
+        &*store,
+        &a,
+        0,
+        vec![
+            accepted("quoted", "read the selection"),
+            SessionFactBody::StepStarted {
+                turn_id: turn.clone(),
+                step_id: step.clone(),
+            },
+            SessionFactBody::StepInputsPrepared {
+                turn_id: turn.clone(),
+                step_id: step.clone(),
+                decision: StepInputDecision::enter(vec![PreparedInput::Added {
+                    message: PreparedInputMessage::new(
+                        PreparedInputRole::User,
+                        MessageAttribution {
+                            id: "selection".into(),
+                            source: serde_json::json!({"kind":"plugin"}),
+                        },
+                        vec![AgentMessageContent::Reference {
+                            reference: Box::new(frozen),
+                        }],
+                    )
+                    .unwrap(),
+                }])
+                .unwrap(),
+            },
+            SessionFactBody::StepEnded {
+                turn_id: turn,
+                step_id: step,
+                outcome: StepOutcome::Completed,
+            },
+            terminal("quoted"),
+            accepted("later", "after cut"),
+            terminal("later"),
+        ],
+    )
+    .await;
+    let request = ReferenceReadRequest {
+        recorded_session_id: a.session_id().clone(),
+        fact_seq: 3,
+        content_index: 0,
+        offset: 0,
+        maximum: 1024,
+    };
+    let expected = owner
+        .read_recorded(a.clone(), request.clone(), CancellationToken::new())
+        .await
+        .unwrap();
+    owner.close().await;
+    drop(owner);
+    let fork = |parent: &SessionHeader, id: &str, point: ForkPoint, cut: u64| {
+        parent
+            .forked_independent(
+                SessionId::new(id).unwrap(),
+                2,
+                HistoryOrigin {
+                    parent_session_id: parent.session_id().clone(),
+                    parent_header_fingerprint: parent.fingerprint().to_owned(),
+                    point,
+                    requested_turns: ForkTurnSelection::All,
+                    resolved_after_seq: 0,
+                    resolved_fact_seq: cut,
+                    resolved_control_seq: 1,
+                    effective_turns: 1,
+                },
+            )
+            .unwrap()
+    };
+    let b = fork(
+        &a,
+        "b",
+        ForkPoint::BeforeTurn {
+            turn_id: TurnId::new("later").unwrap(),
+        },
+        5,
+    );
+    append(
+        &*store,
+        &b,
+        0,
+        vec![accepted("b", "follow up"), terminal("b")],
+    )
+    .await;
+    let c = fork(&b, "c", ForkPoint::through(&TurnId::new("b").unwrap()), 2);
+    append(
+        &*store,
+        &c,
+        0,
+        vec![accepted("c", "continue"), terminal("c")],
+    )
+    .await;
+    for parent in [&source, &a, &b] {
+        let id = parent.session_id();
+        let cut = store.read_watermarks(id).await.unwrap();
+        let mut receipt = store
+            .begin_purge(PurgeRequest {
+                operation_id: MaintenanceOperationId::new(format!("retire-{id}")).unwrap(),
+                targets: vec![PurgeTarget {
+                    session_id: id.clone(),
+                    header_sha256: parent.fingerprint().into(),
+                    fact_seq: cut.durable_fact_seq,
+                    control_seq: cut.durable_control_seq,
+                }],
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        while !receipt.complete {
+            receipt = store
+                .purge_batch(receipt.operation_id.as_str())
+                .await
+                .unwrap();
+        }
+        assert!(store.header(id).await.is_err());
+    }
+    drop(store);
+    SqliteStore::verify(root.path()).unwrap();
+    SqliteStore::rebuild_reference_index(root.path()).unwrap();
+    let store = Arc::new(SqliteStore::open(root.path()).unwrap());
+    let owner = References::new(store, runtime.execution().clone());
+    let page = owner
+        .read_recorded(c, request, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(page.text, expected.text);
     owner.close().await;
     assert!(runtime.shutdown().await.is_clean());
 }

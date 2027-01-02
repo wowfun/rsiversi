@@ -199,3 +199,7 @@ service owns active timer state.
 
 The Schedule mutation ID uses the Tool intent Fact sequence. This uniquely
 identifies a call within the Session that owns the domain receipt.
+
+Session retirement disarms live owners before deletion. The Host receives committed
+retirements to remove destination holds and reconcile reusable workspace tasks.
+Startup recovers missed notifications from the Store tombstones for current destinations.

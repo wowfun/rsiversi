@@ -169,6 +169,18 @@ impl Terminals {
         }
         Ok(result?)
     }
+    pub(super) async fn close_session(&self, session: &SessionId) -> Result<()> {
+        let _guard = self.stopping.lock().await;
+        let scope = self.existing_scope(session)?;
+        if let Some(scope) = scope {
+            scope.retire().await?;
+        }
+        let mut state = self.running()?;
+        state.scopes.remove(session);
+        state.creations.retain(|(id, _, _), _| id != session);
+        self.changed.notify_waiters();
+        Ok(())
+    }
     pub(super) async fn stop(&self) -> Result<()> {
         let _stopping = rsi_counters::observe!(Locking, self.stopping.lock().await);
         let scopes = {

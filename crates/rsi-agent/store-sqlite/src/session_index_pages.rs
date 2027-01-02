@@ -2051,6 +2051,7 @@ pub(super) fn load_merged_session_index(
 
     let hot = Arc::unwrap_or_clone(hot);
     merged.segments.extend(hot.segments);
+    merged.origin_first_fact = hot.origin_first_fact;
     merged.tail = hot.tail;
     merged.reviews = hot.reviews;
     merged.turns.extend(hot.turns);

@@ -30,6 +30,7 @@ type FactStream<'a> = Pin<Box<dyn Stream<Item = Result<SessionFact>> + Send + 'a
 #[derive(Clone, Copy)]
 struct Interval<'a> {
     header: &'a SessionHeader,
+    access: Option<&'a rsi_agent_store_protocol::InheritedAccess>,
     after: u64,
     through: u64,
 }
@@ -42,6 +43,7 @@ impl<'a> Interval<'a> {
             .expect("authenticated parent interval");
         Self {
             header: &row.parent,
+            access: Some(&row.access),
             after: origin.resolved_after_seq,
             through: origin.resolved_fact_seq,
         }
@@ -63,6 +65,7 @@ impl Cut {
             .map(Interval::inherited)
             .chain((self.through != 0).then_some(Interval {
                 header: &self.header,
+                access: None,
                 after: 0,
                 through: self.through,
             }))
@@ -173,9 +176,16 @@ fn facts<'a>(store: &'a dyn SessionStore, interval: Interval<'a>) -> FactStream<
         let mut after = interval.after;
         while after < interval.through {
             let limit = page_limit(interval.through - after);
-            let page = store.read_facts(interval.header.session_id(), after, limit, rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES).await.map_err(store_error)?;
-            if page.facts.is_empty() { Err(invalid("export history made no progress"))?; }
-            for fact in page.facts {
+            let bytes = rsi_agent_store_protocol::MAXIMUM_STORE_FACT_PAGE_BYTES;
+            let page = match interval.access {
+                Some(access) => store
+                    .read_inherited_facts(access, rsi_agent_store_protocol::InheritedCursor::After(after), limit, bytes)
+                    .await.map_err(store_error)?,
+                None => store.read_facts(interval.header.session_id(), after, limit, bytes)
+                    .await.map_err(store_error)?.facts,
+            };
+            if page.is_empty() { Err(invalid("export history made no progress"))?; }
+            for fact in page {
                 if fact.seq() != after + 1 || fact.seq() > interval.through { Err(invalid("export history escaped its cut"))?; }
                 after = fact.seq();
                 yield fact;

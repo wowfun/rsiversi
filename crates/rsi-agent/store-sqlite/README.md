@@ -834,8 +834,8 @@ the verified Session IDs and cursors directly for this batch. Each lookup
 of a surviving Session's bounded Header projection uses the Session primary
 key on both admitted table layouts,
 including after `ANALYZE`. The same pass determines whether deletion work remains.
-Fact and control cursors live on retiring tombstones only. Completion replaces
-the selected tombstones together, retaining just their operation and final status.
+Fact and control cursors measure mechanical deletion. Completion records
+the disposition of each selected Session with its operation.
 A single partial index orders pending purges, deleting CAS receipts
 and waiting activations by their existing record keys.
 Each family occupies a disjoint range. Membership depends only on that
@@ -1627,3 +1627,25 @@ checkpoints or outcome bodies. Backward paging takes the source range
 and its predecessor from the ordered index without
 opening any additional log or segment. A `ThroughTurn` fork
 requires a [branchable settlement](../session-protocol/README.md#branch-cuts).
+
+### Lineage and first Fact
+
+Store 81 requires the first Fact kind in the compressed index. Empty holds
+exactly at Fact tail zero. The first append distinguishes ImportedExchange
+from Native and canonical verification checks Fact one. A paged tail alone
+cannot distinguish imports. The Session format stays at 57. No in-place
+migration is supported.
+
+An independent Header atomically publishes ig (parent and child separated by
+byte one) with the parent digest, both Fact boundaries, control bound, effective
+turns and All flag. An outgoing grant survives retirement only while a direct
+All child needs it. Incoming grants defer physical deletion. An st tombstone
+immediately hides the Session. Completed po receipts are permanent. Each
+retired_retained tombstone has a separate ro obligation containing the original
+operation, retained bytes and readiness. Removing the last grant makes it ready.
+Its rf file claims use the same reader barrier as normal deletion and survive
+restart independently of fr claims. Reclamation never edits a completed po.
+
+Canonical verification and rebuilding preserve CAS edges and admitted Header
+grants. A retained source loses other edges to retired targets. A settled offline
+catalog may have outstanding grants, but must drain ready obligations first.

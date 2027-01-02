@@ -15,7 +15,7 @@ pub(super) const MAXIMUM_SESSION_META_BYTES: usize = 16 * 1024;
 pub(super) const MAXIMUM_LOG_BLOB_BYTES: usize =
     4 + MAXIMUM_TAIL_FRAME_BLOB_BYTES + MAXIMUM_SESSION_INDEX_BLOB_BYTES;
 pub(super) const MAXIMUM_RECORD_PAYLOAD_BYTES: usize = 16 * 1024;
-pub(super) const MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES: usize = 1024 * 1024;
+pub(super) const MAXIMUM_PURGE_RECORD_PAYLOAD_BYTES: usize = 64 * 1024;
 
 pub(super) const PENDING_KEYS_SQL: &str = concat!(
     "SELECT record_key FROM store_records INDEXED BY pending_records WHERE ",
@@ -414,6 +414,7 @@ pub(super) fn cd_key(operation_id: &str) -> String {
     format!("{CD_PREFIX}{operation_id}")
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum ReferenceSource {
     Header,
     Fact(u64),
@@ -795,6 +796,8 @@ pub(super) struct PurgeOperationRecord {
     pub c: u8,
     pub dr: u64,
     pub db: u64,
+    pub rls: u64,
+    pub rlb: u64,
 }
 
 impl PurgeOperationRecord {
@@ -850,7 +853,7 @@ impl SessionTombstoneRecord {
     pub(super) fn validate(&self) -> Result<()> {
         if self.op.is_empty()
             || self.op.len() > 256
-            || !matches!(self.st.as_str(), "retiring" | "purged")
+            || !matches!(self.st.as_str(), "retiring" | "purged" | "retired_retained")
         {
             return Err(StoreError::Corrupt(
                 "invalid session_tombstone catalog record".into(),

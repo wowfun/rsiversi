@@ -1507,10 +1507,13 @@ export function createWorkspaceBrowser(doc: Document, controller: WorkbenchContr
   const sections = new Map<string, ReturnType<typeof createSection>>();
 
   function drawDirectory() {
-    const {workspaces, sessions: rawSessions, activeWorkspaceId, activeWorkspace, activeSessionId, activeSummary,
+    const {workspaces, sessions: rawSessions, activeWorkspaceId, activeWorkspace, activeSessionId: selected, activeSummary,
       recentNext, recentError} = controller.store.getSnapshot();
     const {groupBy, archivedFilter} = viewOptions;
-    const sessions = mergeSessionsForFilter(rawSessions);
+    const all = mergeSessionsForFilter(rawSessions);
+    const pending = controller.deletingSessionIds;
+    const activeSessionId = selected && pending?.has(selected) ? null : selected;
+    const sessions = pending?.size ? all.filter(row => !pending.has(row.sessionId)) : all;
     const order = currentOrder(rawSessions);
     const label = t(groupBy === "flat" ? "nav.sessionList" : "nav.workspaceList");
     if (root.getAttribute("aria-label") !== label) root.setAttribute("aria-label", label);

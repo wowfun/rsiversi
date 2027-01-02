@@ -214,3 +214,35 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
   }
   return {run, runWorkspace, dismissNotice, bindArchiveComposer};
 }
+
+export function confirmDelete(root:HTMLElement, controller:WorkbenchController, item:ConversationLabel) {
+  const doc = root.ownerDocument;
+  const dialog = doc.createElement("dialog");
+  dialog.className = "rsi-modal-form rsi-archive-confirm";
+  dialog.dataset.deleteSession = item.sessionId;
+  const heading = doc.createElement("h2");
+  heading.textContent = t("delete.title");
+  heading.id = "rsi-delete-heading";
+  const content = doc.createElement("section");
+  content.className = "rsi-archive-content";
+  content.id = "rsi-delete-description";
+  const warning = doc.createElement("p");
+  warning.textContent = t("delete.warning");
+  content.append(conversationTitle(item.title), warning);
+  dialog.setAttribute("aria-labelledby", heading.id);
+  dialog.setAttribute("aria-describedby", content.id);
+  const actions = doc.createElement("div");
+  const cancel = button(doc,t("settings.cancel"));
+  cancel.autofocus = true;
+  cancel.onclick = () => dialog.close();
+  const apply = button(doc,t("delete.action"));
+  apply.onclick = () => {
+    dialog.close();
+    void controller.deleteSession(item.sessionId);
+  };
+  actions.append(cancel,apply);
+  dialog.onclose = () => dialog.remove();
+  dialog.append(heading,content,actions);
+  root.append(dialog);
+  dialog.showModal();
+}

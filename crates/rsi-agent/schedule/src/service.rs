@@ -59,6 +59,8 @@ pub trait ScheduleClock: fmt::Debug + Send + Sync + 'static {
 /// Native Host service consumed by model-facing Schedule Tools.
 #[async_trait]
 pub trait ScheduleController: fmt::Debug + Send + Sync + 'static {
+    /// Forget completed retirements, including workspace delivery destinations.
+    async fn retire_sessions(&self, _sessions: &[SessionId]) {}
     /// Captures the current generation before durable mutation.
     fn epoch(&self) -> ScheduleEpoch;
     /// Supplies the exact clock shared by creation and timer driving.

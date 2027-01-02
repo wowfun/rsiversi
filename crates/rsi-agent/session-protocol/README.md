@@ -1087,3 +1087,5 @@ nonempty placeholder to satisfy the durable message contract. Clients
 receive the code independently of detail availability. A non-owner's
 projection copies the terminal identity, category and any completed media
 without copying the original message.
+
+Recorded references may address any ancestor admitted by the [Store interval contract](../store-protocol/README.md). The service checks the exact Fact and its recorded descriptor before releasing CAS text.

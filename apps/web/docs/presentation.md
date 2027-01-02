@@ -5611,3 +5611,5 @@ The code preview offers Edit for complete writable local UTF-8 files. Save
 replaces Copy while editing. The tab marks unsaved text with a six-pixel dot
 and an accessible label. Disk changes require an explicit overwrite choice.
 An unsaved file keeps its text on permission loss and prompts before closing.
+
+Delete is a destructive action on eligible roots. Confirm any unsaved local edits first. Cancel preserves the open conversation. Remote retirement leaves any unsaved text available to copy in read-only mode.
