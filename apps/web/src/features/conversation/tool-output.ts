@@ -132,6 +132,38 @@ function record(value: unknown): Record<string, unknown> | undefined {
 import {inlineImages,recordedImages,type RecordedImage} from "./inline-images.ts";
 
 /** Build a settled result on disclosure. All content comes from the recorded call. */
+function imageLabel(source:string) {
+  return source.startsWith("sha256:") ? t("tool.conversationImage") : source;
+}
+
+function previewSearchImage(parent:HTMLElement, item:unknown) {
+  const image = record(item);
+  if (typeof image?.url !== "string") return;
+  let url:URL;
+  try { url = new URL(image.url); } catch { return; }
+  if (!["https:","http:"].includes(url.protocol) || url.username || url.password) return;
+  const doc = parent.ownerDocument;
+  const row = doc.createElement("figure");
+  row.className = "rsi-search-image";
+  const caption = doc.createElement("figcaption");
+  const alt = typeof image.alt === "string" ? image.alt : "";
+  caption.textContent = alt ? alt + " · " + url.host : url.host;
+  const button = doc.createElement("button");
+  button.type = "button";
+  button.className = "rsi-btn";
+  button.textContent = t("tool.loadPreview");
+  button.onclick = () => {
+    const img = doc.createElement("img");
+    img.alt = alt;
+    img.referrerPolicy = "no-referrer";
+    img.onerror = () => { img.replaceWith(button); button.textContent = t("tool.retryPreview"); };
+    button.replaceWith(img);
+    img.src = url.href;
+  };
+  row.append(caption,button);
+  parent.append(row);
+}
+
 export function renderToolOutput(
   doc: Document,
   entry: Pick<ConversationEntry, "toolName" | "toolMeta" | "toolResult" | "isError" | "text">,
@@ -294,8 +326,10 @@ export function renderToolOutput(
     }
     case "web_fetch":
     case "web_search": {
-      if (value?.version !== 1 || !Array.isArray(value.sources)) break;
-      if (typeof value.request === "string") text("strong", value.request);
+      if (value?.version !== 2 || !Array.isArray(value.sources) || value.sources.length > 10 ||
+          value.operation !== (entry.toolName === "web_search" ? "search" : "fetch")) break;
+      if (typeof value.request === "string" && value.request) text("strong", value.request);
+      else if (typeof value.image_source === "string") text("strong",imageLabel(value.image_source));
       for (const item of value.sources) {
         const source = record(item);
         if (typeof source?.url !== "string") continue;
@@ -311,6 +345,7 @@ export function renderToolOutput(
           section.append(link);
         } else text("strong", title, section);
         if (typeof source.text === "string" && source.text) text("p", source.text, section);
+        if (entry.toolName === "web_search") previewSearchImage(section,source.image);
         body.append(section);
       }
       if (value.truncated || value.omitted) text("p", t("tool.sourcesIncomplete"));
@@ -555,7 +590,7 @@ export function createToolDisclosure(
   const relative = file && files ? workspaceRelative(file, files.root) : undefined;
   const url = meta?.url && sanitizeLinkHref(meta.url);
   let summaryText = meta?.description ?? (isShellTool ? firstCommandLine(meta?.command)
-    : relative ?? file ?? meta?.pattern ?? meta?.query ?? meta?.url ?? (activity === "call" ? name : undefined));
+    : relative ?? file ?? meta?.pattern ?? meta?.query ?? (meta?.imageSource ? imageLabel(meta.imageSource) : undefined) ?? meta?.url ?? (activity === "call" ? name : undefined));
 
   if (name === "ask_user" && !phase && !entry.isError && !entry.toolResult?.is_error && Array.isArray(value?.answers)) {
     titleText = t("tool.question.reply");

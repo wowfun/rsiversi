@@ -173,7 +173,9 @@ fn tool_images_follow_each_target_without_changing_facts_checkpoint_or_fork() {
         assert!(
             matches!(&content[1], MessageContent::Text {text} if text.contains(&"a".repeat(64)) && text.contains("120 bytes"))
         );
-        assert!(matches!(&content[2], MessageContent::Text {text} if text=="after"));
+        assert!(
+            matches!(&content[2], MessageContent::Text {text} if text==&format!("after\n[image id: sha256:{}]", "a".repeat(64)))
+        );
         assert_eq!(state.checkpoint().unwrap(), checkpoint);
     }
     assert_eq!(

@@ -15,6 +15,7 @@ rsi-credentials-protocol = { path = "../../rsi-credentials/protocol" }
 rsi-settings-protocol = { path = "../../rsi-settings/protocol" }
 rsi-meta = { path = "../../rsi-meta/core" }
 async-trait.workspace = true
+base64.workspace = true
 brotli-decompressor.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true

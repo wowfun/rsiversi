@@ -35,6 +35,18 @@ async fn call(
     name: &str,
     arguments: serde_json::Value,
 ) -> Arc<rsi_tools_protocol::ToolResult> {
+    call_with_extensions(pin, host, root, id, name, arguments, Default::default()).await
+}
+
+async fn call_with_extensions(
+    pin: &rsi_agent_composition_protocol::AgentCompositionPin,
+    host: &rsi_host::RunningHost,
+    root: &Path,
+    id: &str,
+    name: &str,
+    arguments: serde_json::Value,
+    extensions: rsi_tools_protocol::ToolExecutionExtensions,
+) -> Arc<rsi_tools_protocol::ToolResult> {
     pin.tools()
         .prepare(
             rsi_tools_protocol::ToolInvocation::new(
@@ -57,7 +69,7 @@ async fn call(
             },
             sandbox: host.lookup_local::<rsi_sandbox::SandboxContract>().unwrap(),
             job_scope: None,
-            extensions: rsi_tools_protocol::ToolExecutionExtensions::default(),
+            extensions,
         })
         .await
         .unwrap()
@@ -358,7 +370,7 @@ async fn live_public_retrieval_uses_actual_checked_dns_pinning_and_html_extracti
 }
 
 #[tokio::test]
-#[ignore = "explicit opt-in to two paid DeepSeek Web API requests with an isolated retrieval credential"]
+#[ignore = "explicit opt-in to paid DeepSeek Web API requests with an isolated retrieval credential"]
 async fn live_deepseek_retrieval() {
     use rsi_credentials_protocol::{CredentialsAdminContract, SecretValue};
     use rsi_retrieval::{RetrievalCredential, RetrievalResult};
@@ -403,14 +415,51 @@ async fn live_deepseek_retrieval() {
     let reference = RetrievalCredential::DeepSeek.reference();
     admin.set(&reference, secret).await.unwrap();
     let mut report = serde_json::Map::new();
-    for (tool, args) in [
-        (
+    let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default();
+    let queries = match std::env::var("RSI_LIVE_RETRIEVAL_IMAGES").as_deref() {
+        Ok("reverse") => {
+            use base64::Engine;
+            // Synthetic red square. Never upload an operator file for this check.
+            let png=base64::engine::general_purpose::STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAMAAAADACAMAAABlApw1AAAABlBMVEXu+//xMiQNvQ3HAAAAg0lEQVR42u3PAQ0AAAgDoNu/tDF0HzQgAQAAAAAAAArNDQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYFvAQAAAAAAAOixCt83Ul4w6OIAAAAASUVORK5CYII=").unwrap();
+            let media = host
+                .lookup_local::<rsi_media_protocol::MediaContract>()
+                .unwrap();
+            let image = media.import_image(png.into()).await.unwrap().descriptor();
+            let source = format!("sha256:{}", image.sha256());
+            extensions = extensions
+                .with(Arc::new(rsi_tools_protocol::PreparedStepMedia::new(
+                    media,
+                    vec![image],
+                )))
+                .unwrap();
+            vec![(
+                "reverse_search",
+                "web_search",
+                json!({"type":"image","max_results":1,"image":{"source":source,"region":{"x_min":0.05,"x_max":0.95,"y_min":0.05,"y_max":0.95}}}),
+            )]
+        }
+        Ok("1") => vec![(
+            "image_search",
             "web_search",
-            json!({"query":"IANA example domains","max_results":1}),
-        ),
-        ("web_fetch", json!({"url":"https://example.com/"})),
-    ] {
-        let result = call(&pin, &host, &root, tool, tool, args).await;
+            json!({"query":"red kite flying","type":"image","max_results":1}),
+        )],
+        _ => vec![
+            (
+                "web_search",
+                "web_search",
+                json!({"query":"IANA example domains","max_results":1}),
+            ),
+            (
+                "web_fetch",
+                "web_fetch",
+                json!({"url":"https://example.com/"}),
+            ),
+        ],
+    };
+    for (id, tool, args) in queries {
+        let images = args["type"] == "image";
+        let result =
+            call_with_extensions(&pin, &host, &root, id, tool, args, extensions.clone()).await;
         let outcome = if result.is_error {
             let error = RetrievalError::deserialize(&result.value["error"]).unwrap();
             json!({"ok":false,"error":error})
@@ -418,13 +467,16 @@ async fn live_deepseek_retrieval() {
             let result = RetrievalResult::deserialize(&result.value).unwrap();
             result.validate().unwrap();
             let count = result.sources.len();
-            let useful = result
-                .sources
-                .iter()
-                .any(|source| !source.text.trim().is_empty());
+            let useful = result.sources.iter().any(|source| {
+                if images {
+                    source.image.is_some()
+                } else {
+                    !source.text.trim().is_empty()
+                }
+            });
             json!({"ok":useful,"sources":count,"truncated":result.truncated})
         };
-        report.insert(tool.into(), outcome);
+        report.insert(id.into(), outcome);
     }
     assert!(admin.unset(&reference).await.unwrap());
     drop((pin, admin));

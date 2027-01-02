@@ -23,7 +23,7 @@ fn facts() -> (Entry, SessionFact, SessionFact) {
         },
     )
     .unwrap();
-    let result=SessionFact::new(5,1,SessionFactBody::ToolResult{turn_id:TurnId::new("turn").unwrap(),effect_id:EffectId::new("effect").unwrap(),identity,result:ToolResult::new(json!({"version":1,"operation":"search","request":"a question","sources":[{"url":"https://example.com","title":"<script>literal title</script>","text":"external <b>data</b>","published_at":null,"truncated":false}],"omitted":0,"truncated":false}),vec![],false).unwrap().into(),
+    let result=SessionFact::new(5,1,SessionFactBody::ToolResult{turn_id:TurnId::new("turn").unwrap(),effect_id:EffectId::new("effect").unwrap(),identity,result:ToolResult::new(json!({"version":2,"operation":"search","request":"a question","sources":[{"url":"https://example.com","title":"<script>literal title</script>","text":"external <b>data</b>","published_at":null,"truncated":false}],"omitted":0,"truncated":false}),vec![],false).unwrap().into(),
  conclusion: None,
 }).unwrap();
     (
@@ -95,7 +95,7 @@ fn source_projection_requires_exact_intent_request_operation_and_full_result_ide
                 2 => fields.is_error = true,
                 3 => fields.value["request"] = json!("different query"),
                 4 => fields.value["operation"] = json!("fetch"),
-                5 => fields.value["version"] = json!(2),
+                5 => fields.value["version"] = json!(1),
                 _ => fields.value["sources"][0]["url"] = json!("javascript:alert(1)"),
             }
             *result = rsi_tools_protocol::ToolResult::try_from(fields)

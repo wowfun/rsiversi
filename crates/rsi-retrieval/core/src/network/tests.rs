@@ -521,7 +521,7 @@ async fn credential_post_keeps_exact_body_and_never_follows_redirects() {
             address.port()
         ))
         .unwrap();
-        let response = send(&url, &[address], Some((key.clone(), bytes.clone())))
+        let response = send(&url, &[address], Some((key.clone(), bytes.clone().into())))
             .await
             .unwrap();
         if status.starts_with("200") {

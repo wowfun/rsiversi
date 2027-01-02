@@ -188,7 +188,7 @@ fn assert_checkpoint_contract(bytes: &[u8]) {
     let metadata_len = u32::from_le_bytes(bytes[prefix..prefix + 4].try_into().unwrap()) as usize;
     let metadata: serde_json::Value =
         serde_json::from_slice(&bytes[prefix + 4..prefix + 4 + metadata_len]).unwrap();
-    assert_eq!(metadata["builder"]["semantic_version"], "2.21.0");
+    assert_eq!(metadata["builder"]["semantic_version"], "2.22.0");
     let payload = &bytes[prefix + 4 + metadata_len..];
     let decoded: serde_json::Value = serde_json::from_slice(payload).unwrap();
     assert_eq!(decoded["version"], 28);

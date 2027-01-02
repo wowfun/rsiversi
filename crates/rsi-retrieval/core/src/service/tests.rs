@@ -136,7 +136,7 @@ fn exa_request_and_sources_preserve_real_highlights_without_generated_answers() 
         json!({"query":"rust ownership","type":"auto","numResults":5,"contents":{"highlights":{"highlightsPerUrl":1}}})
     );
     let response = json!({"results":[{"url":"https://example.com/a","title":"Source A","highlights":[" ","Exact provider highlight","ignored"],"publishedDate":"2026-09-16"},{"url":"https://example.com/b","highlights":[]},{"url":"https://example.com/c"}]});
-    let result = normalize_search(
+    let result = text_search(
         RetrievalCredential::Exa,
         "rust ownership".into(),
         5,
@@ -161,7 +161,7 @@ fn exa_request_and_sources_preserve_real_highlights_without_generated_answers() 
         json!({"url":"https://example.com/a","highlights":["界".repeat(9000)],"title":"x".repeat(2000)}),
     ];
     entries.extend((0..10).map(|_| json!({"url":"https://example.com/b","highlights":["useful"]})));
-    let result = normalize_search(
+    let result = text_search(
         RetrievalCredential::Exa,
         "query".into(),
         5,
@@ -179,7 +179,7 @@ fn exa_request_and_sources_preserve_real_highlights_without_generated_answers() 
         json!({"results":[{"url":"https://example.com","highlights":[42]}]}),
     ] {
         assert_eq!(
-            normalize_search(
+            text_search(
                 RetrievalCredential::Exa,
                 "x".into(),
                 5,
@@ -235,7 +235,7 @@ fn unusable_search_urls_do_not_hide_other_provider_sources() {
         {"highlights":["no URL"]},
         {"url":"https://example.com/b", "highlights":["valid last"]}
     ]});
-    let result = normalize_search(
+    let result = text_search(
         RetrievalCredential::Exa,
         "fixture".into(),
         10,
@@ -443,6 +443,29 @@ async fn provider_replacement_and_invalid_urls_cannot_trigger_network_or_key_res
         tasks: TaskTracker::new(),
     });
     let stop = CancellationToken::new();
+    for args in [
+        json!({"image":{"source":"sha256:missing"}}),
+        json!({"type":"image","query":"find kites"}),
+    ] {
+        assert_eq!(
+            service
+                .search_input(SearchProvider::Exa, &args, None, stop.clone())
+                .await,
+            Err(RetrievalError::UnsupportedImageSearch)
+        );
+    }
+    for args in [
+        json!({"type":"image"}),
+        json!({"image":{"source":"https://site.test","region":{"x_max":0}}}),
+        json!({"type":"web","image":{"source":"https://site.test"}}),
+    ] {
+        assert_eq!(
+            service
+                .search_input(SearchProvider::DeepSeek, &args, None, stop.clone())
+                .await,
+            Err(RetrievalError::InvalidInput)
+        );
+    }
     for url in [
         "http://localhost/",
         "http://10.10.0.1/",
@@ -483,4 +506,65 @@ async fn provider_replacement_and_invalid_urls_cannot_trigger_network_or_key_res
     );
     assert!(service.dns.dns.get().is_none());
     service.shutdown().await;
+}
+
+fn text_search(
+    provider: RetrievalCredential,
+    request: String,
+    maximum: u8,
+    text: &str,
+) -> Result<RetrievalResult> {
+    normalize_search(provider, request, maximum, text, false, None)
+}
+
+#[tokio::test]
+async fn image_requests_stream_the_original_png_and_release_the_shared_allowance() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use futures_util::StreamExt;
+    let a = RETRIEVAL_IMAGE_BYTES
+        .try_acquire_many(32 * 1024 * 1024)
+        .unwrap();
+    let b = RETRIEVAL_IMAGE_BYTES
+        .try_acquire_many(32 * 1024 * 1024)
+        .unwrap();
+    assert!(RETRIEVAL_IMAGE_BYTES.try_acquire().is_err());
+    drop(b);
+    let data = vec![171u8; 98_305];
+    let prefix =
+        br#"{"type":"image_to_image","image":{"region":{"x_min":0.25},"base64":""#.to_vec();
+    let chunks = image_stream(prefix, data.clone(), a)
+        .collect::<Vec<_>>()
+        .await;
+    let encoded = chunks
+        .into_iter()
+        .collect::<std::io::Result<Vec<_>>>()
+        .unwrap();
+    assert!(encoded.iter().all(|chunk| chunk.len() <= 64 * 1024));
+    let body: Value = serde_json::from_slice(&encoded.concat()).unwrap();
+    assert_eq!(body["image"]["region"]["x_min"], 0.25);
+    assert_eq!(
+        STANDARD
+            .decode(body["image"]["base64"].as_str().unwrap())
+            .unwrap(),
+        data
+    );
+    assert_eq!(RETRIEVAL_IMAGE_BYTES.available_permits(), 64 * 1024 * 1024);
+}
+
+#[test]
+fn offline_image_results_are_bound_to_the_original_source_and_exclude_unsafe_links() {
+    let source = format!("sha256:{}", "a".repeat(64));
+    let v=normalize_search(RetrievalCredential::DeepSeek,String::new(),10,r#"{"results":[
+      {"url":"https://site.test/a","title":"kites","date":null,"snippet":"","image":{"url":"https://images.test/a","thumbnail_url":"javascript:alert(0)","originurl":"https://site.test/original","image_alt":"a kite"}},
+      {"url":"https://site.test/b","title":"b","date":null,"snippet":"b","image":{"url":"data:text/plain,unsafe"}}
+    ]}"#,true,Some(source.clone())).unwrap();
+    v.validate().unwrap();
+    assert_eq!(v.version, 2);
+    assert_eq!(v.image_source.as_deref(), Some(source.as_str()));
+    assert_eq!(v.omitted, 1);
+    assert_eq!(v.sources.len(), 1);
+    let image = v.sources[0].image.as_ref().unwrap();
+    assert!(image.thumbnail_url.is_none());
+    assert_eq!(image.alt.as_deref(), Some("a kite"));
+    assert!(!serde_json::to_string(&v).unwrap().contains("base64"));
 }

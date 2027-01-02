@@ -47,7 +47,20 @@ fn resolve(
         ("web_search", RetrievalOperation::Search) => "query",
         _ => return Err(unavailable()),
     };
-    if arguments.get(field).and_then(serde_json::Value::as_str) != Some(&value.request) {
+    let image = arguments
+        .get("image")
+        .and_then(|i| i.get("source"))
+        .and_then(serde_json::Value::as_str);
+    let images = image.is_some()
+        || arguments.get("type").and_then(serde_json::Value::as_str) == Some("image");
+    if image != value.image_source.as_deref()
+        || value.sources.iter().any(|s| s.image.is_some() != images)
+        || arguments
+            .get(field)
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default()
+            != value.request
+    {
         return Err(unavailable());
     }
     Ok(value)
@@ -117,7 +130,16 @@ fn card(entry: &Entry, result: &RetrievalResult) -> UiView {
                 RetrievalOperation::Search => "Search query",
             }
             .into(),
-            value: result.request.clone(),
+            value: if result.request.is_empty() {
+                result
+                    .image_source
+                    .as_ref()
+                    .filter(|s| !s.starts_with("sha256:"))
+                    .cloned()
+                    .unwrap_or_else(|| "Image in this conversation".into())
+            } else {
+                result.request.clone()
+            },
         },
     ];
     if result.truncated {
@@ -147,6 +169,12 @@ fn card(entry: &Entry, result: &RetrievalResult) -> UiView {
             },
             value: source.url.clone(),
         });
+        if let Some(image) = &source.image {
+            elements.push(UiElement::Field {
+                label: image.alt.clone().unwrap_or_else(|| "Image".into()),
+                value: image.url.clone(),
+            });
+        }
         if let Some(date) = &source.published_at {
             elements.push(UiElement::Field {
                 label: "Published".into(),

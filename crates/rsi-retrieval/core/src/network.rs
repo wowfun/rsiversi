@@ -242,7 +242,7 @@ fn client(url: &Url, addresses: &[SocketAddr]) -> Result<Client, Error> {
 async fn send(
     url: &Url,
     addresses: &[SocketAddr],
-    post: Option<(HeaderValue, Vec<u8>)>,
+    post: Option<(HeaderValue, reqwest::Body)>,
 ) -> Result<Response, Error> {
     let client = client(url, addresses)?;
     let request = if let Some((key, body)) = post {
@@ -369,7 +369,7 @@ pub(crate) async fn fetch(value: Url, work: &Work) -> Result<Body, Error> {
 pub(crate) async fn post(
     endpoint: &'static str,
     key: HeaderValue,
-    bytes: Vec<u8>,
+    bytes: reqwest::Body,
     work: &Work,
 ) -> Result<Body, Error> {
     let url = parse_url(endpoint)?;

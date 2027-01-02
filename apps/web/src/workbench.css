@@ -16193,6 +16193,16 @@ p:has(> .rsi-md-image-line) { margin-block: 16px; }
   background: var(--rsi-danger-bg);
 }
 
+.rsi-search-image {
+  margin: 8px 0 16px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  overflow-wrap: anywhere;
+  & figcaption { color: var(--rsi-text-muted); }
+  & img { max-width: min(640px, 100%); max-height: 360px; border-radius: var(--rsi-radius-md); }
+}
+
 .rsi-recovered-edits {
   display:grid;
   width:min(420px, 90vw);

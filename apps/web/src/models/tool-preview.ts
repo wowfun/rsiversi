@@ -9,6 +9,7 @@ export interface ToolIntentMeta {
   pattern?: string;
   url?: string;
   query?: string;
+  imageSource?: string;
   target?: string;
   message?: string;
   command?: string;
@@ -62,6 +63,10 @@ export function toolIntentMeta(name:string, args:unknown):ToolIntentMeta | undef
   if (!field || !args || typeof args !== "object") return;
   const obj = args as Record<string, unknown>;
   const text = obj[sourceKey(field,name)] ?? (name === "file_read" || name === "read" ? obj.path : undefined);
+  if (name === "web_search" && !text) {
+    const source = (obj.image as {source?:unknown} | null)?.source;
+    if (typeof source === "string") return {imageSource:source};
+  }
   const meta:ToolIntentMeta = typeof text === "string" ? {[field]:text} : {};
   if ((name === "subagent" || name === "subagent_fork" || name === "send_message") &&
       typeof obj.message === "string") meta.message = obj.message;

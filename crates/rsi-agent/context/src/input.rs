@@ -209,7 +209,7 @@ fn input_message(
         (PreparedInputRole::User, _) => {
             let mut blocks = Vec::with_capacity(content.len());
             for (index, part) in content.iter().enumerate() {
-                blocks.push(match part {
+                let block = match part {
                     AgentMessageContent::Text { text } if text.is_empty() => continue,
                     AgentMessageContent::Text { text } => {
                         MessageContent::Text { text: text.clone() }
@@ -219,12 +219,16 @@ fn input_message(
                         local_execution,
                     },
                     AgentMessageContent::Image { media, .. } => {
-                        MessageContent::Image(media.descriptor())
+                        let descriptor = media.descriptor();
+                        blocks.push(super::image_handle(&descriptor));
+                        blocks.push(MessageContent::Image(descriptor));
+                        continue;
                     }
                     AgentMessageContent::Reference { reference } => MessageContent::Text {
                         text: reference.prompt_text(seq, offset + index),
                     },
-                });
+                };
+                blocks.push(block);
             }
             Message::user(blocks)
         }

@@ -1563,3 +1563,7 @@ A chat image resolves using the row's own Session and execution location.
 Disposal cancels outstanding reads and releases object URLs. Images on
 their own line may occupy up to 640 by 360 pixels with a separate caption.
 Collapsed Tool results may show local Media thumbnails.
+
+Recorded web_search v2 results show image metadata in direct and Program calls.
+A click on Load preview authorizes one external image with no referrer. No
+remote thumbnail is mounted on replay, expansion, or scroll.

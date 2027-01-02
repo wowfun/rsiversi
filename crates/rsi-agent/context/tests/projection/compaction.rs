@@ -69,7 +69,7 @@ fn runtime_context_is_remapped_or_removed_by_summary_and_checkpoint_replay() {
         assert_eq!(state.runtime_context(), Some("runtime snapshot"));
         let frozen = plan(&state);
         // A private cache encoding change must preserve durable summary eligibility.
-        assert_eq!(frozen.builder.semantic_version, "2.21.0");
+        assert_eq!(frozen.builder.semantic_version, "2.22.0");
         // A small recent tail retains the snapshot at index 1, which must move
         // to 0. A large tail makes both old messages eligible for summary.
         assert!(

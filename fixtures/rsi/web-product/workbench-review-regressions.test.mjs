@@ -33076,3 +33076,28 @@ test('Inline plots use the rendering Session, release URLs and cancel stale view
   assert.deepEqual(result.aborted,[true,true]);
   assert.deepEqual(result.blocks,[true,true]);
 });
+
+test('Offline image search cards load only on an explicit preview', async t=>{
+  const page=await conversationFixture(t);
+  const urls=[];
+  await page.route('https://image.example/**',route=>{urls.push(route.request().url());return route.abort();});
+  await page.evaluate(async()=>{
+    const {renderToolOutput}=await import('/document/assets/features/conversation/tool-output.js');
+    const result=renderToolOutput(document,{toolName:'web_search',text:'', toolResult:{value:{
+      version:2,operation:'search',request:'',image_source:'sha256:'+'a'.repeat(64),
+      sources:[{url:'https://example.org',title:'Example',image:{url:'https://image.example/a.png',alt:'A red kite'}}]
+    }}});
+    const dialog=document.createElement('dialog');
+    dialog.id='offline-card';
+    dialog.append(result);
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+  const card=page.locator('#offline-card');
+  assert.match(await card.innerText(),/Image in this conversation/);
+  assert.equal(await card.locator('img').count(),0);
+  if(process.env.RSI_WEB_REPORT) await page.screenshot({path:join(process.env.RSI_WEB_REPORT,'offline-card.png')});
+  assert.deepEqual(urls,[]);
+  await Promise.all([page.waitForRequest('https://image.example/a.png'),card.getByText('Load preview').click()]);
+  assert.deepEqual(urls,["https://image.example/a.png"]);
+});

@@ -1162,8 +1162,11 @@ impl ContextFold {
             }
             SessionFactBody::ImageOutput { turn_id, media, .. } => {
                 let descriptor = media.descriptor();
-                let message = Message::assistant(vec![MessageContent::Image(descriptor)])
-                    .map_err(|error| ContextError::Invalid(error.to_string()))?;
+                let message = Message::assistant(vec![
+                    image_handle(&descriptor),
+                    MessageContent::Image(descriptor),
+                ])
+                .map_err(|error| ContextError::Invalid(error.to_string()))?;
                 self.push_turn_message(turn_id, message)?;
             }
             SessionFactBody::TurnTerminal { turn_id, .. } => self.finish_turn(turn_id)?,
@@ -1555,15 +1558,29 @@ fn rejected_tool_message(
     .map_err(|error| ContextError::Invalid(error.to_string()))
 }
 
+fn image_handle(image: &rsi_media_protocol::MediaDescriptor) -> MessageContent {
+    MessageContent::Text {
+        text: format!("[image id: sha256:{}]", image.sha256()),
+    }
+}
+
 fn tool_message(call_id: &str, result: &ToolResult) -> Result<Message> {
     let mut content = Vec::with_capacity(result.content.len().max(1));
+    let mut handles = String::new();
     for item in &result.content {
         match item {
             ToolContent::Text { text } => {
                 content.push(MessageContent::Text { text: text.clone() });
             }
             ToolContent::Image { media } => {
-                content.push(MessageContent::Image(media.descriptor()));
+                let descriptor = media.descriptor();
+                use std::fmt::Write;
+                if !handles.is_empty() {
+                    handles.push('\n');
+                }
+                write!(handles, "[image id: sha256:{}]", descriptor.sha256())
+                    .expect("string writer");
+                content.push(MessageContent::Image(descriptor));
             }
         }
     }
@@ -1572,6 +1589,15 @@ fn tool_message(call_id: &str, result: &ToolResult) -> Result<Message> {
             text: serde_json::to_string(&result.value)
                 .map_err(|error| ContextError::Invalid(error.to_string()))?,
         });
+    }
+    // The last text slot is shared with spill attribution, even for 256 images.
+    if !handles.is_empty() {
+        if let Some(MessageContent::Text { text }) = content.last_mut() {
+            text.push('\n');
+            text.push_str(&handles);
+        } else {
+            content.push(MessageContent::Text { text: handles });
+        }
     }
     Message::tool_result(call_id, content, result.is_error)
         .map_err(|error| ContextError::Invalid(error.to_string()))

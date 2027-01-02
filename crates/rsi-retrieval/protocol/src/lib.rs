@@ -110,6 +110,8 @@ pub enum RetrievalError {
     Configuration,
     #[error("Web retrieval worker failed")]
     WorkerFailed,
+    #[error("This search provider does not support image search")]
+    UnsupportedImageSearch,
     #[error("Invalid retrieval arguments")]
     InvalidInput,
     #[error("URL is outside the public HTTP/S boundary")]
@@ -149,7 +151,22 @@ pub enum RetrievalOperation {
 /// Immutable attributed source. Text is always external data, never authority.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct RetrievedSourceImage {
+    pub url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thumbnail_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+}
+
+/// One attributed search or fetch result.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RetrievedSource {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image: Option<RetrievedSourceImage>,
     pub url: String,
     pub title: String,
     pub text: String,
@@ -164,19 +181,36 @@ pub struct RetrievalResult {
     pub operation: RetrievalOperation,
     /// Original fetch URL or search query, preserving the request's attribution.
     pub request: String,
+    /// Original public URL or locator-free digest. Never contains bytes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub image_source: Option<String>,
     pub sources: Vec<RetrievedSource>,
     /// Provider entries omitted because they have no safe URL or usable text.
     pub omitted: u32,
     pub truncated: bool,
 }
+/// Canonical model-visible image identity.
+pub fn image_digest(source: &str) -> Option<&str> {
+    source.strip_prefix("sha256:").filter(|s| {
+        s.len() == 64
+            && s.bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
 impl RetrievalResult {
+    /// Stored Tool value version.
+    pub const VERSION: u8 = 2;
     /// Validates bounded source data before historical projection.
     ///
     /// # Errors
     /// Rejects invalid versions, URLs, source counts, field sizes and inconsistent operations.
     pub fn validate(&self) -> Result<(), RetrievalError> {
-        if self.version != 1
-            || self.request.is_empty()
+        if self.version != Self::VERSION
+            || (self.request.trim().is_empty() && self.image_source.is_none())
+            || self.image_source.as_ref().is_some_and(|s| {
+                self.operation != RetrievalOperation::Search
+                    || (image_digest(s).is_none() && source_url(s).is_none())
+            })
             || self.request.len() > 8192
             || self.sources.len() > 10
             || self.omitted > 1024
@@ -190,7 +224,16 @@ impl RetrievalResult {
         let mut bytes = 0usize;
         for source in &self.sources {
             bytes += source.text.len();
-            if source_url(&source.url).is_none()
+            if source.image.as_ref().is_some_and(|i| {
+                self.operation != RetrievalOperation::Search
+                    || source_url(&i.url).is_none()
+                    || i.alt.as_ref().is_some_and(|a| a.len() > 1024)
+                    || i.thumbnail_url
+                        .iter()
+                        .chain(&i.origin_url)
+                        .any(|url| source_url(url).is_none())
+            }) || (self.image_source.is_some() && source.image.is_none())
+                || source_url(&source.url).is_none()
                 || source.title.len() > 1024
                 || source
                     .published_at

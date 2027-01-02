@@ -53,7 +53,7 @@ count and byte limits before updating the Turn or its derived metadata. Checkpoi
 unprepared claims separately from entered model history. A turn with no pending
 claims or tool batches omits the corresponding fields. An older private
 checkpoint is rebuilt from canonical Facts. Builder
-2.21.0 binds explicit prompt ownership, retained runtime-context positions,
+2.22.0 measures the image id text alongside each image before fitting. It binds explicit prompt ownership, retained runtime-context positions,
 latched pressure-gated Tool-result pruning and framed checkpoints.
 
 Each retained Turn records the last entered PluginContext Fact timestamp per

@@ -126,5 +126,19 @@ On Linux the ignored `live_deepseek_retrieval` integration test in
 requires `RSI_LIVE_RETRIEVAL_DEEPSEEK=1` and a separate
 `RSI_RETRIEVAL_DEEPSEEK_API_KEY` environment value. It uses a temporary
 Host and one paid call each for the query “IANA example domains” and
-`https://example.com/`. There is no model request. An optional
+`https://example.com/`. To exercise just one image request, use
+`RSI_LIVE_RETRIEVAL_IMAGES=1` for a text query or
+`RSI_LIVE_RETRIEVAL_IMAGES=reverse` for a synthetic PNG and normalized crop
+passed through local Media and a prepared Step. There is no model request. An optional
 `RSI_LIVE_RETRIEVAL_REPORT` path receives only redacted outcomes and counts.
+
+## Image search
+
+DeepSeek accepts one optional query and one optional image with normalized region
+bounds. A text-only image search needs a query. A source can be a public URL
+checked by the Fetch resolver, or a sha256 digest present in the producing
+request. For a digest the provider receives the full canonical PNG as streaming
+Base64 and the optional region. Concurrent image bodies share 64 MiB in addition
+to Media admission. Exa rejects image searches before reading credentials or media.
+RetrievalResult version 2 records the source identity and bounded result image
+metadata. History contains no image payload or network capability.

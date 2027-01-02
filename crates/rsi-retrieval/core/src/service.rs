@@ -55,6 +55,11 @@ enum Request {
 enum Api {
     Search(RetrievalCredential, u8),
     DeepSeekFetch(Url),
+    Images {
+        count: u8,
+        input: Option<QueryImage>,
+        media: Option<Arc<rsi_tools_protocol::PreparedStepMedia>>,
+    },
 }
 
 /// Settings-aware service. No request is made by configuration or history reads.
@@ -175,6 +180,52 @@ impl RetrievalService {
             .await
     }
 
+    pub(crate) async fn search_input(
+        self: &Arc<Self>,
+        provider: SearchProvider,
+        args: &Value,
+        media: Option<Arc<rsi_tools_protocol::PreparedStepMedia>>,
+        cancellation: CancellationToken,
+    ) -> Result<RetrievalResult> {
+        use serde::Deserialize;
+        let input = SearchInput::deserialize(args).map_err(|_| RetrievalError::InvalidInput)?;
+        let query = input.query.unwrap_or_default();
+        if input.image.is_none() && input.kind != Some(SearchKind::Image) {
+            return self
+                .search(provider, query, input.max_results, cancellation)
+                .await;
+        }
+        if provider == SearchProvider::Exa {
+            return Err(RetrievalError::UnsupportedImageSearch);
+        }
+        if provider != SearchProvider::DeepSeek || self.config()?.web_search != provider {
+            return Err(RetrievalError::ProviderChanged);
+        }
+        let count = input.max_results.unwrap_or(10);
+        if input.kind == Some(SearchKind::Web)
+            || query.len() > 8192
+            || (query.trim().is_empty() && input.image.is_none())
+            || !(1..=10).contains(&count)
+            || input
+                .image
+                .as_ref()
+                .and_then(|i| i.region.as_ref())
+                .is_some_and(|r| !r.valid())
+        {
+            return Err(RetrievalError::InvalidInput);
+        }
+        self.run(
+            Request::Api(Api::Images {
+                count,
+                input: input.image,
+                media,
+            }),
+            query,
+            cancellation,
+        )
+        .await
+    }
+
     async fn run(
         self: &Arc<Self>,
         target: Request,
@@ -226,7 +277,7 @@ impl RetrievalService {
             }
             Request::Api(api) => api,
         };
-        let (provider, endpoint, bytes) = api.prepare(&request);
+        let (provider, endpoint, payload) = api.prepare(&request);
         let key = self
             .credentials
             .resolve(&provider.reference())
@@ -242,6 +293,14 @@ impl RetrievalService {
         ))
         .map_err(|_| RetrievalError::MissingCredential)?;
         header.set_sensitive(true);
+        let bytes = match &api {
+            Api::Images {
+                input: Some(image),
+                media,
+                ..
+            } => image.body(payload, media.as_deref(), &work).await?,
+            _ => payload.into(),
+        };
         let body = network::post(endpoint, header, bytes, &work).await?;
         let media = body.media.split(';').next().unwrap_or_default().trim();
         if media != "application/json" && !media.ends_with("+json") {
@@ -269,12 +328,14 @@ fn fetched(
     truncated: bool,
 ) -> RetrievalResult {
     RetrievalResult {
-        version: 1,
+        version: RetrievalResult::VERSION,
+        image_source: None,
         operation: RetrievalOperation::Fetch,
         request,
         omitted: 0,
         truncated,
         sources: vec![RetrievedSource {
+            image: None,
             url,
             title,
             text,
@@ -297,6 +358,17 @@ impl Api {
                 "https://api.deepseek.com/v1/tools/search",
                 json!({"query":query,"count":maximum,"need_content":false}),
             ),
+            Self::Images { count, input, .. } => {
+                let mut payload = json!({"type":if input.is_some() {"image_to_image"}else{"text_to_image"},"count":count,"need_content":false});
+                if !query.is_empty() {
+                    payload["query"] = json!(query);
+                }
+                (
+                    RetrievalCredential::DeepSeek,
+                    "https://api.deepseek.com/v1/tools/search",
+                    payload,
+                )
+            }
             Self::DeepSeekFetch(url) => (
                 RetrievalCredential::DeepSeek,
                 "https://api.deepseek.com/v1/tools/fetch",
@@ -312,7 +384,17 @@ impl Api {
 
     fn normalize(self, request: String, text: &str) -> Result<RetrievalResult> {
         match self {
-            Self::Search(provider, maximum) => normalize_search(provider, request, maximum, text),
+            Self::Images { count, input, .. } => normalize_search(
+                RetrievalCredential::DeepSeek,
+                request,
+                count,
+                text,
+                true,
+                input.map(|i| i.source),
+            ),
+            Self::Search(provider, maximum) => {
+                normalize_search(provider, request, maximum, text, false, None)
+            }
             Self::DeepSeekFetch(url) => {
                 #[derive(serde::Deserialize)]
                 struct Page {
@@ -350,6 +432,8 @@ fn normalize_search(
     request: String,
     maximum: u8,
     text: &str,
+    images: bool,
+    image_source: Option<String>,
 ) -> Result<RetrievalResult> {
     let value: Value = serde_json::from_str(text).map_err(|_| RetrievalError::Protocol)?;
     let results = value
@@ -358,7 +442,8 @@ fn normalize_search(
         .filter(|list| list.len() <= 1024)
         .ok_or(RetrievalError::Protocol)?;
     let mut result = RetrievalResult {
-        version: 1,
+        version: RetrievalResult::VERSION,
+        image_source,
         operation: RetrievalOperation::Search,
         request,
         sources: vec![],
@@ -408,7 +493,16 @@ fn normalize_search(
                 )
             }
         };
-        let Some(highlight) = highlights else {
+        let image = if images {
+            let Some(image) = result_image(&entry["image"])? else {
+                result.omitted += 1;
+                continue;
+            };
+            Some(image)
+        } else {
+            None
+        };
+        let Some(highlight) = highlights.or(images.then_some("")) else {
             result.omitted += 1;
             continue;
         };
@@ -429,6 +523,7 @@ fn normalize_search(
         let text = clipped(highlight, 8 * 1024, &mut truncated);
         result.truncated |= truncated;
         result.sources.push(RetrievedSource {
+            image,
             url: url.into(),
             title,
             text,
@@ -441,3 +536,138 @@ fn normalize_search(
 
 #[cfg(test)]
 mod tests;
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SearchInput {
+    query: Option<String>,
+    max_results: Option<u8>,
+    #[serde(rename = "type")]
+    kind: Option<SearchKind>,
+    image: Option<QueryImage>,
+}
+
+#[derive(serde::Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum SearchKind {
+    Web,
+    Image,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct QueryImage {
+    source: String,
+    region: Option<Region>,
+}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields, default)]
+struct Region {
+    x_min: f64,
+    y_min: f64,
+    x_max: f64,
+    y_max: f64,
+}
+impl Default for Region {
+    fn default() -> Self {
+        Self {
+            x_min: 0.,
+            y_min: 0.,
+            x_max: 1.,
+            y_max: 1.,
+        }
+    }
+}
+impl Region {
+    fn valid(&self) -> bool {
+        self.x_min >= 0.
+            && self.y_min >= 0.
+            && self.x_min < self.x_max
+            && self.y_min < self.y_max
+            && self.x_max <= 1.
+            && self.y_max <= 1.
+    }
+}
+
+// One process-wide allowance across provider generations. The stream owns both
+// the reservation and the original Media bytes until completion or cancellation.
+static RETRIEVAL_IMAGE_BYTES: Semaphore = Semaphore::const_new(64 * 1024 * 1024);
+impl QueryImage {
+    async fn body(
+        &self,
+        mut prefix: Vec<u8>,
+        media: Option<&rsi_tools_protocol::PreparedStepMedia>,
+        work: &Work,
+    ) -> Result<reqwest::Body> {
+        prefix.pop(); // reopen the provider object, serialized by Api::prepare
+        prefix.extend_from_slice(b",\"image\":{");
+        if let Some(region) = &self.region {
+            prefix.extend_from_slice(b"\"region\":");
+            serde_json::to_writer(&mut prefix, region).map_err(|_| RetrievalError::InvalidInput)?;
+            prefix.push(b',');
+        }
+        let Some(digest) = crate::image_digest(&self.source) else {
+            let url = network::parse_url(&self.source)?;
+            work.dns.resolve_url(&url).await?;
+            prefix.extend_from_slice(b"\"url\":");
+            serde_json::to_writer(&mut prefix, url.as_str())
+                .map_err(|_| RetrievalError::InvalidInput)?;
+            prefix.extend_from_slice(b"}}");
+            return Ok(prefix.into());
+        };
+        let image = media
+            .and_then(|m| m.image(digest))
+            .ok_or(RetrievalError::InvalidInput)?;
+        let permit = RETRIEVAL_IMAGE_BYTES
+            .try_acquire_many(image.byte_len() as u32)
+            .map_err(|_| RetrievalError::Busy)?;
+        let bytes = image
+            .read()
+            .await
+            .map_err(|_| RetrievalError::InvalidInput)?
+            .bytes;
+        prefix.extend_from_slice(b"\"base64\":\"");
+        Ok(reqwest::Body::wrap_stream(image_stream(
+            prefix, bytes, permit,
+        )))
+    }
+}
+
+fn image_stream(
+    prefix: Vec<u8>,
+    bytes: impl AsRef<[u8]> + Send + 'static,
+    permit: tokio::sync::SemaphorePermit<'static>,
+) -> impl futures_util::Stream<Item = std::io::Result<Vec<u8>>> + Send {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use futures_util::{StreamExt, stream};
+    const CHUNK: usize = 3 * 16 * 1024;
+    let n = bytes.as_ref().len();
+    stream::once(async move { Ok(prefix) })
+        .chain(stream::iter((0..n).step_by(CHUNK)).map(move |start| {
+            let _hold = &permit;
+            Ok(STANDARD
+                .encode(&bytes.as_ref()[start..n.min(start + CHUNK)])
+                .into_bytes())
+        }))
+        .chain(stream::once(async { Ok(b"\"}}".to_vec()) }))
+}
+
+fn result_image(value: &Value) -> Result<Option<crate::RetrievedSourceImage>> {
+    let fields = value.as_object().ok_or(RetrievalError::Protocol)?;
+    let field = |name: &str| match fields.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok((!s.is_empty()).then_some(s.as_str())),
+        _ => Err(RetrievalError::Protocol),
+    };
+    let safe = |s: &&str| source_url(s).is_some();
+    let origin = field("originurl")?.filter(safe);
+    let Some(url) = field("url")?.filter(safe).or(origin) else {
+        return Ok(None);
+    };
+    Ok(Some(crate::RetrievedSourceImage {
+        url: url.into(),
+        origin_url: origin.filter(|s| *s != url).map(str::to_owned),
+        thumbnail_url: field("thumbnail_url")?.filter(safe).map(str::to_owned),
+        alt: field("image_alt")?.map(|s| s[..s.floor_char_boundary(1024)].to_owned()),
+    }))
+}
