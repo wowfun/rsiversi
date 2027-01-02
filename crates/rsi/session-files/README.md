@@ -202,6 +202,11 @@ dispatched, the registration drains the worker and keeps the Session and
 execution leases, job slot and scratch through settlement. Only the worker
 can report a pre-publication cancellation. A completed change wakes local
 watchers even when its caller has disconnected or lost access.
+Mutations serialize by canonical workspace and normalized destination, taking
+both rename endpoints in stable lock order. Replacement on Unix stages privately,
+applies the existing permissions before sync and checks the requested version
+again immediately before rename. New files use 0644 filtered by umask.
+An external writer can still race the final check and rename.
 For regular files, create and write close the staged handle before
 publishing or unlinking its temporary name, including on cancellation and
 write failure. Once the final entry has been created, renamed or removed, a failed parent sync or receipt stamp returns `OutcomeUnknown`.

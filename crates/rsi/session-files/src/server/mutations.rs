@@ -15,8 +15,32 @@ use rsi_files_native_fs::{
     open_absolute_directory_no_follow, open_relative_directory_no_follow,
     open_relative_file_no_follow, remove_child_tree_no_follow, stamp_version,
 };
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, Weak},
+};
 use std::{ffi::OsStr, io::Write as _, path::Path};
 use tokio_util::sync::CancellationToken;
+
+// Blocking workers hold at most two entries. Never wait under the table lock.
+type DestinationWriteTable = BTreeMap<PathBuf, Weak<Mutex<()>>>;
+fn destination(root: &Path, path: &str) -> Arc<Mutex<()>> {
+    static WRITERS: Mutex<DestinationWriteTable> = Mutex::new(BTreeMap::new());
+    let key = root.join(path);
+    #[cfg(windows)]
+    let key = PathBuf::from(key.to_string_lossy().to_lowercase());
+    let mut writers = WRITERS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    writers.retain(|_, w| w.strong_count() > 0);
+    let entry = writers.entry(key).or_default();
+    entry.upgrade().unwrap_or_else(|| {
+        let lock = Arc::new(Mutex::new(()));
+        *entry = Arc::downgrade(&lock);
+        lock
+    })
+}
 
 fn decode_bounded_base64(encoded: &str) -> std::result::Result<Vec<u8>, FilesMutationError> {
     rsi_counters::observe!(Encoding);
@@ -133,6 +157,7 @@ impl Drop for StagedTempGuard<'_> {
 fn stage_file<'a>(
     parent: &'a Directory,
     content: &[u8],
+    permissions: Option<std::fs::Permissions>,
     cancel: &CancellationToken,
 ) -> Result<StagedTempGuard<'a>, FilesMutationError> {
     let mut nonce = [0_u8; 16];
@@ -145,8 +170,13 @@ fn stage_file<'a>(
         tmp_name: format!(".rsi-tmp-{}", hex::encode(nonce)),
         armed: false,
     };
-    let mut staged = create_relative_workspace_file_no_follow(parent, Path::new(&guard.tmp_name))
-        .map_err(|error| map_io_error(&error))?;
+    let create = if permissions.is_some() {
+        rsi_files_native_fs::create_relative_private_file_no_follow
+    } else {
+        create_relative_workspace_file_no_follow
+    };
+    let mut staged =
+        create(parent, Path::new(&guard.tmp_name)).map_err(|error| map_io_error(&error))?;
     guard.armed = true;
     for chunk in content.chunks(128 * 1024) {
         if cancel.is_cancelled() {
@@ -154,6 +184,11 @@ fn stage_file<'a>(
         }
         staged
             .write_all(chunk)
+            .map_err(|error| map_io_error(&error))?;
+    }
+    if let Some(mode) = permissions {
+        staged
+            .set_permissions(mode)
             .map_err(|error| map_io_error(&error))?;
     }
     staged.sync_all().map_err(|error| map_io_error(&error))?;
@@ -165,15 +200,66 @@ fn stage_and_publish_file(
     leaf: &str,
     content: &[u8],
     replace: bool,
+    expected: Option<&str>,
     cancel: &CancellationToken,
 ) -> std::result::Result<String, FilesMutationError> {
     if cancel.is_cancelled() {
         return Err(FilesMutationError::Cancelled);
     }
-    let mut guard = stage_file(parent, content, cancel)?;
+    let permissions = if replace {
+        match parent.child_kind(Path::new(leaf)) {
+            Ok(EntryKind::Link) => return Err(FilesMutationError::SymlinkRejected),
+            Ok(EntryKind::Directory | EntryKind::Other) => {
+                return Err(FilesMutationError::NotRegularFile);
+            }
+            Ok(EntryKind::File) => {
+                #[cfg(unix)]
+                {
+                    let file = open_relative_file_no_follow(parent, Path::new(leaf))
+                        .map_err(|error| map_io_error(&error))?;
+                    Some(
+                        file.metadata()
+                            .map_err(|error| map_io_error(&error))?
+                            .permissions(),
+                    )
+                }
+                #[cfg(not(unix))]
+                None
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if expected.is_some() {
+                    return Err(FilesMutationError::VersionMismatch {
+                        current_version: None,
+                    });
+                }
+                None
+            }
+            Err(e) => return Err(map_io_error(&e)),
+        }
+    } else {
+        None
+    };
+    let mut guard = stage_file(parent, content, permissions, cancel)?;
 
     if cancel.is_cancelled() {
         return Err(FilesMutationError::Cancelled);
+    }
+    if let Some(expected) = expected {
+        let file = open_relative_file_no_follow(parent, Path::new(leaf)).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                FilesMutationError::VersionMismatch {
+                    current_version: None,
+                }
+            } else {
+                map_io_error(&error)
+            }
+        })?;
+        let current_version = stamp_version(&file_stamp(&file).map_err(|e| map_io_error(&e))?);
+        if current_version != expected {
+            return Err(FilesMutationError::VersionMismatch {
+                current_version: Some(current_version),
+            });
+        }
     }
     let moved = parent
         .move_workspace_child(
@@ -195,6 +281,10 @@ pub(crate) fn execute_create(
     cancel: &CancellationToken,
 ) -> std::result::Result<FileMutationReceipt, FilesMutationError> {
     validate_create_request(&request)?;
+    let writer = destination(root_path, &request.path);
+    let _held = writer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (parent_segments, leaf) = entry_parts(&request.path);
     let content = match &request.content_base64 {
         Some(encoded) => decode_bounded_base64(encoded)?,
@@ -222,7 +312,7 @@ pub(crate) fn execute_create(
             })
         }
         CreateEntryKind::File => {
-            let version = stage_and_publish_file(&parent, leaf, &content, false, cancel)?;
+            let version = stage_and_publish_file(&parent, leaf, &content, false, None, cancel)?;
             Ok(FileMutationReceipt {
                 path: request.path,
                 kind: CreateEntryKind::File,
@@ -239,39 +329,22 @@ pub(crate) fn execute_write(
     cancel: &CancellationToken,
 ) -> std::result::Result<FileMutationReceipt, FilesMutationError> {
     validate_write_request(&request)?;
+    let writer = destination(root_path, &request.path);
+    let _held = writer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (parent_segments, leaf) = entry_parts(&request.path);
     let content = decode_bounded_base64(&request.content_base64)?;
     let root = open_workspace_root(root_path)?;
     let parent = descend_parent_dir(root, parent_segments, request.create_parents, cancel)?;
-    match parent.child_kind(Path::new(leaf)) {
-        Ok(EntryKind::Link) => return Err(FilesMutationError::SymlinkRejected),
-        Ok(EntryKind::Directory | EntryKind::Other) => {
-            return Err(FilesMutationError::NotRegularFile);
-        }
-        Ok(EntryKind::File) => {
-            if let Some(expected) = &request.expected_version {
-                let current_file = open_relative_file_no_follow(&parent, Path::new(leaf))
-                    .map_err(|error| map_io_error(&error))?;
-                let current_version = stamp_version(
-                    &file_stamp(&current_file).map_err(|error| map_io_error(&error))?,
-                );
-                if &current_version != expected {
-                    return Err(FilesMutationError::VersionMismatch {
-                        current_version: Some(current_version),
-                    });
-                }
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            if request.expected_version.is_some() {
-                return Err(FilesMutationError::VersionMismatch {
-                    current_version: None,
-                });
-            }
-        }
-        Err(error) => return Err(map_io_error(&error)),
-    }
-    let version = stage_and_publish_file(&parent, leaf, &content, true, cancel)?;
+    let version = stage_and_publish_file(
+        &parent,
+        leaf,
+        &content,
+        true,
+        request.expected_version.as_deref(),
+        cancel,
+    )?;
     Ok(FileMutationReceipt {
         path: request.path,
         kind: CreateEntryKind::File,
@@ -286,6 +359,18 @@ pub(crate) fn execute_rename(
     cancel: &CancellationToken,
 ) -> std::result::Result<RenameEntryReceipt, FilesMutationError> {
     validate_rename_request(&request)?;
+    let from = destination(root_path, &request.from);
+    let to = destination(root_path, &request.to);
+    let mut locks = [&from, &to];
+    locks.sort_unstable_by_key(|lock| Arc::as_ptr(lock));
+    let _first = locks[0]
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _second = (!Arc::ptr_eq(&from, &to)).then(|| {
+        locks[1]
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    });
     let (from_parents, from_leaf) = entry_parts(&request.from);
     let (to_parents, to_leaf) = entry_parts(&request.to);
     let root = open_workspace_root(root_path)?;
@@ -343,6 +428,10 @@ pub(crate) fn execute_delete(
     cancel: &CancellationToken,
 ) -> std::result::Result<DeleteEntryReceipt, FilesMutationError> {
     validate_delete_request(&request)?;
+    let writer = destination(root_path, &request.path);
+    let _held = writer
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let (parent_segments, leaf) = entry_parts(&request.path);
     let root = open_workspace_root(root_path)?;
     let parent = descend_parent_dir(root, parent_segments, false, cancel)?;
@@ -380,6 +469,46 @@ pub(crate) fn execute_delete(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
+    #[test]
+    fn concurrent_replacements_preserve_mode_and_only_one_version_wins() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let path = root.join("script");
+        for mode in [0o755, 0o600] {
+            std::fs::write(&path, b"original").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+            let version = published_version(&std::fs::File::open(&path).unwrap()).unwrap();
+            let request = WriteFileRequest {
+                path: "script".into(),
+                expected_version: Some(version),
+                content_base64: "YWJj".into(),
+                create_parents: false,
+            };
+            let start = std::sync::Barrier::new(2);
+            let save = || {
+                start.wait();
+                execute_write(&root, request.clone(), &CancellationToken::new())
+            };
+            std::thread::scope(|s| {
+                let other = s.spawn(save);
+                let results = [save(), other.join().unwrap()];
+                assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1);
+                assert!(
+                    results
+                        .iter()
+                        .any(|r| matches!(r, Err(FilesMutationError::VersionMismatch { .. })))
+                );
+            });
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                mode
+            );
+            assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        }
+    }
+
     #[test]
     fn cancellation_at_the_first_write_removes_the_staged_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -391,7 +520,7 @@ mod tests {
         let cancel = CancellationToken::new();
         cancel.cancel();
         assert!(matches!(
-            stage_file(&parent, b"partial", &cancel),
+            stage_file(&parent, b"partial", None, &cancel),
             Err(FilesMutationError::Cancelled)
         ));
         assert!(std::fs::read_dir(root).unwrap().next().is_none());
