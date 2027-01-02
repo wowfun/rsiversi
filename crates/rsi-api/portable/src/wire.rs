@@ -44,11 +44,8 @@ pub(crate) async fn send_header(
     scratch: &ByteBudget,
     header: &Header,
 ) -> Result<()> {
-    let json = scratch.encode(header, MAXIMUM_HEADER_BYTES)?;
-    let reservation = scratch.reserve(json.len() + 1)?;
-    let mut frame = Vec::with_capacity(json.len() + 1);
-    frame.push(HEADER_TAG);
-    frame.extend_from_slice(json.as_bytes());
+    let (frame, reservation) =
+        scratch.encode_frame(&[HEADER_TAG], header, MAXIMUM_HEADER_BYTES + 1)?;
     port.send(Message::new(frame)).await?;
     drop(reservation);
     Ok(())

@@ -17,11 +17,13 @@ enum Behavior {
     Missing,
     Oversized,
     FailedTerminal,
+    InvalidModel,
 }
 #[derive(Debug)]
 struct Endpoint {
     behavior: Behavior,
-    calls: Arc<AtomicUsize>,
+    calls: AtomicUsize,
+    source_address: AtomicUsize,
 }
 #[async_trait]
 impl ServiceEndpoint for Endpoint {
@@ -63,7 +65,11 @@ impl ServiceEndpoint for Endpoint {
                 assert!(scope.is_none());
                 assert_eq!(presentation.reference.name, "panel");
                 assert!(presentation.epoch.starts_with("presentation"));
-                serde_json::to_vec(&model()).unwrap()
+                let mut model = model();
+                if matches!(self.behavior, Behavior::InvalidModel) {
+                    model.sources.push(model.sources[0].clone());
+                }
+                serde_json::to_vec(&model).unwrap()
             }
             Request::Invoke {
                 presentation,
@@ -85,13 +91,13 @@ impl ServiceEndpoint for Endpoint {
                 ..
             } => {
                 assert_eq!(name, "raw");
-                b"Portable source"
-                    .get(usize::try_from(offset).unwrap_or(usize::MAX)..)
-                    .unwrap_or_default()
-                    .iter()
-                    .take(maximum)
-                    .copied()
-                    .collect()
+                let data = b"Portable source"
+                    .get(usize::try_from(offset).unwrap()..)
+                    .unwrap();
+                let message = Message::new(&data[..maximum.min(data.len())]);
+                self.source_address
+                    .store(message.as_bytes().as_ptr().addr(), Ordering::Release);
+                return channel.send(message).await;
             }
         };
         if matches!(self.behavior, Behavior::Missing) {
@@ -173,14 +179,15 @@ async fn actual_portable_source_feeds_local_snapshots_actions_and_binary_windows
         serde_json::json!("application"),
     )
     .await;
-    let calls = Arc::new(AtomicUsize::new(0));
+    let endpoint = Arc::new(Endpoint {
+        behavior: Behavior::Valid,
+        calls: AtomicUsize::default(),
+        source_address: AtomicUsize::default(),
+    });
     let provider = apply(
         &runtime,
         "provider",
-        Provider(Arc::new(Endpoint {
-            behavior: Behavior::Valid,
-            calls: calls.clone(),
-        })),
+        Provider(endpoint.clone()),
         ConfigValue::Null,
     )
     .await;
@@ -205,20 +212,18 @@ async fn actual_portable_source_feeds_local_snapshots_actions_and_binary_windows
         first.model().model.standard_view.unwrap().title,
         "Portable model"
     );
+    let source = lease.source(first.revision(), "raw", 9, 6).await.unwrap();
+    assert_eq!(source.as_bytes(), b"source");
     assert_eq!(
-        lease
-            .source(first.revision(), "raw", 9, 6)
-            .await
-            .unwrap()
-            .as_bytes(),
-        b"source"
+        source.as_bytes().as_ptr().addr(),
+        endpoint.source_address.load(Ordering::Acquire)
     );
     let next = lease
         .invoke(&first.action("run").unwrap(), ActionInput::default())
         .await
         .unwrap();
     assert_eq!(next.revision(), 2);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(endpoint.calls.load(Ordering::SeqCst), 1);
     assert!(
         lease
             .invoke(&first.action("run").unwrap(), ActionInput::default())
@@ -238,6 +243,7 @@ async fn incomplete_oversized_duplicate_and_failed_terminal_models_never_publish
         Behavior::Missing,
         Behavior::Oversized,
         Behavior::FailedTerminal,
+        Behavior::InvalidModel,
     ] {
         let runtime = Runtime::default();
         apply(&runtime, "ui", UiFactory, ConfigValue::Null).await;
@@ -253,7 +259,8 @@ async fn incomplete_oversized_duplicate_and_failed_terminal_models_never_publish
             "provider",
             Provider(Arc::new(Endpoint {
                 behavior,
-                calls: Arc::new(AtomicUsize::new(0)),
+                calls: AtomicUsize::default(),
+                source_address: AtomicUsize::default(),
             })),
             ConfigValue::Null,
         )

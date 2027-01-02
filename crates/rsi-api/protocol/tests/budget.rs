@@ -198,6 +198,41 @@ impl Serialize for ChangingValue {
 }
 
 #[test]
+fn frame_charge_includes_the_tag_and_survives_the_stack_buffer_boundary() {
+    for prefix in [&[][..], &[0xa5], &[0, 0xff, 3]] {
+        for len in [0, 4093, 4094, 4095, 4096, 8195, 100_000] {
+            let value = "x".repeat(len);
+            let mut expected = prefix.to_vec();
+            serde_json::to_writer(&mut expected, &value).unwrap();
+            let size = expected.len();
+            let pool = ByteBudget::new(size).unwrap();
+
+            assert!(pool.encode_frame(prefix, &value, size - 1).is_err());
+            let other = pool.reserve(1).unwrap();
+            assert!(matches!(
+                pool.encode_frame(prefix, &value, size),
+                Err(ApiError::Capacity)
+            ));
+            assert_eq!(pool.used(), 1);
+            drop(other);
+
+            let (frame, reservation) = pool.encode_frame(prefix, &value, size).unwrap();
+            assert_eq!(&*frame, expected);
+            assert_eq!(pool.used(), size);
+            drop((frame, reservation));
+            assert_eq!(pool.used(), 0);
+        }
+    }
+    let pool = ByteBudget::new(1024).unwrap();
+    let value = ChangingValue(AtomicUsize::default());
+    assert!(pool.encode_frame(b"tag", &value, 2).is_err());
+    let (frame, _hold) = pool.encode_frame(b"tag", &value, 1024).unwrap();
+    assert_eq!(value.0.load(Ordering::SeqCst), 1);
+    assert_eq!(&*frame, br#"tag"a""#);
+    assert_eq!(pool.used(), frame.len());
+}
+
+#[test]
 fn encoding_is_single_pass_caps_working_capacity_and_preserves_exact_json_numbers() {
     let budget = ByteBudget::new(300).unwrap();
     let single_pass = ChangingValue(AtomicUsize::new(0));

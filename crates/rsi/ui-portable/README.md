@@ -23,9 +23,14 @@ The adapter registers no Session policy or runtime.
 Each request and JSON reply fits one 128 KiB message; a source reply is raw bytes
 within its requested maximum of 64 KiB. One reply must be followed by clean
 Portable completion. Missing, duplicate, capability-bearing, oversized or failed
-terminal replies are errors. A shared 64 MiB wire pool reserves before encoding,
-copying or retaining replies. Meta separately accounts queued Messages. These
-are encoded-byte bounds, not process RSS limits.
+terminal replies are errors. A shared 64 MiB wire pool admits encoded request
+storage through the send and covers the incoming window until decoding or
+handoff. Meta accounts separately for queued Messages. Move the request
+allocation into the Message and the source reply into the presentation’s
+reserved window. Decode a bounded model candidate after clean completion.
+[Snapshot publication](../ui-protocol/README.md) validates its contents
+and encoded size once, including the enclosing presentation. These limits
+cover encoded bytes and exclude allocator overhead.
 
 Retirement withdraws the Local contribution and drains its admitted work through
 the existing UI/Meta owners. Dropping an action waiter never cancels a dispatched

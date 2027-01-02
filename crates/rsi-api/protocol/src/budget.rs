@@ -99,7 +99,21 @@ impl ByteBudget {
         value: &T,
         maximum: usize,
     ) -> Result<RetainedBytes> {
-        ByteAccumulator::new(self, maximum)?.encode(value)
+        ByteAccumulator::new(self, maximum)?.encode(&[], value, ByteReceiver::finish_compact)
+    }
+    /// Encodes one transport frame. The byte maximum includes the prefix.
+    /// Hold the reservation until the transport takes ownership or the unsent frame drops.
+    pub fn encode_frame<T: Serialize + ?Sized>(
+        &self,
+        prefix: &[u8],
+        value: &T,
+        maximum: usize,
+    ) -> Result<(Box<[u8]>, ByteReservation)> {
+        ByteAccumulator::new(self, maximum)?.encode(prefix, value, |mut receiver| {
+            let frame = receiver.data.into_boxed_slice();
+            receiver.reservation.shrink(frame.len())?;
+            Ok((frame, receiver.reservation))
+        })
     }
 }
 
@@ -240,19 +254,12 @@ impl ByteReservation {
     }
     /// Copies within the admitted limit and transfers ownership to immutable bytes.
     pub fn copy(mut self, source: &[u8]) -> Result<RetainedBytes> {
-        if source.len() != self.bytes {
-            self.shrink(source.len())?;
+        self.shrink(source.len())?;
+        Ok(ByteReceiver {
+            data: source.to_vec(),
+            reservation: self,
         }
-        let data = source.to_vec();
-        let capacity = data.capacity();
-        Ok(RetainedBytes(
-            Bytes::from_owner(BufferOwner {
-                data,
-                _reservation: self,
-            }),
-            capacity,
-            None,
-        ))
+        .finish())
     }
     /// Moves a bounded allocation into this reservation without copying.
     ///
@@ -260,15 +267,11 @@ impl ByteReservation {
     /// another bounded producer. Its full capacity remains charged until the last owner drops.
     pub fn retain_vec(mut self, data: Vec<u8>) -> Result<RetainedBytes> {
         self.shrink(data.capacity())?;
-        let capacity = data.capacity();
-        Ok(RetainedBytes(
-            Bytes::from_owner(BufferOwner {
-                data,
-                _reservation: self,
-            }),
-            capacity,
-            None,
-        ))
+        Ok(ByteReceiver {
+            data,
+            reservation: self,
+        }
+        .finish())
     }
     /// Encodes in a single pass under the original reservation and retains the allocated capacity.
     pub fn encode<T: Serialize + ?Sized>(self, value: &T) -> Result<RetainedBytes> {
@@ -280,7 +283,7 @@ impl ByteReservation {
                 data: Vec::new(),
             },
         }
-        .encode(value)
+        .encode(&[], value, ByteReceiver::finish_compact)
     }
 }
 
@@ -411,14 +414,7 @@ impl ByteReceiver {
     /// Transfers storage without copying, retaining the complete allocated capacity.
     pub fn finish(self) -> RetainedBytes {
         let capacity = self.data.capacity();
-        RetainedBytes(
-            Bytes::from_owner(BufferOwner {
-                data: self.data,
-                _reservation: self.reservation,
-            }),
-            capacity,
-            None,
-        )
+        RetainedBytes(Bytes::from_owner(self), capacity, None)
     }
     /// Trims excessive slack before handing off a completed variable-length body.
     ///
@@ -454,11 +450,7 @@ impl Drop for ByteReservation {
     }
 }
 
-struct BufferOwner {
-    data: Vec<u8>,
-    _reservation: ByteReservation,
-}
-impl AsRef<[u8]> for BufferOwner {
+impl AsRef<[u8]> for ByteReceiver {
     fn as_ref(&self) -> &[u8] {
         &self.data
     }
@@ -578,7 +570,12 @@ struct Encoder {
 }
 
 impl ByteAccumulator {
-    fn encode<T: Serialize + ?Sized>(self, value: &T) -> Result<RetainedBytes> {
+    fn encode<T: Serialize + ?Sized, R>(
+        self,
+        prefix: &[u8],
+        value: &T,
+        finish: impl FnOnce(ByteReceiver) -> Result<R>,
+    ) -> Result<R> {
         let maximum = self.maximum;
         let mut encoder = Encoder {
             body: self,
@@ -591,22 +588,26 @@ impl ByteAccumulator {
             output: Some(&mut encoder),
         };
         rsi_counters::observe!(Serialization);
-        if let Err(error) = serde_json::to_writer(&mut sink, value) {
+        if let Err(error) = sink
+            .write_all(prefix)
+            .map_err(serde_json::Error::io)
+            .and_then(|()| serde_json::to_writer(&mut sink, value))
+        {
             return Err(encoder
                 .error
                 .unwrap_or_else(|| ApiError::Invalid(error.to_string())));
         }
         if encoder.body.receiver.data.is_empty() {
+            let receiver = &mut encoder.body.receiver;
             let len = encoder.pending.len();
-            let mut storage = encoder.body.receiver.reservation;
-            if storage.bytes < len {
-                storage.grow(len, len)?;
+            if receiver.reservation.bytes < len {
+                receiver.reservation.grow(len, len)?;
             }
-            storage.copy(&encoder.pending)
+            receiver.data = encoder.pending.to_vec();
         } else {
             encoder.body.append(&encoder.pending)?;
-            encoder.body.finish_compact()
         }
+        finish(encoder.body.receiver)
     }
 }
 

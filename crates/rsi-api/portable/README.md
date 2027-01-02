@@ -32,7 +32,9 @@ already narrowed client and receive a capability in that same generation. The
 helper installs ordinary deferred cleanup and early retirement observation before
 returning the grant; it does not construct another plugin graph or Runtime.
 
-The wire has closed, bounded headers and separate binary fragments. JSON data,
+The wire has closed, bounded headers and separate binary fragments. A header
+and its tag share one [frame allocation](../protocol/README.md) and one
+scratch charge through the send. JSON data,
 including domain errors, is never base64 encoded or copied into another JSON
 field. Fragments carry exact contiguous offsets and at most 64 KiB of payload.
 Request reception reserves the operation's input storage before allocation;

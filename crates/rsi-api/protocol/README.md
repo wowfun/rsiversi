@@ -96,6 +96,10 @@ without an allocation for every delimiter. A reservation covers
 growth in advance. Measured output admits each increase from the shared pool
 before allocating it. Pure JSON measurement stops at its supplied maximum
 without building an encoded payload or allocating an encoding buffer.
+For a transport that takes ownership, `ByteBudget::encode_frame` writes
+the optional prefix and JSON into one allocation. Its limit includes the
+prefix. The caller holds the returned reservation until the transport
+takes the exact-sized frame or drops the unsent bytes.
 A buffer from an owner cannot release its charge while a slice still references
 that allocation. Separate budgets express input, output and transport scratch
 ownership. Each allocation has one storage owner. An immutable binary window

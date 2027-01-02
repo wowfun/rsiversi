@@ -5,7 +5,7 @@
 
 use async_trait::async_trait;
 use futures_util::future::BoxFuture;
-use rsi_api_protocol::{ByteBudget, RetainedBytes};
+use rsi_api_protocol::{ByteBudget, ByteReservation};
 use rsi_meta::{
     ActivationPlan, Capability, ConfigValue, Context, ContractVersion, Message, MetaError,
     PluginFactory, PreparedActivation, Requirement,
@@ -58,12 +58,13 @@ impl PluginFactory for PortableUiFactory {
             scope: None,
             stop: tokio_util::sync::CancellationToken::new(),
         });
-        let bytes = adapter
-            .exchange(Request::Describe {}, portable::MAXIMUM_PACKET_BYTES)
-            .await
-            .map_err(activation)?;
-        let description: Description =
-            serde_json::from_slice(bytes.as_bytes()).map_err(|_| invalid())?;
+        let description: Description = {
+            let (bytes, _reservation) = adapter
+                .exchange(Request::Describe {}, portable::MAXIMUM_PACKET_BYTES)
+                .await
+                .map_err(activation)?;
+            serde_json::from_slice(&bytes).map_err(|_| invalid())?
+        };
         if description.surfaces.len() > rsi_ui::MAXIMUM_CONTRIBUTIONS
             || description.actions.len() > rsi_ui::MAXIMUM_CONTRIBUTIONS
         {
@@ -136,21 +137,24 @@ impl Adapter {
             Ok(self.clone())
         }
     }
-    async fn exchange(&self, request: Request, maximum: usize) -> rsi_ui::Result<RetainedBytes> {
+    async fn exchange(
+        &self,
+        request: Request,
+        maximum: usize,
+    ) -> rsi_ui::Result<(Vec<u8>, ByteReservation)> {
         if self.stop.is_cancelled() {
             return Err(UiError::Retired);
         }
-        let request = WIRE
-            .encode(&request, portable::MAXIMUM_PACKET_BYTES)
+        let (frame, outbound) = WIRE
+            .encode_frame(&[], &request, portable::MAXIMUM_PACKET_BYTES)
             .map_err(|_| protocol())?;
-        // The transient Message copy is reserved until Meta accepts its queue ownership.
-        let outbound = WIRE.reserve(request.len()).map_err(|_| UiError::Capacity)?;
-        let incoming = WIRE.reserve(maximum).map_err(|_| UiError::Capacity)?;
+        drop(request);
+        let mut incoming = WIRE.reserve(maximum).map_err(|_| UiError::Capacity)?;
         let mut call = self.capability.open().map_err(|_| protocol())?;
         let result = async {
             call.send(Message::from_parts(
-                request.as_bytes().to_vec(),
-                self.grant.iter().cloned().collect::<Vec<_>>(),
+                frame,
+                self.grant.iter().cloned().collect::<Box<[_]>>(),
             ))
             .await
             .map_err(|_| protocol())?;
@@ -161,15 +165,16 @@ impl Adapter {
                 .await
                 .map_err(|_| protocol())?
                 .ok_or_else(protocol)?;
-            if !message.capabilities().is_empty() || message.as_bytes().len() > maximum {
+            if !message.capabilities().is_empty() {
                 return Err(protocol());
             }
-            let (bytes, _) = message.into_parts();
-            let retained = incoming.retain_vec(bytes).map_err(|_| protocol())?;
+            incoming
+                .shrink(message.as_bytes().len())
+                .map_err(|_| protocol())?;
             if call.recv().await.map_err(|_| protocol())?.is_some() {
                 return Err(protocol());
             }
-            Ok(retained)
+            Ok((message.into_parts().0, incoming))
         }
         .await;
         if result.is_err() {
@@ -179,12 +184,10 @@ impl Adapter {
         result
     }
     async fn model_request(&self, request: Request) -> rsi_ui::Result<UiModel> {
-        let bytes = self
+        let (bytes, _reservation) = self
             .exchange(request, portable::MAXIMUM_PACKET_BYTES)
             .await?;
-        let model: UiModel = serde_json::from_slice(bytes.as_bytes()).map_err(|_| protocol())?;
-        model.validate()?;
-        Ok(model)
+        serde_json::from_slice(&bytes).map_err(|_| protocol())
     }
 }
 impl SurfaceRenderer for Adapter {
@@ -228,7 +231,7 @@ impl SurfaceRenderer for Adapter {
         let adapter = self.bound(target.context());
         Box::pin(async move {
             let adapter = adapter?;
-            let bytes = adapter
+            let (bytes, _reservation) = adapter
                 .exchange(
                     Request::Source {
                         scope: adapter.scope.clone(),
@@ -240,7 +243,7 @@ impl SurfaceRenderer for Adapter {
                     maximum,
                 )
                 .await?;
-            Ok(bytes.as_bytes().to_vec())
+            Ok(bytes)
         })
     }
 }
