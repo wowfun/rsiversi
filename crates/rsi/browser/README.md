@@ -168,7 +168,8 @@ The opt-in Session browser uses a typed Playwright session helper over the same
 restricted runtime. A Service owner retains one single-page, temporary-profile
 instance per immutable Local native Session binding. Operations and screenshot
 reads compare the caller's Header digest with the one on the retained Session
-authority. Automation and Session browsers share two slots, including opening and retiring scopes. Either the
+authority. Status and refusals expose a binding or page only for that same
+Header. Automation and Session browsers share two slots, including opening and retiring scopes. Either the
 Session-entry limit or the shared runtime limit returns `not_started/capacity`
 before launch; this known refusal is retryable. A fenced runtime instead retains
 its failure diagnostic. Actual process settlement releases capacity. Turn completion,
@@ -198,8 +199,7 @@ One independent native retirement owner settles both processes and bridge tasks.
 It retains native capacity until both receipts settle. Close waiters share its
 receipt. If that owner cannot establish settlement within
 30 seconds, the shared runtime is fenced; no replacement browser can reuse
-unproven capacity. A failed retirement removes its Session binding after the
-failure receipt, while the Process provider retains native cleanup responsibility.
+unproven capacity.
 
 BrowserId identifies one open instance; document_version changes on main document
 replacement or top-level URL change; starting an observation invalidates the old
@@ -238,8 +238,11 @@ the returned Media identity and dimensions. Explicit input, codec and admission
 rejections before publication refund the reservation. A successful but malformed
 Media receipt does not establish that nothing was published and keeps the charge.
 Tool results store MediaRef, while
-human snapshots expose Session-authorized bounded image sources. Image failure is
-explicit and does not rewrite an already completed page action. Media's retain-all
+human snapshots expose Session-authorized bounded image sources. A window
+resolves the displayed browser and image IDs against the current entry
+without building a status report. After the [Media read](../../rsi-media/README.md),
+a replacement image, retired entry or authority withdrawal prevents delivery.
+Image failure is explicit and does not rewrite an already completed page action. Media's retain-all
 durability remains authoritative; Session input limits apply on attachment/submission.
 
 Web and TUI present this contract through Session contributions: URL, structure,

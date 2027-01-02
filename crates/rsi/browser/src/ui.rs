@@ -132,23 +132,11 @@ impl SurfaceRenderer for Surface {
                 .lookup_local::<SessionBrowserContract>()
                 .ok_or(UiError::Retired)?;
             let authority = authority(target.context()).await?;
-            let result = owner
-                .call(
-                    authority.clone(),
-                    SessionOperation::Status {},
-                    CancellationToken::new(),
-                )
-                .await
-                .map_err(error)?;
-            let binding = result.binding.ok_or(UiError::Retired)?;
-            let media = result.screenshot.ok_or(UiError::Retired)?;
-            if name != format!("{}.{}.png", binding.browser_id, media.id()) {
-                return Err(UiError::Retired);
-            }
             owner
-                .screenshot_bytes(&authority, &binding, &media, offset, maximum)
+                .screenshot_bytes(&authority, &name, offset, maximum)
                 .await
-                .map_err(error)
+                .map_err(error)?
+                .ok_or(UiError::Retired)
         })
     }
 }
@@ -257,7 +245,7 @@ fn view(result: &SessionResult) -> UiView {
 fn model(result: &SessionResult) -> UiModel {
     let mut model = UiModel::standard(view(result));
     if let (Some(binding), Some(media)) = (&result.binding, &result.screenshot) {
-        let name = format!("{}.{}.png", binding.browser_id, media.id());
+        let name = binding.screenshot_source(media);
         model.sources.push(ModelSource {
             name: name.clone(),
             title: "Current browser screenshot".into(),

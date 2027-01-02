@@ -46,6 +46,11 @@ pub struct BrowserBinding {
     pub service_epoch: String,
     pub browser_id: String,
 }
+impl BrowserBinding {
+    pub(super) fn screenshot_source(&self, media: &MediaRef) -> String {
+        format!("{}.{}.png", self.browser_id, media.id())
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SessionOperation {
@@ -200,6 +205,11 @@ struct Entry {
     screenshot: Mutex<Option<MediaRef>>,
     snapshot: Mutex<Value>,
 }
+impl Entry {
+    fn matches(&self, authority: &SessionAuthority) -> bool {
+        self.authority.header().fingerprint() == authority.header().fingerprint()
+    }
+}
 #[derive(Debug)]
 pub struct SessionBrowser {
     epoch: String,
@@ -248,6 +258,13 @@ impl SessionBrowser {
             tasks: TaskTracker::new(),
         }))
     }
+    fn entry(&self, session: &SessionId) -> Option<Arc<Entry>> {
+        self.entries
+            .lock()
+            .expect("browser entries")
+            .get(session)
+            .cloned()
+    }
     fn report(&self, entry: Option<&Entry>, result: Value) -> SessionResult {
         let mut result = result;
         if let Some(entry) = entry
@@ -295,9 +312,13 @@ impl SessionBrowser {
             return Err("browser service retired".into());
         }
         if matches!(operation, SessionOperation::Status {}) {
-            let entries = self.entries.lock().expect("browser entries");
-            let entry = entries.get(authority.header().session_id());
-            return Ok(self.report(entry.map(Arc::as_ref),json!({"status":"completed","snapshot":entry.map(|e|e.snapshot.lock().expect("browser snapshot").clone())})));
+            let entry = self
+                .entry(authority.header().session_id())
+                .filter(|entry| entry.matches(&authority));
+            return Ok(match entry {
+                Some(entry) => self.report(Some(&entry), json!({"status":"completed"})),
+                None => self.report(None, json!({"status":"completed","snapshot":null})),
+            });
         }
         let stop = cancellation.child_token();
         let guard = stop.clone().drop_guard();
@@ -322,14 +343,14 @@ impl SessionBrowser {
         stop: CancellationToken,
     ) -> Result<SessionResult, String> {
         let session = authority.header().session_id().clone();
-        let header = authority.header().fingerprint();
         if let SessionOperation::Open { policy, url } = &operation {
             self.runtime.require_ready()?;
             let entry = {
                 let mut entries = self.entries.lock().expect("browser entries");
-                if entries.contains_key(&session) {
+                if let Some(entry) = entries.get(&session).cloned() {
+                    drop(entries);
                     return Ok(self.report(
-                        entries.get(&session).map(Arc::as_ref),
+                        entry.matches(&authority).then_some(&entry),
                         json!({"status":"not_started","reason":"already_open"}),
                     ));
                 }
@@ -430,17 +451,12 @@ impl SessionBrowser {
             }
         } else {
             let entry = self
-                .entries
-                .lock()
-                .expect("browser entries")
-                .get(&session)
-                .cloned()
+                .entry(&session)
                 .ok_or("browser closed; open a new instance")?;
-            if operation.binding() != Some(&entry.binding)
-                || entry.authority.header().fingerprint() != header
-            {
+            let current = entry.matches(&authority);
+            if !current || operation.binding() != Some(&entry.binding) {
                 return Ok(self.report(
-                    Some(&entry),
+                    current.then_some(&entry),
                     json!({"status":"not_started","reason":"stale_browser"}),
                 ));
             }
@@ -637,53 +653,53 @@ impl SessionBrowser {
         self.tasks.close();
         self.tasks.wait().await;
     }
-    /// # Errors
-    /// Rejects stale identity, withdrawal, invalid bounds and failed Media reads.
-    /// # Panics
-    /// Panics if an internal owner lock was poisoned by a prior panic.
-    pub async fn screenshot_bytes(
+    pub(super) async fn screenshot_bytes(
         &self,
         authority: &SessionAuthority,
-        binding: &BrowserBinding,
-        media: &MediaRef,
+        name: &str,
         offset: u64,
         maximum: usize,
-    ) -> Result<Vec<u8>, String> {
+    ) -> Result<Option<Vec<u8>>, String> {
         let _permission = authority.admit(ExecutionAdmissionKind::Scope)?;
-        let entry = self
-            .entries
+        let Some(entry) = self.entry(authority.header().session_id()).filter(|entry| {
+            !self.stop.is_cancelled() && entry.matches(authority) && !entry.stop.is_cancelled()
+        }) else {
+            return Ok(None);
+        };
+        let Some(media) = entry
+            .screenshot
             .lock()
-            .expect("browser entries")
-            .get(authority.header().session_id())
-            .cloned()
-            .ok_or("browser closed")?;
-        if entry.stop.is_cancelled()
-            || entry.authority.header().fingerprint() != authority.header().fingerprint()
-            || &entry.binding != binding
+            .expect("browser screenshot")
+            .clone()
+            .filter(|media| entry.binding.screenshot_source(media) == name)
+        else {
+            return Ok(None);
+        };
+        entry.authority.recheck()?;
+        let stored = self
+            .media
+            .read(&media)
+            .await
+            .map_err(|_| "screenshot bytes unavailable")?;
+        authority.recheck()?;
+        entry.authority.recheck()?;
+        if self.stop.is_cancelled()
+            || entry.stop.is_cancelled()
             || entry
                 .screenshot
                 .lock()
                 .expect("browser screenshot")
                 .as_ref()
-                != Some(media)
-            || maximum > 65536
+                != Some(&media)
         {
-            return Err("screenshot source expired".into());
-        }
-        entry.authority.recheck()?;
-        let stored = self
-            .media
-            .read(media)
-            .await
-            .map_err(|_| "screenshot bytes unavailable")?;
-        authority.recheck()?;
-        if entry.stop.is_cancelled() {
-            return Err("screenshot source expired".into());
+            return Ok(None);
         }
         let start = usize::try_from(offset)
             .map_err(|_| "invalid screenshot offset")?
             .min(stored.bytes.len());
-        Ok(stored.bytes[start..(start + maximum).min(stored.bytes.len())].to_vec())
+        Ok(Some(
+            stored.bytes[start..(start + maximum).min(stored.bytes.len())].to_vec(),
+        ))
     }
 }
 
@@ -856,7 +872,7 @@ mod tests {
     #[tokio::test]
     async fn failed_retirement_retains_the_binding_and_all_waiters_share_the_failure() {
         let (runtime, _permits) = crate::runtime::ownership_tests::full_ready_runtime();
-        let owner = SessionBrowser::new(runtime, Arc::new(UnusedMedia)).unwrap();
+        let owner = SessionBrowser::new(runtime, Arc::new(ReadOnlyMedia)).unwrap();
         let entry = test_entry();
         let session = entry.authority.header().session_id().clone();
         entry
@@ -882,11 +898,18 @@ mod tests {
     }
     #[cfg(unix)]
     fn test_authority(lease: Option<&rsi_execution::ExecutionLease>) -> SessionAuthority {
+        test_authority_at("/capacity-test", lease)
+    }
+    #[cfg(unix)]
+    fn test_authority_at(
+        root: &str,
+        lease: Option<&rsi_execution::ExecutionLease>,
+    ) -> SessionAuthority {
         let header = Arc::new(
             SessionHeader::new_local(
                 SessionId::new("capacity-caller").unwrap(),
                 1,
-                "/capacity-test",
+                root,
                 serde_json::from_value(json!("fixture")).unwrap(),
                 rsi_agent_session_protocol::FrozenAgentSettings::new(
                     "fixture",
@@ -916,10 +939,10 @@ mod tests {
     }
     #[cfg(unix)]
     #[derive(Debug)]
-    struct UnusedMedia;
+    struct ReadOnlyMedia;
     #[cfg(unix)]
     #[async_trait::async_trait]
-    impl Media for UnusedMedia {
+    impl Media for ReadOnlyMedia {
         async fn import_image_with_options(
             &self,
             _: bytes::Bytes,
@@ -929,16 +952,136 @@ mod tests {
         }
         async fn read(
             &self,
-            _: &MediaRef,
+            reference: &MediaRef,
         ) -> rsi_media_protocol::Result<rsi_media_protocol::StoredMedia> {
-            unreachable!()
+            tokio::task::yield_now().await;
+            Ok(rsi_media_protocol::StoredMedia {
+                reference: reference.clone(),
+                bytes: bytes::Bytes::from_static(&[0xab; 1024]),
+            })
         }
     }
+    #[cfg(unix)]
+    fn live_entry() -> (Arc<Entry>, rsi_execution::ExecutionLease) {
+        let gate = Arc::new(metadata::Gate {
+            maximum: Some(1),
+            ..metadata::Gate::default()
+        });
+        let lease = metadata::lease(rsi_execution::ExecutionLocation::Local, gate, 1);
+        let mut entry = test_entry();
+        Arc::get_mut(&mut entry).unwrap().authority = test_authority(Some(&lease));
+        entry.launch_settled.cancel();
+        *entry.screenshot.lock().unwrap() = Some(canonical_image());
+        *entry.snapshot.lock().unwrap() = json!({"page":"retained"});
+        entry.imported.store(1024, Ordering::SeqCst);
+        (entry, lease)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn only_matching_headers_receive_retained_browser_state() {
+        let (runtime, _permits) = crate::runtime::ownership_tests::full_ready_runtime();
+        let owner = SessionBrowser::new(runtime, Arc::new(ReadOnlyMedia)).unwrap();
+        let (entry, lease) = live_entry();
+        let other = test_authority_at("/other", Some(&lease));
+        owner
+            .entries
+            .lock()
+            .unwrap()
+            .insert(entry.authority.header().session_id().clone(), entry.clone());
+
+        for (operation, expected) in [
+            (
+                SessionOperation::Status {},
+                json!({"status":"completed","snapshot":null}),
+            ),
+            (
+                SessionOperation::Open {
+                    policy: SessionPolicy::PublicWeb {},
+                    url: "https://public.example/".into(),
+                },
+                json!({"status":"not_started","reason":"already_open"}),
+            ),
+            (
+                SessionOperation::Close {
+                    binding: entry.binding.clone(),
+                },
+                json!({"status":"not_started","reason":"stale_browser"}),
+            ),
+        ] {
+            let result = owner
+                .call(other.clone(), operation, CancellationToken::new())
+                .await
+                .unwrap();
+            assert_eq!(result.result, expected);
+            assert_eq!(result.state, "closed");
+            assert!(result.binding.is_none() && result.screenshot.is_none());
+            assert_eq!(result.imported_bytes, 0);
+        }
+        let result = owner
+            .call(
+                entry.authority.clone(),
+                SessionOperation::Status {},
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.result,
+            json!({"status":"completed","snapshot":{"page":"retained"}})
+        );
+        assert_eq!(result.binding.as_ref(), Some(&entry.binding));
+        assert_eq!(result.screenshot, Some(canonical_image()));
+        assert_eq!(result.imported_bytes, 1024);
+        owner.close().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn screenshot_window_requires_the_same_image_through_delivery() {
+        let (runtime, _permits) = crate::runtime::ownership_tests::full_ready_runtime();
+        let owner = SessionBrowser::new(runtime, Arc::new(ReadOnlyMedia)).unwrap();
+        let (entry, lease) = live_entry();
+        let authority = &entry.authority;
+        owner
+            .entries
+            .lock()
+            .unwrap()
+            .insert(authority.header().session_id().clone(), entry.clone());
+        let source = entry.binding.screenshot_source(&canonical_image());
+        let other = test_authority_at("/other", Some(&lease));
+        assert_eq!(
+            owner.screenshot_bytes(&other, &source, 0, 4).await.unwrap(),
+            None
+        );
+        assert_eq!(
+            owner
+                .screenshot_bytes(authority, "stale.png", 0, 4)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            owner
+                .screenshot_bytes(authority, &source, 1022, 4)
+                .await
+                .unwrap(),
+            Some(vec![0xab; 2])
+        );
+        let (result, ()) = tokio::join!(
+            biased;
+            owner.screenshot_bytes(authority, &source, 0, 4),
+            async { entry.screenshot.lock().unwrap().take(); }
+        );
+        assert_eq!(result.unwrap(), None);
+        owner.close().await;
+    }
+
     #[cfg(unix)]
     #[tokio::test(start_paused = true)]
     async fn watcher_ignores_scope_pressure_but_retires_on_grant_withdrawal() {
         let (runtime, _permits) = crate::runtime::ownership_tests::full_ready_runtime();
-        let owner = SessionBrowser::new(runtime, Arc::new(UnusedMedia)).unwrap();
+        let owner = SessionBrowser::new(runtime, Arc::new(ReadOnlyMedia)).unwrap();
         let gate = Arc::new(metadata::Gate {
             maximum: Some(1),
             ..metadata::Gate::default()
@@ -966,7 +1109,7 @@ mod tests {
     #[tokio::test]
     async fn shared_pool_capacity_returns_not_started_and_removes_the_unlaunched_session_entry() {
         let (runtime, _permits) = crate::runtime::ownership_tests::full_ready_runtime();
-        let owner = SessionBrowser::new(runtime, Arc::new(UnusedMedia)).unwrap();
+        let owner = SessionBrowser::new(runtime, Arc::new(ReadOnlyMedia)).unwrap();
         let authority = test_authority(None);
         let session = authority.header().session_id().clone();
         let result = owner
