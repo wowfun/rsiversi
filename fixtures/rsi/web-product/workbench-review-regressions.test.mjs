@@ -21753,6 +21753,19 @@ async function checkToolResults(page, locale) {
     assert.deepEqual(await numbered.locator('.rsi-line-number').allTextContents(), ['L9: ', 'L10: ']);
     assert.equal(await numbered.locator('pre').textContent(), 'L9: const example = "L3: text";\nL10: export {};');
     await close(15);
+    const fileRow = details(15).locator("summary");
+    const filename = fileRow.locator("[data-action=open-tool-file]");
+    await filename.waitFor();
+    assert(await filename.evaluate(button => {
+      const range = document.createRange();
+      range.selectNodeContents(button.querySelector("bdi"));
+      const width = range.getBoundingClientRect().width;
+      return button.getBoundingClientRect().width <= Math.max(44,width)+2;
+    }), "a short filename leaves the rest of its row for disclosure");
+    const bounds = await fileRow.boundingBox();
+    await fileRow.click({position:{x:bounds.width-10,y:bounds.height/2}});
+    await details(15).locator(".rsi-tool-output").waitFor();
+    await close(15);
     assert.equal(await rpcCount(), count);
     const programOutput = await open(8);
     assert.equal(JSON.parse(await programOutput.innerText()), 42);
@@ -21776,6 +21789,12 @@ async function checkToolResults(page, locale) {
       store.setState(s => ({...s,viewMode:'chat', entries:[{
         id:"command", role:"tool", toolName:"bash", toolPhase:"running", streaming:true,
         turnId:"checks", effectId:"command-1", text:"", toolMeta:{description:"Check the build",command:"npm test"},
+      },{
+        id:"fetch", role:"tool", toolName:"web_fetch", toolPhase:"preparing", streaming:true,
+        turnId:"checks", effectId:"fetch-1", text:"", toolMeta:{url:location.origin+"/logo.svg#"+"example".repeat(32)},
+      },{
+        id:"search", role:"tool", toolName:"web_search", toolPhase:"preparing", streaming:true,
+        turnId:"checks", effectId:"search-1", text:"", toolMeta:{query:"full query ".repeat(32)},
       }]}));
     });
     const shellRow = page.locator('details[data-tool-name="bash"][data-phase="running"]');
@@ -21784,6 +21803,20 @@ async function checkToolResults(page, locale) {
       .filter(s => s.path.includes('/session/job-output/')).length);
     const command = shellRow.locator(':scope > summary');
     await command.getByText('Check the build').waitFor();
+    const preparing = page.locator('details[data-tool-name="web_fetch"][data-phase="preparing"]');
+    const target = preparing.getByRole("link", {disabled:false});
+    await target.waitFor();
+    const titles = page.locator('details[data-phase="preparing"] .rsi-process-title');
+    assert(await titles.evaluateAll(all=>all.length === 2 && all.every(title=>
+      title.offsetHeight <= parseFloat(getComputedStyle(title).lineHeight)+1)),
+      "long URLs and text labels truncate before the Tool name wraps");
+    const [linked] = await Promise.all([
+      page.context().waitForEvent("page",{timeout:4000}),
+      target.press("Enter"),
+    ]);
+    await linked.waitForURL(await target.getAttribute("href"));
+    await linked.close();
+    assert(!await preparing.evaluate(el => el.open));
     assert.equal(await previewCount(),0);
     await command.press('Enter');
     await shellRow.locator('[data-terminal]').waitFor();

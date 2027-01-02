@@ -630,9 +630,11 @@ export function createToolDisclosure(
       link.href = url;
       link.target = "_blank";
       link.rel = "noopener noreferrer";
+      link.onclick = event => event.stopPropagation();
       link.append(label);
       summaryDetailEl = link;
     } else summaryDetailEl = label;
+    if (phase === "preparing" && summaryDetailEl !== label) summaryDetailEl.ariaDisabled = "false";
     summaryDetailEl.className = "rsi-process-summary";
     titleEl.after(sep, summaryDetailEl);
   }

@@ -11830,13 +11830,18 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
 }
 .rsi-process-summary.is-error { color: var(--rsi-danger-ink); }
 .rsi-disclosure-row .rsi-process-title { flex-shrink: 1; min-width: 0; overflow-wrap: anywhere; }
-.rsi-tool-result > summary :is(button,a).rsi-process-summary {
+summary > .rsi-process-summary:not(.is-error) {
   flex-basis: 0;
+  max-inline-size: max-content;
+}
+.rsi-tool-result > summary :is(button,a).rsi-process-summary {
   min-width: 44px;
   border: 0; padding: 0; background: transparent; font: inherit; color: inherit;
   text-align: start; cursor: pointer;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
 }
-.rsi-tool-result > summary :is(button,a).rsi-process-summary:is(:hover,:focus-visible) { text-decoration: underline; }
+.rsi-tool-result > summary :is(button,a).rsi-process-summary:is(:hover,:focus-visible) { text-decoration-style: solid; }
 .rsi-tool-result[data-phase="preparing"] > summary { cursor: default; }
 .rsi-tool-result[data-phase="preparing"] > summary .rsi-tool-icon-toggle { display: none; }
 .rsi-tool-result[data-phase="preparing"] > summary .rsi-tool-icon-base { display: block; }
@@ -11845,13 +11850,10 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   .rsi-tool-result > summary { min-height: 44px; }
   .rsi-tool-result > summary :is(button,a), .rsi-tool-seat :is(.rsi-tool-inspect, .rsi-review-badge) { min-height: 44px; min-width: 44px; }
 }
-.rsi-tool-result > summary bdi {
+.rsi-tool-result > summary :is(button,a) > bdi {
   display: block;
-  flex: 0 1 auto;
-  max-inline-size: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .rsi-tool-result > div > .rsi-tool-output {
   margin-top: 4px;

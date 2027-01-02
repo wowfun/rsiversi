@@ -1452,8 +1452,12 @@ a conversation has entries, the transcript scrolls above the composer.
 Chat and Trajectory share durable conversation entries and a live tail.
 A named streaming Tool starts as a preparation row. Only a recorded Tool
 start enables the running disclosure. The result supplies its settled view.
-Keep the ordinary glyph through all phases. A usable path opens its file
-independently of the disclosure. A hovered or focused local row offers
+Keep the ordinary glyph through all phases. Use a dotted underline for a
+file or Web link. Its target fits the text subject to the touch minimum.
+Even during preparation, expose complete links as enabled controls
+independent of the disabled disclosure. The rest of an enabled header
+toggles its disclosure. Shorten a long path, URL or description with
+an ellipsis before wrapping the Tool name. A hovered or focused local row offers
 Inspect to reveal the original call in Trajectory. With the row open,
 keep that action visible after the output. The same controls work for
 nested calls. On touch screens reserve an independent 44 px target for each
