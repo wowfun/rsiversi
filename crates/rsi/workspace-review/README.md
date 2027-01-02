@@ -93,3 +93,9 @@ The service installs the review codec for native Session presets, excluding
 the protected Deploy Check preset. Only its authorized Goal and preview
 tools may run there. Source authority still belongs to the Session lease. Only the product
 review owner decodes summaries and patches.
+
+Within one interval, the private Git scratch directory reuses text object IDs,
+binary exclusions and single-file oversize results for unchanged native file
+stamps and modes under the same binding. Every capture renews read authority
+and accounts for its own 128 MiB limit in path order, including binary bytes.
+Budget omissions and failed imports are never cached.

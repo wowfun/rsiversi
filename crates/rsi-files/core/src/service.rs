@@ -253,6 +253,18 @@ impl Files for LocalFiles {
         })
         .await
     }
+    #[cfg(any(unix, windows))]
+    async fn stat_workspace_file(
+        &self,
+        binding: FilesBinding,
+        path: RelativePath,
+        cancellation: CancellationToken,
+    ) -> Result<(rsi_files_protocol::FileStamp, bool)> {
+        self.run(cancellation, move |stop| {
+            platform::stat_workspace_file(&binding, path, &stop)
+        })
+        .await
+    }
     async fn read_workspace_file(
         &self,
         binding: FilesBinding,
@@ -448,7 +460,7 @@ mod tests {
         )
         .unwrap();
         let workspace = files.read_workspace_file(
-            binding,
+            binding.clone(),
             RelativePath::new(b"file").unwrap(),
             128,
             CancellationToken::new(),
@@ -471,7 +483,17 @@ mod tests {
             panic!("expected file")
         };
         assert_eq!(page.bytes.as_ref(), b"abc");
-        assert_eq!(workspace.await.unwrap().bytes, b"abc");
+        let read = workspace.await.unwrap();
+        assert_eq!(read.bytes, b"abc");
+        let stat = files
+            .stat_workspace_file(
+                binding,
+                RelativePath::new(b"file").unwrap(),
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(stat, (read.stamp.unwrap(), read.executable));
     }
 
     #[cfg(any(unix, windows))]

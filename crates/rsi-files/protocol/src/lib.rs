@@ -11,6 +11,9 @@ mod path_read;
 mod validation;
 pub use path_read::{PathPage, PathRead, ReadPage, ReadPath, WorkspaceFile};
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use rsi_files_native_fs::FileStamp;
+
 /// Preferred exact file page size.
 pub const PREFERRED_FILE_PAGE_BYTES: usize = 16 * 1024;
 /// Hard exact file page size.
@@ -455,6 +458,16 @@ pub trait Files: fmt::Debug + Send + Sync + 'static {
         _query: PresenceQuery,
         _cancellation: CancellationToken,
     ) -> Result<Vec<PathPresence>> {
+        Err(FilesError::Unsupported)
+    }
+    /// Open a confined regular file for native change detection without reading its body.
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn stat_workspace_file(
+        &self,
+        _binding: FilesBinding,
+        _path: RelativePath,
+        _cancellation: CancellationToken,
+    ) -> Result<(FileStamp, bool)> {
         Err(FilesError::Unsupported)
     }
     /// Read one confined workspace version with its executable flag.

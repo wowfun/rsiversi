@@ -1,5 +1,5 @@
 use rsi_execution::{ExecutionLease, ExecutionLocation, ResolvedProgram};
-use rsi_files_protocol::{Files, FilesBinding, FilesCaller, FilesError, RelativePath};
+use rsi_files_protocol::{FileStamp, Files, FilesBinding, FilesCaller, FilesError, RelativePath};
 use rsi_process::{ManagedProcess, Process, ProcessSpec};
 use rsi_sandbox::{ProcessRequest, ProcessStdio, Sandbox, SandboxMode, WorkspaceReadRequest};
 use rsi_workspace_review_api::{FileChange, Omission, OmissionKind};
@@ -52,9 +52,44 @@ pub(super) struct Git {
 }
 #[derive(Debug)]
 pub(super) struct Scratch {
+    binding: Option<FilesBinding>,
+    cache: BTreeMap<String, CachedFile>,
     pub directory: Option<tempfile::TempDir>,
     pub tasks: tokio_util::task::TaskTracker,
     permit: Option<OwnedSemaphorePermit>,
+}
+#[derive(Debug)]
+struct CachedFile {
+    stamp: FileStamp,
+    executable: bool,
+    kind: CachedKind,
+}
+#[derive(Debug)]
+enum CachedKind {
+    Text(String),
+    Binary,
+    Oversize,
+}
+impl CachedFile {
+    fn include(&self, path: String, capture: &mut Capture, bytes: &mut usize) {
+        if self.stamp.len > (CAPTURE_BYTES - *bytes).min(FILE_BYTES) as u64 {
+            capture.exclude(path, OmissionKind::Limit);
+            return;
+        }
+        *bytes += self.stamp.len as usize;
+        match &self.kind {
+            CachedKind::Binary => capture.exclude(path, OmissionKind::Binary),
+            CachedKind::Text(oid) => {
+                capture
+                    .files
+                    .insert(path, (oid.clone(), mode(self.executable)));
+            }
+            CachedKind::Oversize => unreachable!("checked single file size"),
+        }
+    }
+}
+fn mode(executable: bool) -> u32 {
+    if executable { 0o100_755 } else { 0o100_644 }
 }
 impl Scratch {
     pub fn path(&self) -> &Path {
@@ -134,7 +169,7 @@ impl Capture {
 #[derive(Default)]
 struct ImportBatch {
     input: Vec<u8>,
-    files: Vec<(String, u32)>,
+    files: Vec<(String, bool, Option<FileStamp>)>,
 }
 
 impl ImportBatch {
@@ -150,8 +185,8 @@ impl ImportBatch {
                     > rsi_process::MAXIMUM_PROCESS_STDIN_BYTES)
     }
 
-    fn push(&mut self, path: String, data: Vec<u8>, mode: u32) {
-        self.files.push((path, mode));
+    fn push(&mut self, path: String, data: Vec<u8>, executable: bool, stamp: Option<FileStamp>) {
+        self.files.push((path, executable, stamp));
         let mark = self.files.len();
         if mark == 1 {
             self.input = data;
@@ -354,6 +389,8 @@ impl Git {
     }
     pub fn scratch(&self) -> Scratch {
         Scratch {
+            binding: None,
+            cache: BTreeMap::new(),
             directory: None,
             tasks: self.tasks.clone(),
             permit: None,
@@ -428,6 +465,12 @@ impl Git {
             *scratch = self.initialize(base, stop).await?;
         }
         let binding = Self::binding(workspace);
+        if scratch.binding.as_ref() != Some(&binding) {
+            scratch.cache.clear();
+            scratch.binding = Some(binding.clone());
+        } else {
+            scratch.cache.retain(|path, _| names.contains(path));
+        }
         let mut bytes = 0;
         let mut batch = ImportBatch::default();
         for path in names {
@@ -441,14 +484,37 @@ impl Git {
                 continue;
             };
             let maximum = FILE_BYTES.min(CAPTURE_BYTES - bytes);
+            if let Some(entry) = scratch.cache.get(&path) {
+                if matches!(files.stat_workspace_file(binding.clone(), relative.clone(), stop.clone()).await, Ok(identity) if identity == (entry.stamp, entry.executable))
+                {
+                    entry.include(path, &mut capture, &mut bytes);
+                    continue;
+                }
+                scratch.cache.remove(&path);
+            }
             let file = match files
-                .read_workspace_file(binding.clone(), relative, maximum, stop.clone())
+                .read_workspace_file(binding.clone(), relative.clone(), maximum, stop.clone())
                 .await
             {
                 Ok(file) => file,
                 // Git also lists tracked deletions; only Missing proves absence.
                 Err(FilesError::Missing) => continue,
                 Err(FilesError::Capacity) => {
+                    if maximum == FILE_BYTES
+                        && let Ok((stamp, executable)) = files
+                            .stat_workspace_file(binding.clone(), relative, stop.clone())
+                            .await
+                        && stamp.len > FILE_BYTES as u64
+                    {
+                        scratch.cache.insert(
+                            path.clone(),
+                            CachedFile {
+                                stamp,
+                                executable,
+                                kind: CachedKind::Oversize,
+                            },
+                        );
+                    }
                     capture.exclude(path, OmissionKind::Limit);
                     continue;
                 }
@@ -459,6 +525,16 @@ impl Git {
             };
             bytes += file.bytes.len();
             if file.bytes.contains(&0) || std::str::from_utf8(&file.bytes).is_err() {
+                if let Some(stamp) = file.stamp {
+                    scratch.cache.insert(
+                        path.clone(),
+                        CachedFile {
+                            stamp,
+                            executable: file.executable,
+                            kind: CachedKind::Binary,
+                        },
+                    );
+                }
                 capture.exclude(path, OmissionKind::Binary);
                 continue;
             }
@@ -468,16 +544,11 @@ impl Git {
                 capture.exclude(path, reason);
                 continue;
             }
-            let mode = if file.executable {
-                0o100_755
-            } else {
-                0o100_644
-            };
             if batch.needs_flush(file.bytes.len()) {
                 self.import(scratch, &mut capture, std::mem::take(&mut batch), stop)
                     .await;
             }
-            batch.push(path, file.bytes, mode);
+            batch.push(path, file.bytes, file.executable, file.stamp);
         }
         if !batch.files.is_empty() {
             self.import(scratch, &mut capture, batch, stop).await;
@@ -486,7 +557,7 @@ impl Git {
     }
     async fn import(
         &self,
-        scratch: &Scratch,
+        scratch: &mut Scratch,
         capture: &mut Capture,
         mut batch: ImportBatch,
         stop: &CancellationToken,
@@ -519,8 +590,18 @@ impl Git {
             });
         match result {
             Ok(ids) => {
-                for ((path, mode), oid) in batch.files.into_iter().zip(ids) {
-                    capture.files.insert(path, (oid, mode));
+                for ((path, executable, stamp), oid) in batch.files.into_iter().zip(ids) {
+                    if let Some(stamp) = stamp {
+                        scratch.cache.insert(
+                            path.clone(),
+                            CachedFile {
+                                stamp,
+                                executable,
+                                kind: CachedKind::Text(oid.clone()),
+                            },
+                        );
+                    }
+                    capture.files.insert(path, (oid, mode(executable)));
                 }
             }
             Err(reason) => {
@@ -528,7 +609,7 @@ impl Git {
                 record_omission(&mut capture.omissions, reason, count);
                 capture
                     .excluded
-                    .extend(batch.files.into_iter().map(|(path, _)| path));
+                    .extend(batch.files.into_iter().map(|(path, ..)| path));
             }
         }
     }
@@ -789,15 +870,40 @@ mod batch_tests {
     use super::*;
 
     #[test]
+    fn cached_blobs_recheck_the_current_capture_limit() {
+        let cached = CachedFile {
+            stamp: FileStamp {
+                len: 4,
+                modified: (0, 0),
+                changed: (0, 0),
+                file_id: [0; 24],
+            },
+            executable: true,
+            kind: CachedKind::Text("oid".into()),
+        };
+        let mut full = Capture::default();
+        let mut bytes = CAPTURE_BYTES - 3;
+        cached.include("x".into(), &mut full, &mut bytes);
+        assert!(full.excluded.contains("x"));
+        assert_eq!(bytes, CAPTURE_BYTES - 3);
+        let mut fresh = Capture::default();
+        bytes = 0;
+        cached.include("x".into(), &mut fresh, &mut bytes);
+        assert_eq!(fresh.files["x"], ("oid".into(), 0o100_755));
+        assert_eq!(bytes, 4);
+    }
+
+    #[test]
     fn import_uses_byte_lengths_and_keeps_only_names_and_modes_with_the_marks() {
         let mut batch = ImportBatch::default();
         batch.push(
             "path with spaces".into(),
             "界\n".as_bytes().to_vec(),
-            0o100_755,
+            true,
+            None,
         );
         assert_eq!(batch.input, "界\n".as_bytes());
-        batch.push("empty".into(), Vec::new(), 0o100_644);
+        batch.push("empty".into(), Vec::new(), false, None);
         assert_eq!(
             batch.input,
             "blob\nmark :1\ndata 4\n界\n\nget-mark :1\nblob\nmark :2\ndata 0\n\nget-mark :2\n"
@@ -806,20 +912,20 @@ mod batch_tests {
         assert_eq!(
             batch.files,
             [
-                ("path with spaces".into(), 0o100_755),
-                ("empty".into(), 0o100_644)
+                ("path with spaces".into(), true, None),
+                ("empty".into(), false, None)
             ]
         );
         assert!(!batch.needs_flush(0));
         for _ in 2..64 {
-            batch.push("tiny".into(), b"x".to_vec(), 0o100_644);
+            batch.push("tiny".into(), b"x".to_vec(), false, None);
         }
         assert!(batch.needs_flush(0));
         let mut large = ImportBatch::default();
         assert!(!large.needs_flush(FILE_BYTES));
         let bytes = vec![b'x'; FILE_BYTES];
         let address = bytes.as_ptr();
-        large.push("large".into(), bytes, 0o100_644);
+        large.push("large".into(), bytes, false, None);
         assert_eq!(large.input.as_ptr(), address);
         assert_eq!(large.input.len(), rsi_process::MAXIMUM_PROCESS_STDIN_BYTES);
         assert!(large.needs_flush(0));

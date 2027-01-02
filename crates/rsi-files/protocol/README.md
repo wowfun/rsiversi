@@ -134,3 +134,7 @@ token and release it even on failure. A single host page needs no token.
 Opened regular files carry an opaque version from their native identity,
 length, modification and change timestamps. A directory carries no version.
 The opened token remains the authority for continuation reads.
+
+Native `stat_workspace_file` opens the same no-follow path as the whole-file
+reader and returns the open file stamp and executable flag without reading
+contents. Providers without stable native identities report Unsupported.

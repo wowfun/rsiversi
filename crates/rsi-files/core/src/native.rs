@@ -314,6 +314,14 @@ pub(super) fn presence(
         })
         .collect()
 }
+pub(super) fn stat_workspace_file(
+    binding: &FilesBinding,
+    path: RelativePath,
+    stop: &CancellationToken,
+) -> Result<(rsi_files_protocol::FileStamp, bool)> {
+    let resource = open_at(binding.workspace(), path, FileKind::File, stop)?;
+    Ok((stamp(&resource.version), executable(&resource.version)))
+}
 pub(super) fn read_workspace_file(
     binding: &FilesBinding,
     path: RelativePath,

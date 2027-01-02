@@ -243,6 +243,23 @@ impl<G: Clone + std::fmt::Debug + Send + Sync + 'static> Files for BoundFiles<G>
         })
         .await
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn stat_workspace_file(
+        &self,
+        binding: FilesBinding,
+        path: rsi_files_protocol::RelativePath,
+        cancellation: CancellationToken,
+    ) -> Result<(rsi_files_protocol::FileStamp, bool)> {
+        let permit = self.admit()?;
+        self.operation(permit, move |resource| async move {
+            resource
+                .0
+                .inner
+                .stat_workspace_file(binding, path, cancellation)
+                .await
+        })
+        .await
+    }
     async fn read_workspace_file(
         &self,
         binding: FilesBinding,
