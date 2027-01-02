@@ -1,32 +1,44 @@
 //! Bounded per-hash ownership shared by publication, readers and collection.
-use super::{Arc, BTreeMap, Connection, Mutex, Result, StoreError, sql_error};
-use std::sync::Weak;
-#[derive(Default)]
-pub(super) struct Ownership(Mutex<BTreeMap<String, Weak<Lease>>>);
+use super::{Arc, Connection, Mutex, Result, StoreError, sql_error};
+use hashlink::{LinkedHashMap, linked_hash_map::RawEntryMut};
 
-pub(super) struct Lease {
-    exclusive: bool,
-}
+const CAPACITY: usize = 1024;
+
+// The key doubles as the ownership token. Only the table can grant new leases.
+#[derive(Default)]
+pub(super) struct Ownership(Mutex<LinkedHashMap<Arc<str>, bool>>);
 
 impl Ownership {
-    pub(super) fn acquire(&self, hash: &str, exclusive: bool) -> Result<Arc<Lease>> {
+    pub(super) fn acquire(&self, hash: &str, exclusive: bool) -> Result<Arc<str>> {
         let mut entries = self
             .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(lease) = entries.get(hash).and_then(Weak::upgrade) {
-            return if exclusive || lease.exclusive {
-                Err(StoreError::ReadCapacity)
-            } else {
-                Ok(lease)
-            };
+        if let RawEntryMut::Occupied(entry) = entries.raw_entry_mut().from_key(hash) {
+            let (lease, collecting) = entry.into_key_value();
+            if exclusive || *collecting {
+                if Arc::strong_count(lease) > 1 {
+                    return Err(StoreError::ReadCapacity);
+                }
+                *collecting = exclusive;
+            }
+            return Ok(lease.clone());
         }
-        entries.retain(|_, lease| lease.strong_count() != 0);
-        if entries.len() == 1024 {
-            return Err(StoreError::ReadCapacity);
+        // Serial publication normally leaves the last inserted digest idle.
+        while entries
+            .back()
+            .is_some_and(|(lease, _)| Arc::strong_count(lease) == 1)
+        {
+            entries.pop_back();
         }
-        let lease = Arc::new(Lease { exclusive });
-        entries.insert(hash.into(), Arc::downgrade(&lease));
+        if entries.len() == CAPACITY {
+            entries.retain(|lease, _| Arc::strong_count(lease) > 1);
+            if entries.len() == CAPACITY {
+                return Err(StoreError::ReadCapacity);
+            }
+        }
+        let lease = Arc::from(hash);
+        entries.insert(Arc::clone(&lease), exclusive);
         Ok(lease)
     }
 }
@@ -112,7 +124,7 @@ fn shared_lease_blocks_collection_until_its_last_holder_exits() {
 #[test]
 fn full_lease_table_admits_readers_and_reclaims_expired_hashes() {
     let owners = Ownership::default();
-    let mut active: Vec<_> = (0..1024)
+    let mut active: Vec<_> = (0..CAPACITY)
         .map(|id| owners.acquire(&id.to_string(), false).unwrap())
         .collect();
     assert!(matches!(
@@ -120,6 +132,17 @@ fn full_lease_table_admits_readers_and_reclaims_expired_hashes() {
         Err(StoreError::ReadCapacity)
     ));
     owners.acquire("0", false).unwrap();
-    active.pop();
-    owners.acquire("next", true).unwrap();
+    // A slot in the middle must be reclaimable while its neighbours stay busy.
+    let held = active.swap_remove(1);
+    assert!(owners.acquire("1", true).is_err());
+    drop(held);
+    let deleting = owners.acquire("1", true).unwrap();
+    assert!(owners.acquire("1", false).is_err());
+    assert!(owners.acquire("next", false).is_err());
+    drop(deleting);
+    let next = owners.acquire("next", true).unwrap();
+    assert!(owners.acquire("1", false).is_err());
+    assert!(owners.acquire("2", true).is_err());
+    drop(next);
+    owners.acquire("1", false).unwrap();
 }

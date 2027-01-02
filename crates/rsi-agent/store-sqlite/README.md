@@ -321,6 +321,12 @@ CAS deletion requires fresh verification. Readers share the immutable allocation
 and retain independent [byte reservations](../../rsi-api/protocol/README.md).
 The cache owns no caller admission.
 
+CAS publication, reads and collection coordinate on a per-digest lease. Readers
+and publishers may share one. A collector requires sole ownership. The table
+keeps up to 1,024 reusable slots without object bytes. Only owners outside the
+table count as active. An unseen digest at capacity reclaims inactive slots
+before returning a capacity error.
+
 The Store uses a hybrid durable layout combining concatenated checksummed
 Zstandard Session logs (`sessions/<shard>/<sha256(session_id)>.log.zst`),
 generation-numbered single-frame Context checkpoints

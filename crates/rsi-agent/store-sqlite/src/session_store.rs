@@ -428,7 +428,7 @@ impl SqliteStore {
     async fn acquire_published_cas(
         &self,
         object: &CasObjectRef,
-    ) -> Result<(CasObjectRef, Arc<cas_ownership::Lease>)> {
+    ) -> Result<(CasObjectRef, Arc<str>)> {
         object.validate()?;
         let lease = self.inner.cas_ownership.acquire(&object.sha256, false)?;
         let object = object.clone();
