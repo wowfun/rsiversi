@@ -105,7 +105,7 @@ pub(super) struct Task {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     records: Vec<Record>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    prompts: Vec<String>,
+    prompts: Vec<Arc<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -178,7 +178,7 @@ pub(super) struct Entry<'a> {
 #[derive(Serialize)]
 pub(super) struct History<'a> {
     records: &'a [Record],
-    prompts: &'a [String],
+    prompts: &'a [Arc<String>],
     prompt: &'a str,
     limit: usize,
 }
@@ -400,12 +400,12 @@ impl Task {
                 }
             }
             if referenced {
-                self.prompts.push(text);
+                self.prompts.push(text.into());
             }
             if let Some(index) = self
                 .prompts
                 .iter()
-                .position(|text| *text == self.reminder.prompt)
+                .position(|text| text.as_ref() == &self.reminder.prompt)
             {
                 self.forget_prompt(index);
             }
@@ -903,11 +903,18 @@ fn repeated_instructions_share_one_saved_prompt_and_trim_releases_unused_text() 
     };
     deliver(&mut task, 61_000);
     deliver(&mut task, 121_000);
+    let buffer = task.reminder.prompt.as_ptr();
     edit(&mut task, "Different");
-    assert_eq!(task.prompts, ["Report status"]);
+    assert_eq!(task.prompts.len(), 1);
+    assert_eq!(task.prompts[0].as_ptr(), buffer);
+    let saved = task.clone();
+    assert_eq!(&*saved.prompts[0], "Report status");
+    assert!(Arc::ptr_eq(&saved.prompts[0], &task.prompts[0]));
     deliver(&mut task, 181_000);
     edit(&mut task, "Report status");
-    assert_eq!(task.prompts, ["Different"]);
+    assert_eq!(task.prompts.len(), 1);
+    assert_eq!(&*task.prompts[0], "Different");
+    assert_eq!(&*saved.prompts[0], "Report status");
     assert_eq!(task.records[0].prompt, None);
     assert_eq!(task.records[2].prompt, Some(0));
     for i in 4..=23 {

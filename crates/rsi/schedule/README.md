@@ -128,8 +128,10 @@ Archived targets hold the original deadline. Manual runs share admission
 without advancing timing. An automatic run settles only the latest due
 occurrence and advances once. Each confirmation retains the newest twenty
 records, including whether the run was manual and the instruction as
-delivered. Equal prompts share a
-single saved value and trimming releases unreferenced instructions.
+delivered. Equal prompts share a single saved value. Immutable task
+snapshots share the text of previous instructions through reservation,
+submission and confirmation. Once a receipt is trimmed, only older
+readers can keep its otherwise unused text alive.
 Reads and observations use the storage domain snapshot without file I/O.
 
 The managed Host browser and local operator use `rsi-schedule` v2.
