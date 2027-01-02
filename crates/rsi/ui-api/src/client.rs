@@ -86,19 +86,13 @@ impl UiClient {
     }
     /// Reads exact binary bytes from a declared source, preserving their transport budget.
     pub async fn source(&self, request: &Source) -> Result<RetainedBytes> {
-        #[derive(serde::Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Length {
-            bytes: usize,
-        }
-
         if request.maximum == 0 || request.maximum > rsi_ui::MAXIMUM_INPUT_BYTES {
             return Err(ApiError::Capacity);
         }
         let ApiOutput::Reply(reply) = self.call("source", request).await? else {
             return Err(malformed());
         };
-        let length: Length =
+        let length: protocol::SourceLength =
             serde_json::from_slice(reply.json.as_bytes()).map_err(|_| malformed())?;
         let binary = reply.binary.ok_or_else(malformed)?;
         if length.bytes != binary.len() || length.bytes > request.maximum {

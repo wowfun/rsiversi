@@ -51,8 +51,13 @@ The server frames the immutable validated snapshot directly. It never decodes
 a model to forward it. An unchanged status needs no output capacity, even when
 other readers hold the whole subscription budget. After decoding and validating
 an item, the client releases its encoded input and returns only the typed item. The observer retains the first presentation
-identity and latest revision for each selection. Source reads use a separate binary window of at most 64 KiB, checked
-against the exact presentation/revision and exposed source name. Bindings and
+identity and latest revision for each selection.
+
+Source reads use a separate binary window of at most 64 KiB, checked against
+the exact presentation, revision and exposed source name. Return the source
+buffer directly under the [finite delivery rules](../../rsi-api/protocol/README.md).
+The length in the JSON reply excludes unused backing capacity.
+Bindings and
 application slots remain owned through asynchronous retirement, even if the
 caller drops the response waiter. A producer error waits for that cleanup.
 Dropping the source fences input immediately and leaves cleanup with the

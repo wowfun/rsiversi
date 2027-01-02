@@ -114,6 +114,11 @@ pub struct Source {
     /// Requested bytes, in 1..=65536.
     pub maximum: usize,
 }
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SourceLength {
+    pub bytes: usize,
+}
 /// Exact public descriptors used by both client and registry.
 pub fn operations() -> [OperationSpec; 4] {
     [

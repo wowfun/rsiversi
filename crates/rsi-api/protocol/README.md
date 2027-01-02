@@ -98,7 +98,10 @@ before allocating it. Pure JSON measurement stops at its supplied maximum
 without building an encoded payload or allocating an encoding buffer.
 A buffer from an owner cannot release its charge while a slice still references
 that allocation. Separate budgets express input, output and transport scratch
-ownership; a single buffer is charged only to its owning budget.
+ownership. Each allocation has one storage owner. An immutable binary window
+can also serve as a finite response without a second allocation. Its domain
+still covers the whole backing buffer. Delivery separately reserves the
+exact transmitted length through the last reader, just as for a copied reply.
 Finite response capacity distinguishes already reserved storage from measured
 read delivery. Splitting binary parts reduces the remaining whole-response
 ceiling; each part acquires its shared byte charge before copying. Transport

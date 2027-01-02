@@ -552,44 +552,52 @@ async fn diagnostic_only_refresh_keeps_the_delivered_ticket_and_sends_no_duplica
 
 // Exercise the actual registered handler with a controllable shared output pool.
 #[derive(Debug)]
-struct CaptureObserver {
+struct Handlers {
     registry: rsi_api::ApiRegistry,
-    observer: std::sync::OnceLock<std::sync::Arc<dyn rsi_api_protocol::ApiHandler>>,
+    observer: HandlerSlot,
+    source: HandlerSlot,
 }
-impl rsi_api_protocol::ApiRegistrar for CaptureObserver {
+type HandlerSlot = std::sync::OnceLock<std::sync::Arc<dyn rsi_api_protocol::ApiHandler>>;
+impl rsi_api_protocol::ApiRegistrar for Handlers {
     fn register(
         &self,
         spec: rsi_api_protocol::OperationSpec,
         handler: std::sync::Arc<dyn rsi_api_protocol::ApiHandler>,
     ) -> rsi_api_protocol::Result<rsi_api_protocol::ApiRegistration> {
-        if spec.id.name() == "observe" {
-            self.observer.set(handler.clone()).unwrap();
+        match spec.id.name() {
+            "observe" => self.observer.set(handler.clone()).unwrap(),
+            "source" => self.source.set(handler.clone()).unwrap(),
+            _ => {}
         }
         self.registry.register(spec, handler)
     }
 }
 
-#[tokio::test]
-async fn unchanged_status_needs_no_output_and_a_small_update_only_needs_its_bytes() {
-    use rsi_api_protocol::{ApiContext, ApiResponseCapacity, ByteBudget};
-    use rsi_ui_api::{MAXIMUM_ITEM_BYTES, UiApi};
-    let fixture = Fixture::new().await;
+fn local() -> rsi_api_protocol::ApiContext {
+    rsi_api_protocol::ApiContext {
+        origin: CallOrigin::Local,
+        retiring: CancellationToken::new(),
+    }
+}
+async fn controlled_observer(
+    fixture: &Fixture,
+    budget: &rsi_api_protocol::ByteBudget,
+) -> (Handlers, rsi_ui_api::UiApi, ApiStream) {
+    use rsi_api_protocol::{ApiResponseCapacity, ByteBudget};
     let execution = fixture.runtime.execution();
-    let capture = CaptureObserver {
+    let handlers = Handlers {
         registry: rsi_api::ApiRegistry::new(execution.clone()),
-        observer: std::sync::OnceLock::new(),
+        observer: HandlerSlot::new(),
+        source: HandlerSlot::new(),
     };
-    let api = UiApi::register(&capture, execution.clone(), fixture.binder.clone()).unwrap();
-    let budget = ByteBudget::new(MAXIMUM_ITEM_BYTES).unwrap();
-    let ApiOutput::Stream(mut stream) = capture
+    let api =
+        rsi_ui_api::UiApi::register(&handlers, execution.clone(), fixture.binder.clone()).unwrap();
+    let ApiOutput::Stream(stream) = handlers
         .observer
         .get()
         .unwrap()
         .invoke(
-            ApiContext {
-                origin: CallOrigin::Local,
-                retiring: CancellationToken::new(),
-            },
+            local(),
             ByteBudget::default()
                 .encode(&observe("pressure", 1), 4096)
                 .unwrap(),
@@ -603,6 +611,68 @@ async fn unchanged_status_needs_no_output_and_a_small_update_only_needs_its_byte
     else {
         panic!("observe")
     };
+    (handlers, api, stream)
+}
+
+#[tokio::test]
+async fn source_forwards_its_buffer_with_exact_delivery_credit_until_the_last_slice() {
+    use rsi_api_protocol::{ApiResponseCapacity, ByteBudget, FiniteResponseCapacity};
+    let fixture = Fixture::new().await;
+    let (handlers, api, mut stream) = controlled_observer(&fixture, &ByteBudget::default()).await;
+    let first = item(&mut stream).await;
+    let request = Source {
+        application: "pressure".into(),
+        presentation: first.snapshot.presentation,
+        revision: first.snapshot.revision,
+        name: "raw".into(),
+        offset: 2,
+        maximum: rsi_ui::MAXIMUM_INPUT_BYTES,
+    };
+    let json = br#"{"bytes":6}"#;
+    let budget = ByteBudget::new(json.len() + 6).unwrap();
+    let read = || {
+        handlers.source.get().unwrap().invoke(
+            local(),
+            ByteBudget::default().encode(&request, 4096).unwrap(),
+            ApiResponseCapacity::Finite(FiniteResponseCapacity::Measured {
+                budget: budget.clone(),
+                maximum: budget.limit(),
+            }),
+        )
+    };
+    let used = fixture.ui.presentation_usage();
+    let hold = budget.reserve(1).unwrap();
+    assert!(matches!(read().await, Err(ApiError::Capacity)));
+    assert_eq!(budget.used(), 1);
+    assert_eq!(fixture.ui.presentation_usage(), used);
+    drop(hold);
+    let ApiOutput::Reply(reply) = read().await.unwrap() else {
+        panic!("source")
+    };
+    assert_eq!(reply.json.as_bytes(), json);
+    assert_eq!(budget.used(), budget.limit());
+    drop(reply.json);
+    let binary = reply.binary.unwrap();
+    assert_eq!(binary.as_bytes(), b"source");
+    assert_eq!(binary.allocation_weight(), request.maximum);
+    let escaped = binary.into_bytes().slice(2..3);
+    drop(stream);
+    api.close().await.unwrap();
+    handlers.registry.close().await;
+    assert_eq!(budget.used(), 6);
+    assert_eq!(fixture.ui.presentation_usage(), (0, 0, request.maximum));
+    assert_eq!(&*escaped, b"u");
+    drop(escaped);
+    assert_eq!(budget.used(), 0);
+    assert_eq!(fixture.ui.presentation_usage(), (0, 0, 0));
+    fixture.close().await;
+}
+
+#[tokio::test]
+async fn unchanged_status_needs_no_output_and_a_small_update_only_needs_its_bytes() {
+    let fixture = Fixture::new().await;
+    let budget = rsi_api_protocol::ByteBudget::new(rsi_ui_api::MAXIMUM_ITEM_BYTES).unwrap();
+    let (handlers, api, mut stream) = controlled_observer(&fixture, &budget).await;
     let first = item(&mut stream).await;
     let mut other = budget.reserve(budget.limit()).unwrap();
     fixture.source.fail_refresh.store(true, Ordering::SeqCst);
@@ -621,6 +691,6 @@ async fn unchanged_status_needs_no_output_and_a_small_update_only_needs_its_byte
     assert_eq!(budget.used(), other.bytes());
     drop(stream);
     api.close().await.unwrap();
-    capture.registry.close().await;
+    handlers.registry.close().await;
     fixture.close().await;
 }

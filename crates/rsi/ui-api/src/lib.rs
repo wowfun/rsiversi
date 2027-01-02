@@ -103,15 +103,13 @@ impl ApiHandler for Handler {
                 reply(capacity, &true)
             }
             "source" => {
-                let bytes = self.state.source(context, decode(&input)?).await?;
-                let binary = capacity
-                    .split(bytes.len())?
-                    .retain_vec(bytes.as_bytes().to_vec())?
-                    .with_retention(bytes);
-                let json = capacity.encode(&serde_json::json!({"bytes": binary.len()}))?;
+                let window = self.state.source(context, decode(&input)?).await?;
+                let bytes = window.len();
+                let delivery = capacity.split(bytes)?;
+                let json = capacity.encode(&protocol::SourceLength { bytes })?;
                 Ok(ApiOutput::Reply(ApiMessage {
                     json,
-                    binary: Some(binary),
+                    binary: Some(window.with_retention(delivery)),
                 }))
             }
             _ => Err(ApiError::Unavailable),

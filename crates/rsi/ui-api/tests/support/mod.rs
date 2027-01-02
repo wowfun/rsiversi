@@ -73,13 +73,12 @@ impl SurfaceRenderer for Source {
         maximum: usize,
     ) -> BoxFuture<'static, rsi_ui::Result<Vec<u8>>> {
         Box::pin(async move {
-            Ok(b"\0\xffsource"
+            let mut bytes = Vec::with_capacity(maximum);
+            let source = b"\0\xffsource"
                 .get(usize::try_from(offset).unwrap_or(usize::MAX)..)
-                .unwrap_or_default()
-                .iter()
-                .take(maximum)
-                .copied()
-                .collect())
+                .unwrap_or_default();
+            bytes.extend_from_slice(&source[..source.len().min(maximum)]);
+            Ok(bytes)
         })
     }
 }
