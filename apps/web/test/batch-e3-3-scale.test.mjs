@@ -1623,6 +1623,78 @@ test("history renders the current native label with its first excerpt without an
   }
 });
 
+test("external history retries the next page in place and Back cancels a pending read", async () => {
+  const { doc, win } = createFakeEnv();
+  const prevWindow = globalThis.window;
+  globalThis.window = win;
+  const reads = [], queries = [];
+  const controller = {
+    store:createStore({sessions:[]}),
+    mux:{
+      subscribe(path, {query}, handlers) {
+        queries.push(query);
+        handlers.onItem({type:"matches", labels:{}, matches:[{
+          label:"Source", scope:{conversation:{kind:"external", id:"journal"}},
+          hit:{preview:"entry"}, highlights:[],
+        }]});
+        handlers.onItem({type:"done", progress:{discovery_complete:true,pending_sources:0}});
+        return () => {};
+      },
+      call(path, {offset}, signal) {
+        return new Promise((resolve,reject) => reads.push({offset,signal,resolve,reject}));
+      },
+    },
+    async searchConversations(){return {entries:[],next:null,can_archive:false};},
+  };
+  const search = createHistorySearch(doc, controller, () => {}, historyDirectory("default"));
+  try {
+    const input = search.element.querySelector("input");
+    const messages = search.element.querySelector('[data-history="messages"]');
+    const footer = search.element.querySelector("footer");
+    const form = search.element.querySelector("form");
+    input.value = "entry";
+    form.dispatchEvent({type:"submit"});
+    search.scroll.scrollTop = 120;
+    messages.querySelector("button").click();
+    const back = search.element.querySelector('[aria-label="Back to results"]');
+    assert.equal(back?.localName, "button");
+    assert.equal(doc.activeElement, back);
+    assert.equal(search.scroll.scrollTop, 0);
+    assert.equal(messages.textContent, "");
+    reads[0].resolve({text:"猫", next_offset:3, has_more:true});
+    await new Promise(resolve => setImmediate(resolve));
+    const more = footer.querySelector("button");
+    more.focus();
+    more.click();
+    more.click();
+    assert.deepEqual(reads.map(r => r.offset), [0,3]);
+    reads[1].reject(new Error("offline"));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(messages.textContent, "猫");
+    assert.equal(footer.textContent, "Retry");
+    assert.equal(doc.activeElement, more);
+    more.click();
+    reads[2].resolve({text:"咪", next_offset:6, has_more:true});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(messages.querySelector("article").textContent, "猫咪");
+    assert.ok(messages.contains(doc.activeElement));
+    more.click();
+    assert.deepEqual(reads.map(r => r.offset), [0,3,3,6]);
+    back.click();
+    assert.equal(reads[3].signal.aborted, true);
+    reads[3].resolve({text:"late", has_more:false});
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(queries, ["entry","entry"]);
+    assert.equal(doc.activeElement, input);
+    assert.equal(messages.querySelector("button").textContent, "journal");
+    assert.equal(messages.querySelector("article"), null);
+    assert.equal(form.hasAttribute("aria-busy"), false);
+  } finally {
+    search.dispose();
+    globalThis.window = prevWindow;
+  }
+});
+
 test("saved results preserve visible title work and apply just the changed metadata", async test => {
   const {doc, win} = createFakeEnv();
   const previous = globalThis.window;

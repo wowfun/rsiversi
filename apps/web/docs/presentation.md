@@ -2290,7 +2290,8 @@ whole query in one committed multi-character edit starts both requests
 immediately. Typing, synthetic input and IME commits still wait for idle.
 Enter always submits immediately, once per query. An input event that leaves
 the trimmed query unchanged preserves the current results and any search
-already in progress. Enter returns from an opened original to that query.
+already in progress. From an opened original, Enter in the search field
+or Back to results runs that query again. Back restores focus to the field.
 Changing the query starts at the top. Starting the body search or appending
 another page keeps the user's position in the results. Asking the Host to
 index more starts a fresh result list.
@@ -2368,10 +2369,12 @@ Bring the expanded row into view above the archive filter, keeping its
 disclosure reachable when the excerpts exceed the available space.
 Later hits join in order without moving the reader's position.
 Conceal revealed credentials when an excerpt leaves the results, including
-excerpts attached to a title. Opening an external original replaces the
-previous rows and any previews waiting for a disclosure.
-External hits open different original
-records and keep separate buttons. The first match includes its current native label from
+excerpts attached to a title. Opening an external original immediately
+replaces previous rows and any previews waiting for a disclosure. Focus
+Back to results in place of the search icon. Read pages on demand as one
+continuous text with inline mask controls. If a read fails, keep completed
+pages and offer Retry at that offset. Leaving the original cancels the read.
+External hits open different original records and keep separate buttons. The first match includes its current native label from
 Navigation when available. Use that label while rendering the first excerpt
 without a follow-up request. Fall back to a loaded label or the authorized
 identity. Discard streamed labels with their result rows. External matches

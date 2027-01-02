@@ -155,13 +155,18 @@ export function createHistorySearch(
   input.setAttribute("aria-label", input.placeholder);
   input.spellcheck = false;
   input.autocomplete = "off";
-  const dismiss = button("", () => { cancel(); close(false); });
+  function fieldButton(name: "back" | "close", action: () => void) {
+    const control = button("", action);
+    control.className = "rsi-btn-ghost";
+    control.title = t(name === "back" ? "history.back" : "history.close");
+    control.setAttribute("aria-label", control.title);
+    control.append(icon(doc, name));
+    return control;
+  }
+  const dismiss = fieldButton("close", () => { cancel(); close(false); });
   dismiss.dataset.action = "close-search";
-  dismiss.className = "rsi-btn-ghost";
-  dismiss.title = t("history.close");
-  dismiss.setAttribute("aria-label", dismiss.title);
-  dismiss.append(icon(doc, "close"));
-  field.append(icon(doc, "search"), input, dismiss);
+  const magnifier = icon(doc, "search");
+  field.append(magnifier, input, dismiss);
   const scope = doc.createElement("select");
   scope.className = "rsi-history-controls";
   scope.dataset.action = "history-archive-filter";
@@ -335,7 +340,7 @@ export function createHistorySearch(
       } catch (error) {
         if (element.isConnected && scroll.contains(restore)) {
           restore.disabled = false;
-          status.textContent = error instanceof Error ? error.message : String(error);
+          failure(error);
         }
       }
     });
@@ -453,7 +458,11 @@ export function createHistorySearch(
         }
       } else found = sessions;
     }
-    if (recent.hidden) recent.hidden = false;
+    if (recent.hidden) {
+      field.firstElementChild!.remove();
+      field.prepend(magnifier);
+      recent.hidden = false;
+    }
     let positions: Map<string, number> | undefined;
     let start = 0;
     let next: object | null = null;
@@ -576,7 +585,7 @@ export function createHistorySearch(
         page();
         const notice = doc.createElement("p");
         notice.setAttribute("role", "status");
-        notice.textContent = error instanceof Error ? error.message : String(error);
+        failure(error, notice);
         recent.append(notice);
       } finally {
         if (!signal.aborted) {
@@ -605,32 +614,63 @@ export function createHistorySearch(
     else titleTimer = window.setTimeout(trigger, 150);
   }
 
-  function failure(signal: AbortSignal, error: unknown) {
-    if (!signal.aborted) status.textContent = error instanceof Error ? error.message : String(error);
+  function failure(error: unknown, target = status) {
+    target.textContent = error instanceof Error ? error.message : String(error);
   }
 
-  async function readOriginal(match: Match, offset = 0) {
+  function readOriginal(match: Match) {
     cancel();
-    recent.hidden = true;
-    const signal = requestSignal();
-    form.setAttribute("aria-busy", "true");
+    clearResults();
     actions.replaceChildren();
-    try {
-      const reply = await controller.mux.call<{ text: string; next_offset: number; has_more: boolean }>(
-        api + "read/2/read", { operation: "read", scope: match.scope, hit: match.hit, offset }, signal,
-      );
-      if (signal.aborted) return;
-      if (!offset) {
-        clearResults();
+    scroll.scrollTop = 0;
+    recent.hidden = true;
+    const back = fieldButton("back", () => { filterRecent("submit"); focus(); });
+    magnifier.remove();
+    field.prepend(back);
+    back.focus();
+
+    const signal = requestSignal();
+    const original = doc.createElement("article");
+    original.className = "rsi-history-excerpt";
+    results.append(original);
+    const more = button("", read);
+    let offset = 0;
+    async function read() {
+      form.setAttribute("aria-busy", "true");
+      status.textContent = t("files.loading");
+      more.setAttribute("aria-disabled", "true");
+      more.onclick = null;
+      try {
+        const reply = await controller.mux.call<{ text: string; next_offset: number; has_more: boolean }>(
+          api + "read/2/read", { operation: "read", scope: match.scope, hit: match.hit, offset }, signal,
+        );
+        if (signal.aborted) return;
+        const part = doc.createElement("span");
+        mask(part, reply.text);
+        original.append(part);
+        if (doc.activeElement === more) {
+          part.tabIndex = -1;
+          part.focus({preventScroll:true});
+        }
         status.textContent = match.label;
+        offset = reply.next_offset;
+        if (!reply.has_more) {
+          more.remove();
+          return;
+        }
+        more.textContent = t("history.read");
+      } catch (error) {
+        if (signal.aborted) return;
+        failure(error);
+        more.textContent = t("feedback.retry");
+      } finally {
+        if (!signal.aborted) form.removeAttribute("aria-busy");
       }
-      const text = doc.createElement("div");
-      text.className = "rsi-history-excerpt";
-      mask(text, reply.text);
-      results.append(text);
-      if (reply.has_more) actions.append(button(t("history.read"), () => void readOriginal(match, reply.next_offset)));
-    } catch (error) { failure(signal, error); }
-    finally { if (!signal.aborted) form.removeAttribute("aria-busy"); }
+      more.removeAttribute("aria-disabled");
+      more.onclick = read;
+      if (!more.parentElement) actions.append(more);
+    }
+    void read();
   }
 
   function search(terms: readonly string[] | null, refreshTitles: () => void, page?: {after: object} | {continuation: string | null}) {
@@ -663,7 +703,7 @@ export function createHistorySearch(
     function fail(error: unknown) {
       if (signal.aborted || complete) return;
       discardMatches();
-      failure(signal, error);
+      failure(error);
       finish();
     }
     function add(match: Match, labels: MatchLabels, next?: Match) {
@@ -696,7 +736,7 @@ export function createHistorySearch(
         }
         return;
       }
-      const activate = kind === "native" ? () => select(label ?? id) : () => void readOriginal(match);
+      const activate = kind === "native" ? () => select(label ?? id) : () => readOriginal(match);
       const open = candidate ?? button(id, activate);
       if (candidate) {
         recentRows.delete(id);

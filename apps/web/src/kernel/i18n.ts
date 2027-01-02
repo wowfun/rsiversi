@@ -670,6 +670,7 @@ const DICTIONARIES: { en: Record<string, string>; "zh-CN"?: Record<string, strin
     "history.index": "Search more saved history",
     "history.partial": "Results cover the indexed part of your history.",
     "history.loading": "Searching…",
+    "history.back": "Back to results",
     "history.read": "Read more",
     "message.reasoning": "Think",
     "message.copyCode": "Copy code",

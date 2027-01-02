@@ -665,6 +665,7 @@ export const ZH_CN_DICTIONARY: Record<string, string> = {
     "history.index": "继续检索历史记录",
     "history.partial": "结果仅涵盖已建立索引的历史记录。",
     "history.loading": "正在搜索…",
+    "history.back": "返回搜索结果",
     "history.read": "继续阅读",
     "message.reasoning": "思考",
     "message.copyCode": "复制代码",

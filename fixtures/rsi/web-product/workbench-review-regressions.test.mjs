@@ -7824,8 +7824,14 @@ Object.assign(window.__E2E__, {
     await query.press('Enter');
     await search.getByText('indexed excerpt', {exact: true}).waitFor();
     await search.getByRole('button', {name:'External conversation'}).click();
-    await search.getByText('Source-owned original', {exact: true}).waitFor();
+    await search.getByRole('article').getByText('Source-owned original', {exact: true}).waitFor();
     assert.equal(await search.locator('[data-history=recent]').isVisible(), false);
+    const backToResults = search.getByRole('button', {name:locale === 'en' ? 'Back to results' : '返回搜索结果'});
+    assert.ok(await backToResults.evaluate(el => document.activeElement === el));
+    await page.keyboard.press('Enter');
+    assert.ok(await query.evaluate(el => document.activeElement === el));
+    assert.equal(await query.inputValue(), 'renamed during search');
+    await search.getByRole('button', {name:'External conversation'}).click();
     await query.press('Enter');
     await search.getByText('indexed excerpt', {exact:true}).waitFor();
     await query.fill('paged query');
