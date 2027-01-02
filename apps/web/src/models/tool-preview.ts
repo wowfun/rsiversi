@@ -98,7 +98,8 @@ export class ToolPreview {
   #field?:DisplayKey;
   #token = "";
   #done = false;
-  meta?:ToolIntentMeta;
+  #pending?:string;
+  #meta?:ToolIntentMeta;
 
   constructor(name:string) {
     this.name = name;
@@ -106,18 +107,49 @@ export class ToolPreview {
     this.#done = !this.#display;
   }
 
-  append(fragment:string) {
-    if (this.#done) return;
+  append(fragments:string | string[]) {
+    if (this.#done) return false;
+    if (typeof fragments === "string") this.#scan(fragments);
+    else for (const fragment of fragments) {
+      this.#scan(fragment);
+      if (this.#done) break;
+    }
+    return this.#pending !== undefined;
+  }
+
+  publish() {
+    if (this.#pending !== undefined && this.#display) {
+      const raw = this.#pending;
+      this.#pending = undefined;
+      // A revision can end in the middle of a Unicode escape. Keep the last visible label.
+      try {
+        const value = JSON.parse('"' + raw + '"');
+        if (value !== this.#meta?.[this.#display]) this.#meta = {[this.#display]:value};
+      } catch { /* incomplete or malformed label */ }
+    }
+    return this.#meta;
+  }
+
+  #scan(fragment:string) {
     let start = 0;
     for (let i = 0; i < fragment.length && !this.#done; i++) {
-      const ch = fragment[i]!;
       if (this.#quoted) {
-        if (this.#escaped) { this.#escaped = false; continue; }
-        if (ch === "\\") { this.#escaped = true; continue; }
-        if (ch !== '"') continue;
+        // Only the backslashes immediately before a quote can escape it, even across chunks.
+        const quote = fragment.indexOf('"', i);
+        const end = quote < 0 ? fragment.length : quote;
+        let first = end;
+        while (first > i && fragment[first - 1] === "\\") first--;
+        const escaped = ((end - first) % 2 === 1) !== (first === i && this.#escaped);
+        this.#escaped = quote < 0 && escaped;
+        if (quote < 0) break;
+        i = quote;
+        if (escaped) continue;
         this.#quoted = false;
         if (this.#depth === 1 && (this.#key || this.#field)) this.#read(fragment.slice(start, i), true);
-      } else if (ch === '"') {
+        continue;
+      }
+      const ch = fragment[i]!;
+      if (ch === '"') {
         this.#quoted = true;
         this.#token = "";
         start = i + 1;
@@ -138,20 +170,23 @@ export class ToolPreview {
     const limit = target ? 8192 : 512;
     if (this.#token.length + part.length > limit) {
       this.#done = true;
+      this.#token = "";
       return;
     }
     this.#token += part;
     if (!closed && (this.#key || target || this.#escaped)) return;
-    let value:string;
-    try { value = JSON.parse('"' + this.#token + '"'); }
-    catch { this.#done = closed; return; }
-    if (this.#key && this.#display) {
+    if (!this.#key) {
+      this.#pending = this.#token;
+      this.#done = closed;
+    } else if (this.#display) {
+      let value = this.#token;
+      if (/[\\\u0000-\u001f]/.test(value)) {
+        try { value = JSON.parse('"' + value + '"'); }
+        catch { this.#done = true; return; }
+      }
       this.#field = value === sourceKey(this.#display,this.name) || ((this.name === "read" || this.name === "file_read") && value === "path")
         ? this.#display : undefined;
     }
-    else if (this.#field) {
-      if (value !== this.meta?.[this.#field]) this.meta = {[this.#field]:value};
-      this.#done = closed;
-    }
+    if (closed) this.#token = "";
   }
 }

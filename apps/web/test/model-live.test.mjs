@@ -815,3 +815,51 @@ test("named calls publish selected labels before dispatch without copying code, 
   assert(live.markDurableSettled(next.id,5));
   assert.deepEqual(live.visibleLiveMessages(),[]);
 });
+
+test("tool preview decodes only the published label across packed fragments and pages", t => {
+  const body = String.raw`{"code":"return \"body\" \\\\","next":{"description":"nested"},"descrip\u0074ion":"开\u59cb\" a\\b"}`;
+  const start = {k:"event",t:0,e:{type:"content_started",index:0,content:{type:"tool_call",name:"run_code"}}};
+  const deltas = s => ({k:"tool_args",t0:1,i:0,s,dt:Array(s.length-1).fill(0)});
+  const [first,last] = buildModelLivePages({
+    revision:1,offset:0,status:{state:"streaming"},eventCount:1+body.length,
+    pages:[[start,deltas([...body.slice(0,-5)])],[deltas([...body.slice(-5)])]],
+  });
+  const decoder = new ModelLiveDecoder();
+  const parse = t.mock.method(JSON, "parse");
+  assert.equal(decoder.push(first),null);
+  const [tool] = decoder.push(last).preparing;
+  assert.deepEqual(tool.toolMeta,{description:'开始" a\\b'});
+  assert.equal(parse.mock.calls.filter(call=>call.arguments[0].startsWith('"开')).length,1);
+});
+
+test("a path waits for its unescaped closing quote at every argument boundary", () => {
+  const path = 'dir/"draft"\\\\notes.md';
+  const args = JSON.stringify({nested:{file_path:"other"},file_path:path,content:"body"});
+  const valueEnd = args.lastIndexOf('","content"')+1;
+  for (let split=1;split<args.length;split++) {
+    const decoder = new ModelLiveDecoder();
+    const part = value => ({k:"tool_args",t0:1,i:0,s:[value]});
+    const emit = (records, revision, offset) => decoder.push(buildModelLivePages({
+      revision,offset,status:{state:"streaming"},pages:[records],eventCount:revision+1,
+      encoded_bytes:500+revision,
+    })[0]).preparing[0].toolMeta;
+    const start={k:"event",t:0,e:{type:"content_started",index:0,content:{type:"tool_call",name:"write"}}};
+    assert.deepEqual(emit([start,part(args.slice(0,split))],1,0),split<valueEnd?undefined:{path});
+    assert.deepEqual(emit([part(args.slice(split))],2,2),{path});
+  }
+});
+
+test("closing an unchanged label and streaming an undisplayed body preserve the call rows", () => {
+  const decoder=new ModelLiveDecoder();
+  const emit=(revision,offset,records) => decoder.push(buildModelLivePages({
+    revision,offset,status:{state:"streaming"},pages:[records],eventCount:offset+records.length,
+    encoded_bytes:500+revision,
+  })[0]).preparing;
+  const delta=s=>({k:"tool_args",t0:1,i:0,s:[s]});
+  const start={k:"event",t:0,e:{type:"content_started",index:0,content:{type:"tool_call",name:"bash"}}};
+  const shown = emit(1,0,[start,delta('{"description":"Confirm')]);
+  assert.deepEqual(shown[0].toolMeta,{description:"Confirm"});
+  assert.equal(emit(2,2,[delta('","command":"')]),shown);
+  assert.equal(emit(3,3,[delta('printf hidden"}')]),shown);
+  assert.equal(emit(4,4,[{k:"event",t:3,e:{type:"content_started",index:0,content:{type:"text"}}}]),undefined);
+});

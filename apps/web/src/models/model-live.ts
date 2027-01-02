@@ -138,7 +138,10 @@ class ModelContent {
         const block = this.#start(event.index, kind);
         const name = (event.content as {name?:unknown}).name;
         if (kind === "tool_call" && typeof name === "string" && name) block.tool = new ToolPreview(name);
-        if (replaced?.tool || block.tool) this.#toolsDirty = true;
+        if (replaced?.tool || block.tool) {
+          this.#toolsDirty = true;
+          this.#preparing = undefined;
+        }
         return;
       }
       case "content_finished": {
@@ -162,13 +165,21 @@ class ModelContent {
 
   preparing(id:string, turnId:string) {
     if (!this.#toolsDirty) return this.#preparing;
-    const rows: PreparingTool[] = [];
+    let changed: PreparingTool[] | undefined;
+    let position = 0;
     for (const {tool,index} of this.#blocks.values()) {
-      if (tool) rows.push({id:`preparing-${id}/${index}`, turnId, role:"tool", text:"", toolPhase:"preparing",
-        streaming:true, toolName:tool.name, toolMeta:tool.meta});
+      if (!tool) continue;
+      const meta = tool.publish();
+      const row = this.#preparing?.[position];
+      if (!row || row.toolMeta !== meta) {
+        changed ??= this.#preparing?.slice() ?? [];
+        changed[position] = {id:`preparing-${id}/${index}`, turnId, role:"tool", text:"", toolPhase:"preparing",
+          streaming:true, toolName:tool.name, toolMeta:meta};
+      }
+      position++;
     }
     this.#toolsDirty = false;
-    this.#preparing = rows.length ? rows : undefined;
+    if (changed) this.#preparing = changed;
     return this.#preparing;
   }
 
@@ -177,12 +188,7 @@ class ModelContent {
     if (block.kind !== kind) throw new Error("ContentDelta block type mismatch");
     if (block.finished) throw new Error("ContentDelta after block end");
     if (kind === "tool_call") {
-      if (block.tool) {
-        const meta = block.tool.meta;
-        if (typeof fragments === "string") block.tool.append(fragments);
-        else for (const fragment of fragments) block.tool.append(fragment);
-        if (block.tool.meta !== meta) this.#toolsDirty = true;
-      }
+      if (block.tool?.append(fragments)) this.#toolsDirty = true;
       return;
     }
     const text = typeof fragments === "string" ? fragments : fragments.join("");

@@ -334,9 +334,13 @@ Live model updates travel as pure JSON `ModelLivePage` envelopes (`records`, no 
 attachments) over `rsi-mux-v2` WebSocket Text frames, eliminating browser `TextDecoder`,
 Base64, and varint parsing while appending UTF-8 text and reasoning directly
 to indexed blocks. A named streaming tool keeps only a compact preview of
-its top-level display fields. The transcript text never includes argument
-fragments. Nested data, program source and write bodies stay out of the
-preview. A recorded intent replaces preparation metadata and its recorded
+its top-level display fields. Scan string boundaries as fragments arrive.
+Decode the selected label when publishing a complete revision. An ordinary
+label may show a prefix. File paths and URLs wait for a closing quote
+and valid escapes. The transcript text never includes argument fragments.
+Nested data, program source and write bodies stay out of the preview.
+Keep unchanged preparation rows through further deltas. A recorded
+intent replaces preparation metadata and its recorded
 start enables the running view. Only an open, visible running command
 subscribes to [`session/job-output/2`](../../../crates/rsi/session-api/README.md) for its exact Turn and effect.
 The same subscription serves an expanded background job by job and origin.
