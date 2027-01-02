@@ -1972,13 +1972,33 @@ fn assert_source_kind_projection(source: &ContinuationSource, text: &str) {
 }
 
 #[test]
+fn reference_sequences_use_exact_unsigned_decimal_strings() {
+    let record = ReferenceRecord {
+        sequence: u64::MAX,
+        kind: ReferenceContentKind::Human,
+        content_index: 0,
+    };
+    let bytes = serde_json::to_vec(&record).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<ReferenceRecord>(&bytes).unwrap(),
+        record
+    );
+    let mut wire: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(wire["sequence"], u64::MAX.to_string());
+    for value in ["", "00", "+1", "01", " 1", "-1", "18446744073709551616"] {
+        wire["sequence"] = value.into();
+        assert!(serde_json::from_value::<ReferenceRecord>(wire.clone()).is_err());
+    }
+}
+
+#[test]
 fn reference_envelope_bound_admits_worst_case_json_escaping_and_rejects_excess() {
     let text = "\u{0001}".repeat(MAXIMUM_REFERENCE_TEXT_BYTES);
     let binding = ReferenceBinding {
-        session_id: SessionId::new("bound").unwrap(),
+        session_id: SessionId::new("z".repeat(MAXIMUM_AGENT_IDENTIFIER_BYTES)).unwrap(),
         header_sha256: "a".repeat(64),
     };
-    let envelope = ReferenceSnapshotEnvelope {
+    let mut envelope = ReferenceSnapshotEnvelope {
         version: ReferenceSnapshotEnvelope::VERSION,
         metadata: ReferenceMetadata {
             source: ReferenceSource::Native {
@@ -1988,22 +2008,51 @@ fn reference_envelope_bound_admits_worst_case_json_escaping_and_rejects_excess()
             text_bytes: text.len(),
             capture: ReferenceCapture::Suffix {
                 interval: ReferenceSuffix {
-                    through_seq: 1,
-                    scanned_after_seq: 0,
-                    retained_after_seq: 0,
-                    retained_through_seq: 1,
-                    scanned_bytes: 1,
-                    omissions: vec![],
+                    through_seq: u64::MAX,
+                    scanned_after_seq: u64::MAX - 1,
+                    retained_after_seq: u64::MAX - 1,
+                    retained_through_seq: u64::MAX,
+                    scanned_bytes: MAXIMUM_REFERENCE_SCAN_BYTES,
+                    omissions: vec![
+                        ReferenceOmission::FactLimit,
+                        ReferenceOmission::ScanBytes,
+                        ReferenceOmission::ContentBytes,
+                    ],
                 },
             },
         },
         preview: text[..MAXIMUM_REFERENCE_PREVIEW_BYTES].into(),
         text,
     };
-    envelope.validate().unwrap();
-    let encoded = serde_json::to_vec(&envelope).unwrap();
-    assert!(encoded.len() > 6 * MAXIMUM_REFERENCE_TEXT_BYTES);
-    assert!(encoded.len() <= MAXIMUM_REFERENCE_SNAPSHOT_BYTES);
+    let check = |envelope: &ReferenceSnapshotEnvelope| {
+        envelope.validate().unwrap();
+        let bytes = serde_json::to_vec(envelope).unwrap();
+        assert!(bytes.len() > 6 * (MAXIMUM_REFERENCE_TEXT_BYTES + MAXIMUM_REFERENCE_PREVIEW_BYTES));
+        assert!(bytes.len() <= MAXIMUM_REFERENCE_SNAPSHOT_BYTES);
+    };
+    check(&envelope);
+    envelope.metadata.source = ReferenceSource::Observed {
+        owner: "\"".repeat(256),
+        id: "\\".repeat(256),
+        epoch: u64::MAX,
+    };
+    envelope.metadata.capture = ReferenceCapture::Selected {
+        selection: ReferenceSelection {
+            record: ReferenceRecord {
+                sequence: u64::MAX,
+                kind: ReferenceContentKind::ToolEvidence,
+                content_index: 1023,
+            },
+            through_seq: u64::MAX,
+            start: 0,
+            end: MAXIMUM_REFERENCE_TEXT_BYTES,
+            text_sha256: "b".repeat(64),
+            scanned_bytes: MAXIMUM_REFERENCE_SCAN_BYTES,
+        },
+    };
+    check(&envelope);
+    envelope.text.push('a');
+    assert!(envelope.validate().is_err());
     assert!(
         ReferenceSnapshotRef {
             capture_id: "fixture-capture".into(),

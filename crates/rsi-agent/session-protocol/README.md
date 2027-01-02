@@ -570,10 +570,15 @@ restored directory, including when the old path has since been recreated.
 Human message content may include a frozen Session reference. The Agent-owned
 reference binds a bounded preview and immutable CAS envelope to the source and
 original target Header fingerprints. It is user data, never instruction authority.
-At most four references enter one message; each preview is at most 8 KiB and
+At most four references enter one message. Each preview is at most 8 KiB and
 counts against the human text limit. The immutable envelope retains at most 1 MiB
-of exported text, its exact source horizon and omission metadata. Reference reads
-use recorded Session/Fact/content-index coordinates, never an arbitrary digest.
+of exported text, its exact source horizon and omission metadata. Validated fields
+bound the canonical JSON length. Each text or preview byte takes at most six JSON
+bytes. The 16 KiB remainder covers the closed metadata shape, including at most
+two 256-byte observed source strings, a target ID, digests, fixed coordinates
+and up to three omission labels. The snapshot descriptor separately bounds the
+actual stored byte length. Reference reads use recorded Session, Fact and content
+index coordinates, never an arbitrary digest.
 Protocol validation establishes shape and size only. The
 [reference owner](../references/README.md) verifies CAS bytes, digest, metadata
 and the exact preview prefix before admission or a read; protocol validation

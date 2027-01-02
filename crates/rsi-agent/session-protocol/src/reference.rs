@@ -1,7 +1,5 @@
 //! Immutable user-data references, independent of mechanical Store interfaces.
-use crate::{
-    Result, SessionError, SessionId, compact_json_len, validate_safe_text, validate_sha256,
-};
+use crate::{Result, SessionError, SessionId, validate_safe_text, validate_sha256};
 use serde::{Deserialize, Serialize};
 
 /// Maximum references in one input message.
@@ -70,11 +68,6 @@ impl ReferenceSnapshotRef {
     /// Revalidates digest and the reference-specific CAS size ceiling.
     pub fn validate(&self) -> Result<()> {
         validate_safe_text("reference capture", &self.capture_id, 64, false)?;
-        if self.capture_id.is_empty() {
-            return Err(SessionError::Invalid(
-                "empty reference capture identity".into(),
-            ));
-        }
         validate_sha256("reference snapshot", &self.sha256)?;
         if self.byte_len == 0 || self.byte_len > MAXIMUM_REFERENCE_SNAPSHOT_BYTES as u64 {
             return Err(SessionError::Invalid(
@@ -172,24 +165,12 @@ impl ReferenceSnapshotEnvelope {
                 != self.text[..self
                     .text
                     .floor_char_boundary(self.text.len().min(MAXIMUM_REFERENCE_PREVIEW_BYTES))]
-            || compact_json_len(self)? > MAXIMUM_REFERENCE_SNAPSHOT_BYTES
         {
             return Err(SessionError::Invalid(
                 "invalid reference envelope or preview".into(),
             ));
         }
         Ok(())
-    }
-    /// Produces the immutable input descriptor after the Store installed its bytes.
-    pub fn frozen(&self, snapshot: ReferenceSnapshotRef) -> Result<FrozenReference> {
-        self.validate()?;
-        let frozen = FrozenReference {
-            snapshot,
-            metadata: self.metadata.clone(),
-            preview: self.preview.clone(),
-        };
-        frozen.validate()?;
-        Ok(frozen)
     }
 }
 mod decimal {
@@ -199,17 +180,17 @@ mod decimal {
         value: &u64,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
-        serializer.serialize_str(&value.to_string())
+        serializer.collect_str(value)
     }
     pub fn deserialize<'de, D: Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<u64, D::Error> {
         let text = String::deserialize(deserializer)?;
-        let value: u64 = text.parse().map_err(serde::de::Error::custom)?;
-        if value.to_string() != text {
-            return Err(serde::de::Error::custom("noncanonical decimal sequence"));
+        match text.as_bytes() {
+            b"0" => Ok(0),
+            [b'1'..=b'9', ..] if text.len() <= 20 => text.parse().map_err(serde::de::Error::custom),
+            _ => Err(serde::de::Error::custom("noncanonical decimal sequence")),
         }
-        Ok(value)
     }
 }
 

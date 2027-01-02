@@ -22,14 +22,19 @@ impl ValidatedEnvelope {
         envelope.validate().map_err(invalid)?;
         Ok(Self(envelope))
     }
+    pub(super) fn encode(&self) -> Result<Vec<u8>> {
+        // Leave room for ordinary provenance and closing delimiters. Escapes can grow the buffer.
+        let mut bytes = Vec::with_capacity(self.0.text.len() + self.0.preview.len() + 1024);
+        serde_json::to_writer(&mut bytes, self).map_err(invalid)?;
+        Ok(bytes)
+    }
     pub(super) fn into_frozen(self, snapshot: ReferenceSnapshotRef) -> Result<FrozenReference> {
-        let reference = FrozenReference {
+        snapshot.validate().map_err(invalid)?;
+        Ok(FrozenReference {
             snapshot,
             metadata: self.0.metadata,
             preview: self.0.preview,
-        };
-        reference.validate().map_err(invalid)?;
-        Ok(reference)
+        })
     }
 }
 #[cfg(test)]
@@ -259,7 +264,7 @@ mod tests {
             .unwrap()
         };
         let envelope = captured();
-        let bytes = serde_json::to_vec(&envelope).unwrap();
+        let bytes = envelope.encode().unwrap();
         assert_eq!(bytes, serde_json::to_vec(&envelope.0).unwrap());
         let byte_len = u64::try_from(bytes.len()).unwrap();
         let snapshot = ReferenceSnapshotRef {
@@ -267,8 +272,12 @@ mod tests {
             sha256: "a".repeat(64),
             byte_len,
         };
-        let expected = envelope.0.frozen(snapshot.clone()).unwrap();
-        assert_eq!(envelope.into_frozen(snapshot).unwrap(), expected);
+        let decoded: ReferenceSnapshotEnvelope = serde_json::from_slice(&bytes).unwrap();
+        let frozen = envelope.into_frozen(snapshot.clone()).unwrap();
+        assert_eq!(frozen.snapshot, snapshot);
+        assert_eq!(frozen.metadata, decoded.metadata);
+        assert_eq!(frozen.preview, decoded.preview);
+        frozen.validate().unwrap();
         for (sha256, byte_len) in [(String::new(), byte_len), ("a".repeat(64), 0)] {
             assert!(
                 captured()
@@ -504,8 +513,7 @@ mod tests {
             ),
         )
         .unwrap()
-        .as_envelope()
-        .frozen(ReferenceSnapshotRef {
+        .into_frozen(ReferenceSnapshotRef {
             capture_id: "fixture-capture".into(),
             sha256: "b".repeat(64),
             byte_len: 100,
@@ -793,12 +801,11 @@ mod tests {
             )
             .unwrap();
             let object = store
-                .put_cas(serde_json::to_vec(&envelope).unwrap().into())
+                .put_cas(envelope.encode().unwrap().into())
                 .await
                 .unwrap();
             let reference = envelope
-                .as_envelope()
-                .frozen(ReferenceSnapshotRef {
+                .into_frozen(ReferenceSnapshotRef {
                     capture_id: "fixture-capture".into(),
                     sha256: object.sha256.clone(),
                     byte_len: object.byte_len,

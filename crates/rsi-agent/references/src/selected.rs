@@ -353,7 +353,7 @@ impl References {
                         Cow::Owned(observed.text),
                     )?,
                 };
-                let bytes = serde_json::to_vec(&envelope).map_err(invalid)?.into();
+                let bytes = envelope.encode()?.into();
                 check(&stop)?;
                 context.check()?;
                 let object = store.put_cas(bytes).await?;

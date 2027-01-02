@@ -67,10 +67,11 @@ interval. The Fact owner's Header binds the recorded descriptor. An inherited
 read also matches that Header to the child's frozen parent digest. Human draft previews use the same
 envelope verification with the actual original target Header.
 
-Fresh capture returns a private, immutable validated-envelope type before encoding
-and CAS publication. Descriptor construction consumes its unchanged metadata and
-preview, checking the returned CAS reference without revalidating the full text.
-External and durable envelopes retain complete validation at their read boundary.
+Fresh capture validates its immutable envelope and encodes it once for CAS.
+The [protocol field bounds](../session-protocol/README.md) cover canonical JSON
+size. Descriptor construction consumes the unchanged metadata and preview and
+checks the returned CAS reference. External descriptors and durable envelopes
+retain complete validation at their respective read boundaries.
 
 The owner retains the two most recently verified immutable CAS envelopes. Cache
 hits still check the exact snapshot length, target Header, metadata and preview;
