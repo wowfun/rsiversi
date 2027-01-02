@@ -16,7 +16,10 @@ export function createUserText() {
   let choices: WeakMap<object, Set<number>> | undefined;
 
   function conceal(root?: Node) {
-    if (!root) choices = undefined;
+    if (!root) {
+      scanner = undefined;
+      choices = undefined;
+    }
     if (!visible?.size) return;
     for (const [button, show] of visible) {
       if (!root || root.contains(button)) show(false);

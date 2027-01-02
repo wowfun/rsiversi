@@ -1658,6 +1658,37 @@ test("repeated factory mounts share observers and rebind only the active Session
   remove();
 });
 
+test("User text reuses matches only within the active workbench Session", t => {
+  const scan = t.mock.method(CredentialScanner.prototype, "matchUncached");
+  const doc = createMiniDocument();
+  const text = "Example prompt for the selected session";
+  const mount = slots => {
+    const host = doc.createElement("div");
+    const release = slots.mountFactory("conversation.user.text", host, {text});
+    assert.equal(host.textContent, text);
+    release();
+  };
+  const slots = new SlotRegistry();
+  slots.setActiveSession("one");
+  const comp = installWorkbenchComposition(slots);
+  mount(slots);
+  mount(slots);
+  assert.equal(scan.mock.callCount(), 1, "remounting a row reuses its scan");
+  slots.setActiveSession("two");
+  mount(slots);
+  assert.equal(scan.mock.callCount(), 2, "a different session starts without old prompts");
+
+  const other = new SlotRegistry();
+  other.setActiveSession("two");
+  const peer = installWorkbenchComposition(other);
+  mount(other);
+  assert.equal(scan.mock.callCount(), 3, "independent workbenches share no raw input");
+  peer.dispose();
+  mount(slots);
+  assert.equal(scan.mock.callCount(), 3, "closing a peer leaves the current cache alone");
+  comp.dispose();
+});
+
 test("User text factories share the mask control and retire its disclosure with the mount", () => {
   const doc = createMiniDocument();
   const slots = new SlotRegistry();

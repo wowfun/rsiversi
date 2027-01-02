@@ -88,7 +88,6 @@ import { createQuotaNotice } from "./quota-notice.ts";
 import { createArchiveAction } from "./archive-session.ts";
 import { conversationTitle } from "../models/navigation.ts";
 import { createUserPathRuns } from "../features/conversation/path-presence.ts";
-import { createUserText } from "../features/secret-mask/user-message.ts";
 import { createLocalLauncher } from "../features/open-in-app/open-in-app.ts";
 import { createContextMenu } from "../primitives/context-menu.ts";
 import { bindSidebarMenu } from "../primitives/menu-navigation.ts";
@@ -733,7 +732,7 @@ export function mountWorkbenchApp(
   const statistics = createUsageControls(doc, slots);
   const transcriptArea = doc.createElement("div");
   transcriptArea.className = "rsi-transcript-area";
-  const userTextRenderer = createUserText();
+  const userTextRenderer = composition.userText;
   const turnOutline = createTurnOutlineRail({
     doc,
     view: () => controller.primaryView,
@@ -4097,7 +4096,6 @@ export function mountWorkbenchApp(
       quotePreview.dismiss();
       if (statistics.popup.matches(":popover-open")) statistics.popup.hidePopover();
     }
-    if (sessionChanged) userTextRenderer.conceal();
     const localeChanged = previousTranscriptLocale !== locale;
     if (nativeOffset !== undefined && !flowSource) {
       scrollBody.scrollTop = nativeOffset;

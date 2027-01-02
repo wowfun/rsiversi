@@ -807,8 +807,12 @@ and enforce the complete client composition contract:
   returns the first masked range starting at or after the requested offset.
   A request inside a range can reveal a different overlapping match and must
   preserve that offset's result. A scanner reuses up to 8,192 short messages
-  of at most 256 UTF-16 code units each. Longer messages bypass that map
-  and use only the active text and its run offsets. Reading their
+  of at most 256 UTF-16 code units each. The conversation and its user text
+  factories share one scanner per workbench Session. Concealing an individual
+  row preserves scan reuse. Concealing the whole view, switching Session or
+  retiring the composition releases the scanner and its input. A History
+  search owns its scanner until the results are cleared. Longer messages
+  bypass the map and use only the active text and its run offsets. Reading their
   collapsed prefix must not enumerate the remaining credentials. Walking
   consecutive matches must not rescan the full suffix at each continuation.
   The turn rail reads the original user message to recognize complete

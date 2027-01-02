@@ -16,8 +16,6 @@ import {
 } from "../kernel/slots.ts";
 import { createMountScope, type MountScope } from "../kernel/store.ts";
 
-const userText = createUserText();
-
 function asString(value: unknown, fallback = ""): string {
   return typeof value === "string" ? value : fallback;
 }
@@ -215,6 +213,7 @@ const sharedFactories = {
 
 export interface InstalledWorkbenchComposition {
   readonly scope: MountScope;
+  readonly userText: ReturnType<typeof createUserText>;
   readonly handles: Readonly<Partial<Record<SlotName, SlotAuthorityHandle>>>;
   dispose(): void;
 }
@@ -224,6 +223,9 @@ export function installWorkbenchComposition(
   parentScope?: MountScope,
 ): InstalledWorkbenchComposition {
   const scope = createMountScope(parentScope);
+  const userText = createUserText();
+  scope.onDispose(userText.conceal);
+  scope.onDispose(slots.subscribeSession(userText.conceal));
   const handles: Partial<Record<SlotName, SlotAuthorityHandle>> = {};
 
   for (const [name, spec] of Object.entries(ALL_SLOT_CATALOG) as [SlotName, (typeof ALL_SLOT_CATALOG)[SlotName]][]) {
@@ -307,6 +309,7 @@ export function installWorkbenchComposition(
 
   return {
     scope,
+    userText,
     handles,
     dispose() {
       scope.dispose();
