@@ -3382,13 +3382,24 @@ impl SessionHandle for LocalSessionHandle {
         use rsi_agent_session_protocol::SessionPermission;
         self.require_host_owner()?;
         let _admission = self.admit()?;
-        let header = self.header_snapshot().await?;
         let context = self.services.plugin_context.as_ref();
         let enabled = context
             .and_then(rsi_meta::Context::lookup_local::<rsi_settings_protocol::SettingsContract>)
             .and_then(|settings| settings.scope("rsi.auto-review").ok())
             .and_then(|scope| scope.get().ok())
             .is_some_and(|setting| setting.value["enabled"] == true);
+        let (header, reviewer) = if enabled
+            && let Some(support) = context.and_then(
+                rsi_meta::Context::lookup_local::<rsi_agent_turn_protocol::ModelSupportContract>,
+            ) {
+            let model = self.selected_model().await?;
+            let reviewer = support
+                .reviewer(&model.header, model.selection.model)
+                .map(|route| route.selection.model);
+            (model.header, reviewer)
+        } else {
+            (self.header_snapshot().await?, None)
+        };
         let modes = ["read-only", "workspace-write", "auto", "danger-full-access"]
             .into_iter()
             .filter(|&name| name != "auto" || enabled)
@@ -3397,23 +3408,6 @@ impl SessionHandle for LocalSessionHandle {
                 SessionPermission::bounded_sandbox(&header, mode.sandbox) == mode.sandbox
             })
             .collect();
-        let reviewer = if enabled
-            && let Some(support) = context.and_then(
-                rsi_meta::Context::lookup_local::<rsi_agent_turn_protocol::ModelSupportContract>,
-            ) {
-            let primary = self
-                .current_model_read()
-                .await?
-                .0
-                .current_model
-                .selection
-                .model;
-            support
-                .reviewer(&header, primary)
-                .map(|route| route.selection.model)
-        } else {
-            None
-        };
         Ok(rsi_session_protocol::PermissionCatalog { modes, reviewer })
     }
 

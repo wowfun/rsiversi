@@ -6,13 +6,18 @@ use super::{
 use rsi_agent_session_protocol::{CommandRevision, DomainSnapshot, ModelSelection};
 use std::sync::Arc;
 
-struct SelectedModel {
-    selection: ModelSelection,
+pub(super) struct SelectedModel {
+    pub(super) header: Arc<SessionHeader>,
+    pub(super) selection: ModelSelection,
     revision: CommandRevision,
-    durable: Option<(Arc<SessionHeader>, u64)>,
+    durable_through: Option<u64>,
 }
 
 impl LocalSessionHandle {
+    pub(super) async fn selected_model(&self) -> Result<SelectedModel> {
+        self.model_at(self.reconciled_state().await?).await
+    }
+
     pub(super) async fn current_model_read(
         &self,
     ) -> Result<(
@@ -21,10 +26,11 @@ impl LocalSessionHandle {
     )> {
         use rsi_session_protocol::{ModelAvailability, ModelSelectionRead, SessionModelView};
         let SelectedModel {
+            header,
             selection,
             revision,
-            durable,
-        } = self.model_at(self.reconciled_state().await?).await?;
+            durable_through,
+        } = self.selected_model().await?;
         let availability = match self.services.language.describe(&selection.model) {
             Ok(description) => match description
                 .profile()
@@ -48,7 +54,7 @@ impl LocalSessionHandle {
                     availability,
                 },
             },
-            durable,
+            durable_through.map(|through| (header, through)),
         ))
     }
     pub(super) async fn current_model_selection(&self) -> Result<ModelSelection> {
@@ -72,9 +78,10 @@ impl LocalSessionHandle {
                     .baseline()
                     .initial_state(rsi_agent_model_selection::DOMAIN);
                 return Ok(SelectedModel {
+                    header: Arc::clone(draft.header()),
                     selection: resolve(draft.header(), snapshot)?,
                     revision: draft.revision(),
-                    durable: None,
+                    durable_through: None,
                 });
             }
             HandleState::Attached(header) => Arc::clone(header),
@@ -93,11 +100,12 @@ impl LocalSessionHandle {
             .map_err(map_store_error)?;
         let selection = resolve(&header, page.states.first().map(|state| &state.snapshot))?;
         Ok(SelectedModel {
+            header,
             selection,
             revision: CommandRevision::Durable {
                 control_seq: page.durable_control_seq,
             },
-            durable: Some((header, page.durable_fact_seq)),
+            durable_through: Some(page.durable_fact_seq),
         })
     }
     pub(super) fn validate_model_selection(&self, selection: &ModelSelection) -> Result<()> {

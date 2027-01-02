@@ -421,15 +421,9 @@ async fn auto_selection_requires_owner_setting_and_resident_disable_narrows() {
     let running = fixture.boot().await;
     let handle = create_standard_session(&running, &fixture, "live-auto").await;
     handle.prepare_application_commands(None).await.unwrap();
-    assert!(
-        !handle
-            .permission_catalog()
-            .await
-            .unwrap()
-            .modes
-            .iter()
-            .any(SessionPermission::is_auto)
-    );
+    let disabled = handle.permission_catalog().await.unwrap();
+    assert!(!disabled.modes.iter().any(SessionPermission::is_auto));
+    assert!(disabled.reviewer.is_none());
     let select = edit(
         &handle,
         SessionPermission::COMMAND,
@@ -470,18 +464,18 @@ async fn auto_selection_requires_owner_setting_and_resident_disable_narrows() {
     .await
     .unwrap();
     drop(cold);
-    assert!(
-        handle
-            .permission_catalog()
-            .await
-            .unwrap()
-            .modes
-            .iter()
-            .any(SessionPermission::is_auto)
+    let draft = handle.permission_catalog().await.unwrap();
+    assert!(draft.modes.iter().any(SessionPermission::is_auto));
+    assert_eq!(
+        draft.reviewer,
+        Some(rsi_ai_protocol::ModelRef::new("fixture", "fixture-model").unwrap())
     );
     handle.execute_command(select).await.unwrap();
     assert_eq!(policy(&handle).await["preset"], "auto");
     run_message_with_text_to_terminal(&handle, "establish-auto", "Reply with one word").await;
+    let saved = handle.permission_catalog().await.unwrap();
+    assert_eq!(saved.modes, draft.modes);
+    assert_eq!(saved.reviewer, draft.reviewer);
     let mut views = handle.observe_projections().await.unwrap();
     settings.clear(namespace, &enabled.version()).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), async {

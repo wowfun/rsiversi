@@ -687,6 +687,9 @@ outside the Session root cannot acquire one.
 
 The Host-owner [interaction stream](../session-protocol/README.md) includes
 a response fallback only for the attached Session. Answering it targets the
-same Session, live claim and model effect. The permission catalog uses the
-active owner switch and the protected reviewer selection available to that
-Session. Approval rules continue to cover individual prepared actions only.
+same Session, live claim and model effect. The permission catalog applies
+the Session ceiling and the active owner switch. For an enabled reviewer,
+resolve the current primary model and the immutable Header from one
+reconciled Session state. Only the reviewer route needs a provider profile.
+Disabled review reads no model state. Approval rules continue to cover
+individual prepared actions only.
