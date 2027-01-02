@@ -3,7 +3,7 @@
 The workbench adapts the credential matcher, reminder illustration, suggested
 reminder text, device and preset glyphs, and interaction designs from
 DeepSeek's open-source workbench
-(revision c66d0951286d8351e85186dc50d660ae2703ba4c).
+(revision 361c7c02f1cdfd9afb63042cbbdf7f909d127754).
 The remote connection panel uses uqr to draw QR codes locally.
 The Markdown renderer uses Marked, marked-cjk-friendly, entities, KaTeX and yaml.
 Their licenses are distributed in markdown-LICENSE.txt.

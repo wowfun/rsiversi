@@ -42,6 +42,10 @@ export async function configureReferenceWorkspace(home, options = {}) {
   if (options.theme) {
     lines.push('- id: ui-theme', '  config:', '    preference: ' + JSON.stringify(options.theme));
   }
+  if (options.searchLayout) lines.push(
+    '- id: web-deepseek-api', '  disabled: true',
+    '- id: web', '  config:', '    fetchProvider: http',
+  );
   if (options.legacy) lines.push('- id: agent-preset-registry', '  config:', '    legacyEnabled: true', '    selectedDefault: standard');
   if (options.desktop) {
     lines.push('- id: remote-config', '  disabled: true');

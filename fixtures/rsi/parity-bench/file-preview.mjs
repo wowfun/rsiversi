@@ -1006,6 +1006,12 @@ async function recordDiff(page, mode, round, measurements) {
 
 /* ---------- Native Runner ---------- */
 
+async function checkEditAction(page) {
+  const edit = page.locator('[data-code-viewer-edit]:visible');
+  await edit.waitFor();
+  assert(await edit.isEnabled(), 'local TypeScript preview must offer editing');
+}
+
 async function waitNativeFormatReady(page, mode, roundIdx) {
   const root = mode === 'html'
     ? page.locator('.rsi-dock-host:not([hidden]) .rsi-file-preview').frameLocator('iframe')
@@ -1043,6 +1049,7 @@ async function waitNativeFormatReady(page, mode, roundIdx) {
   }
   if (mode === 'code') {
     await root.locator('pre.code-pre .code-line').first().waitFor({ state: 'visible' });
+    await checkEditAction(page);
     const check = await root.locator('pre.code-pre').evaluate((pre, expected) => {
       let count = 0;
       for (const [name, color] of CSS.highlights) {
@@ -1276,6 +1283,7 @@ async function waitReferenceFormatReady(page, mode, roundIdx) {
     return true;
   }
   if (mode === 'code') {
+    await checkEditAction(page);
     const root = page.locator('[data-textpreview-content] [data-code-viewer] .cm-content').first();
     await root.waitFor({ state: 'visible', timeout: 30_000 });
     await page.waitForFunction(

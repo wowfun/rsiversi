@@ -178,8 +178,12 @@ section before capturing the provider overview. The four `settings-*` plugin
 surfaces open the installed plugin inventory, select the corresponding built-in
 settings entry, and wait for its initial loading indicator to clear before capture.
 Web search requires a visible provider selector. On the native side,
-Exa and DeepSeek Search must both be available in that selector. Leave
-the initial selection unchanged and keep both credential fields closed.
+Exa and DeepSeek Search must both be available in that selector. Check
+a fresh native home for disabled search and closed credential editors.
+The paired layout disables the reference web-deepseek-api plugin and
+selects HTTP fetch. An empty search selector alone chooses Automatic and
+can still show the official account billing panel. Billing is outside the
+compared controls. The native default checks use an unmodified fresh home.
 `narrow-rail-1024` captures the
 idle workbench across `1024×768` and `1023×768` at both densities, locales and
 themes to compare both sides of the sidebar rail breakpoint. `diff-review`
@@ -658,7 +662,9 @@ The two documents share a timestamp origin through `performance.timeOrigin`.
 Automation round trips and subsequent content checks are outside the interval.
 Preview errors and loading notices cannot complete a sample. After the
 first code rows appear, the native check counts actual CSS syntax ranges
-inside that file and requires more than 100 plus the expected text.
+inside that file and requires more than 100 plus the expected text. Both
+products must offer an enabled Edit action on the local TypeScript file. This
+check happens after timing and leaves the file unchanged.
 Readback checks compare every cell on both worksheets and in the CSV, including empty
 fields, using in-page selection and copy without the OS clipboard.
 Both XLSX sheets specify 15 pt default row height. A visible first cell

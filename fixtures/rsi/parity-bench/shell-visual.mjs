@@ -73,6 +73,14 @@ async function openPlugins(page, first, compact) {
     const detail = panel.locator(native ? '.rsi-plugin-detail' : `[data-plugin-item-detail="${pluginItem.ref}"]`);
     await detail.locator(`:is(${native ? pluginItem.nativeReady : pluginItem.refReady}):visible`).first().waitFor();
     await detail.locator('[role="status"]').filter({hasText:/Loading|正在加载/i}).waitFor({state:'hidden'});
+    if (surface === 'settings-web-search') {
+      if (native) {
+        assert.equal(await detail.locator('#plugin-config-web-search-provider').inputValue(), 'disabled');
+        assert.equal(await detail.locator('input[type="password"]:visible').count(), 0);
+      } else {
+        assert.equal(await detail.locator('#plugin-config-web-search-billing:visible').count(), 0);
+      }
+    }
     return;
   }
   const discover = surface === 'discover';
@@ -110,7 +118,7 @@ try {
   if (conversation) {
     shell = await startConversation({ product, home, reference, binary, assets, surface });
   } else {
-    if (!native) await configureReferenceWorkspace(home);
+    if (!native) await configureReferenceWorkspace(home, {searchLayout: surface === 'settings-web-search'});
     shell = launchShell({ product, home, reference, binary, assets });
   }
   const ticket = await shell.ticket;
