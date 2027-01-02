@@ -593,7 +593,12 @@ While the reply streams, its preview advances to a new paragraph only
 when the first line ends. For a contiguous append without a newline, leave
 a closed reasoning header untouched. A correction or a new source
 recomputes the preview. A settled preview uses the first nonempty line,
-except in Compact. Opening the disclosure renders the full reasoning as
+except in Compact. Work groups retain the source line. Only a mounted,
+collapsed disclosure formats its preview, removing emphasis markers and
+abbreviating to 140 UTF-16 code units without splitting a surrogate pair.
+A line of whitespace and paired emphasis markers supplies no preview. A
+later message in the same group can still supply one.
+Opening the disclosure renders the full reasoning as
 Markdown indented beneath the title without a left border bar. Closing it releases the rendered body. Reasoning updates with
 the same reply text leave the message body untouched. The disclosure
 retains keyboard focus through updates and settlement. Automatic folding

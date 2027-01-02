@@ -1534,15 +1534,38 @@ test("a collapsed subagent branch retains inactive parents and mounts only visib
   panel.dispose();
 });
 
+test("folds share the unformatted reasoning line and Compact needs no preview", () => {
+  const line = "**Find** the   files " + "in the workspace ".repeat(80);
+  const turns = assembleConversationTurns([
+    {id:"u", role:"user", turnId:"t", text:"Check"},
+    {id:"empty", role:"assistant", turnId:"t", reasoning:"** ".repeat(300), text:""},
+    {id:"a", role:"assistant", turnId:"t", reasoning:line + "\n\nMore", text:"Done"},
+  ]);
+  for (const viewMode of ["standard","compact"]) {
+    const policy = {viewMode, collapseTiming:"completion", foldedReplies:"all"};
+    const work = projectFoldedChatItems(turns,policy,new Map());
+    const step = projectFoldedChatItems(turns,policy,new Map([[turns[0].turnKey,true]]));
+    const expected = viewMode === "standard" ? line : "";
+    assert.equal(work.find(row=>row.kind==="turn-fold").reasoningLine,expected);
+    assert.equal(step.find(row=>row.kind==="step-fold").reasoningLine,expected);
+  }
+});
+
 test("reasoning previews ignore blank work and wait for completed paragraph headings", () => {
   const text = "  **Read files**\r\nitem\n \t\r\nNext section";
   assert.equal(reasoningPreview("heading", true), "");
+  assert.equal(reasoningPreview("** ".repeat(300)), "");
+  assert.equal(reasoningPreview("***"), "*");
   assert.equal(reasoningPreview("heading", false), "heading");
   assert.equal(reasoningPreview(text, true), "Read files");
   assert.equal(reasoningPreview(text + "\r\nmore text\nlast\n", true), "Next section");
   assert.equal(reasoningPreview(text + "\r\nmore", false), "Read files");
   assert.equal(reasoningPreview("\r\n  \t\n", true), "");
   assert.equal(reasoningPreview("a".repeat(300) + "\n", true).length, 140);
+  for (const text of ["**".repeat(200) + "start", "a".repeat(138) + "🦊".repeat(300),
+    "**word** ".repeat(4000), "   **phrase** ".repeat(1600), "x".repeat(279) + "****"]) {
+    assert.equal(reasoningPreview(text), compactSnippet(text.trimStart().replaceAll("**", ""), 140));
+  }
   const [turn] = assembleConversationTurns([{id:"reply",role:"assistant",text:"Done",reasoning:" \r\n "}]);
   assert.equal(turn.stepCount, 0);
 });
@@ -1623,7 +1646,7 @@ test("work details distinguish running and historical groups and preserve every 
   for (const mode of ["compact","standard","detailed"]) {
     const settled = project(mode,false);
     assert.deepEqual(ids(settled), ["prompt","first","last"]);
-    assert.equal(settled[1].reasoningPreview, mode === "compact" ? "" : "Check the path");
+    assert.equal(settled[1].reasoningLine, mode === "compact" ? "" : "Check the path");
     assert.deepEqual(ids(project(mode,false,"final")), ["prompt","last"]);
     const opened = project(mode,false,"final",new Map([[turns[0].turnKey,true]]));
     assert.deepEqual(opened.filter(i=>i.kind==="step-fold").map(i=>i.key),["step:first","step:file"]);
@@ -1892,9 +1915,9 @@ test("process-folding & turn-outline: WeakMap-memoized 200-turn folding and virt
   assert.equal(compactItems[2].tail.turnId, "t-1");
   assert.equal(verboseItems.filter(item => item.tail?.compare).length, 200);
   assert.equal(compactItems[1].kind, "turn-fold");
-  assert.equal(compactItems[1].reasoningPreview, "");
+  assert.equal(compactItems[1].reasoningLine, "");
   assert.equal(standardItems[1].kind, "turn-fold");
-  assert.equal(standardItems[1].reasoningPreview, "Thinking line for turn 1");
+  assert.equal(standardItems[1].reasoningLine, "Thinking line for turn 1");
 
   // Verbose expands all tool entries without fold bars (user + tool + assistant = 600 entry items)
   assert.equal(verboseItems.filter(i => i.kind === "turn-fold").length, 0);

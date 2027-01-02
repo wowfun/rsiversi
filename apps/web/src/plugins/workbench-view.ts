@@ -3612,7 +3612,7 @@ export function mountWorkbenchApp(
         if (item.kind === "turn-trigger") return 48;
         if (item.kind === "turn-tail") return item.tail.files || item.tail.schedules ? 100 : 32;
         if (item.kind === "tool-fold") return 34;
-        if (item.kind === "turn-fold" || item.kind === "step-fold") return item.reasoningPreview && !item.expanded ? 56 : 36;
+        if (item.kind === "turn-fold" || item.kind === "step-fold") return item.reasoningLine && !item.expanded ? 56 : 36;
         return item.entry.role === "user"
           ? 84
           : Math.min(480, 96 + Math.floor(item.entry.text.length / 4)) + (item.tail?.files ? 72 : 0);

@@ -39,7 +39,7 @@ export interface AssembledTurn {
   edits?: Edits;
   hasNotice?: boolean;
   card?: ActionCard;
-  reasoningPreview: string;
+  reasoningLine: string;
   stepCount: number;
   isStreaming: boolean;
   hasError: boolean;
@@ -74,7 +74,7 @@ export interface StepDisclosure {
   activity: "" | "context" | ToolActivity;
   /** The first two additional kinds are named. A third adds “and more”. */
   related?: ToolActivity[];
-  reasoningPreview: string;
+  reasoningLine: string;
   expanded: boolean;
   isStreaming: boolean;
 }
@@ -111,7 +111,7 @@ interface TurnFold {
   isStreaming: boolean;
   hasError: boolean;
   turnId?: string;
-  reasoningPreview: string;
+  reasoningLine: string;
 }
 
 interface TurnTrigger {
@@ -156,7 +156,7 @@ export function compactSnippet(text: string, limit: number, continued = false): 
   return collapsed.slice(0, limit - 1).trimEnd().replace(/[\uD800-\uDBFF]$/u, "") + "…";
 }
 
-export function reasoningPreview(text: string, streaming = false): string {
+function reasoningLine(text: string, streaming = false): string {
   let line = "";
   if (streaming) {
     // Walk back over complete lines in the most recent paragraph.
@@ -174,7 +174,33 @@ export function reasoningPreview(text: string, streaming = false): string {
     const end = text.indexOf("\n", start);
     line = text.slice(start, end < 0 ? undefined : end);
   }
-  return compactSnippet(line.replaceAll("**", ""), 140);
+  // A line made only of emphasis markers leaves room for a later summary.
+  for (let i = 0; i < line.length; i++) {
+    if (line.startsWith("**", i)) i++;
+    else if (/\S/.test(line[i]!)) return line;
+  }
+  return "";
+}
+
+export function reasoningPreview(text: string, streaming = false): string {
+  return formatReasoningLine(reasoningLine(text, streaming));
+}
+
+export function formatReasoningLine(line: string): string {
+  const limit = 140;
+  // compactSnippet reads two widths plus evidence of continuation. Skip
+  // emphasis pairs when finding that prefix, even across the boundary.
+  let end = 2 * limit + 1;
+  if (line.length > end) {
+    for (let i = 0; i < end && i < line.length; i++) {
+      if (line.startsWith("**", i)) {
+        i++;
+        end += 2;
+      }
+    }
+    line = line.slice(0, end);
+  }
+  return compactSnippet(line.replaceAll("**", ""), limit);
 }
 
 const turnCache = new WeakMap<EntryList, {turns: AssembledTurn[]; coding: boolean; cards: boolean}>();
@@ -250,7 +276,7 @@ export function assembleConversationTurns(
       if (item.isError) hasError = true;
       if (item.reasoning && /\S/.test(item.reasoning)) {
         stepCount += 1;
-        if (!preview) preview = reasoningPreview(item.reasoning);
+        if (!preview) preview = reasoningLine(item.reasoning);
       }
       if (item.role === "tool") {
         compare = coding;
@@ -312,7 +338,7 @@ export function assembleConversationTurns(
       schedules,
       plan, edits, hasNotice,
       card,
-      reasoningPreview: preview,
+      reasoningLine: preview,
       stepCount,
       isStreaming,
       hasError,
@@ -466,10 +492,10 @@ export function projectFoldedChatItems(
         isStreaming: running,
         hasError: turn.hasError,
         turnId:turn.turnId,
-        reasoningPreview: policy.viewMode === "compact" ? "" : turn.reasoningPreview,
+        reasoningLine: policy.viewMode === "compact" ? "" : turn.reasoningLine,
       };
       const notice = trigger?.entry.notice;
-      if (trigger && notice?.kind === "context" && notice.source === "completion" && !work.reasoningPreview) {
+      if (trigger && notice?.kind === "context" && notice.source === "completion" && !work.reasoningLine) {
         trigger.work = work;
       } else items.push(work);
     }
@@ -493,7 +519,7 @@ export function projectFoldedChatItems(
             const key = "step:" + entry.id;
             step = {kind:"step-fold", key, turnNumber:turn.turnNumber,
               expanded:(manualDisclosures.get(key) ?? turn.hasError) === true,
-              activity:"", reasoningPreview:"", isStreaming:false};
+              activity:"", reasoningLine:"", isStreaming:false};
             items.push(step);
           }
           if (entry.role === "tool" && step.related?.length !== 3) {
@@ -501,8 +527,8 @@ export function projectFoldedChatItems(
           } else if (entry.role === "system" && !step.activity) {
             step.activity = "context";
           }
-          if (reasoning && !step.reasoningPreview && policy.viewMode !== "compact") {
-            step.reasoningPreview = reasoningPreview(entry.reasoning!, entry.streaming);
+          if (reasoning && !step.reasoningLine && policy.viewMode !== "compact") {
+            step.reasoningLine = reasoningLine(entry.reasoning!, entry.streaming);
           }
           if (!response) {
             if (step.expanded) appendCall(entry, 0);

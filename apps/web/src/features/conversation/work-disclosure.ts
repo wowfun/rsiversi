@@ -6,7 +6,7 @@ import { icon } from "../../primitives/icon.ts";
 import type { SlotAuthorityHandle } from "../../kernel/slots.ts";
 import { activityIcon, toolSeat } from "./tool-activity.ts";
 import { renderTurnTrigger, type NoticeReader } from "./recorded-notice.ts";
-import { completedDuration, stepLabel, stepSummary, turnOutcome, type FoldedChatItem } from "./process-folding.ts";
+import { completedDuration, formatReasoningLine, stepLabel, stepSummary, turnOutcome, type FoldedChatItem } from "./process-folding.ts";
 
 type Disclosure = Extract<FoldedChatItem, {kind: "turn-trigger" | "turn-fold" | "step-fold" | "tool-fold"}>;
 
@@ -199,9 +199,10 @@ export function workDisclosures(
       btn.setAttribute("title", summary);
     }
 
-    const previewText = (turn ?? step)?.reasoningPreview;
+    const line = (turn ?? step)?.reasoningLine;
     let preview = el.querySelector<HTMLElement>(":scope > .rsi-turn-fold-preview");
-    if (previewText && !item.expanded) {
+    if (line && !item.expanded) {
+      const previewText = formatReasoningLine(line);
       if (!preview) {
         preview = doc.createElement("p");
         preview.className = "rsi-turn-fold-preview";
