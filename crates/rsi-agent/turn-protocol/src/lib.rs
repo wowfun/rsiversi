@@ -1976,7 +1976,7 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         _claim: &TurnClaim,
         _source: &EffectId,
         _reviewer: Option<rsi_agent_session_protocol::ModelSelection>,
-    ) -> Result<rsi_agent_session_protocol::auto_review::Checkpoint> {
+    ) -> Result<ResponseReview> {
         Err(TurnError::StaleClaim)
     }
 

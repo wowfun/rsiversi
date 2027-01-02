@@ -4,10 +4,12 @@ use rsi_agent_session_protocol::{
     ApprovalPromptPolicy, CommandArguments, CommandRevision, ContributionId, DomainIdentity,
     DomainMutationSource, DomainRequestId, DomainSnapshot, DomainStateCommit, DomainStateUpdate,
     ModelSelection, SessionCommandInvocation, SessionPermission,
-    auto_review::{Attempt, Badge, Checkpoint, EXHAUSTED, Head, UNAVAILABLE},
+    auto_review::{Attempt, Badge, Decision, EXHAUSTED, Head, UNAVAILABLE},
 };
 use rsi_agent_store_protocol::{PreparedCasObject, StoreDomainStatePage, StoreSessionWatermarks};
-use rsi_agent_turn_protocol::{ResponsePolicy, ResponseResolution, SessionCommands};
+use rsi_agent_turn_protocol::{
+    ResponsePolicy, ResponseResolution, ResponseReview, SessionCommands,
+};
 
 use rsi_settings_protocol::SettingsScope;
 
@@ -308,7 +310,7 @@ impl AgentKernel {
         claim: &TurnClaim,
         source: &EffectId,
         action: Action,
-    ) -> TurnResult<Checkpoint> {
+    ) -> TurnResult<ResponseReview> {
         let id = claim.session_id();
         let admission = self.inner.submission_admission.acquire(id).await?;
         let (fact_anchor, calls, pending) = {
@@ -347,6 +349,11 @@ impl AgentKernel {
             ),
             None => Default::default(),
         };
+        let previous_denial = head
+            .outcome
+            .as_ref()
+            .filter(|segment| segment.badge.decision == Decision::Denied)
+            .map(|segment| segment.badge.fact_anchor);
         let retained = match action {
             Action::Begin(reviewer) => {
                 head.begin(
@@ -400,7 +407,10 @@ impl AgentKernel {
         {
             self.grant_response(claim, source)?;
         }
-        Ok(head.checkpoint)
+        Ok(ResponseReview {
+            checkpoint: head.checkpoint,
+            previous_denial,
+        })
     }
 
     async fn publish_outcome(

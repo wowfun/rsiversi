@@ -175,7 +175,7 @@ impl ToolBatch<'_> {
                 .scope
                 .lookup_local::<ModelSupportContract>()
                 .and_then(|support| support.reviewer(claim.header(), primary.model.clone()));
-            let checkpoint = self
+            let review = self
                 .driver
                 .turns
                 .begin_review(claim, source, route.as_ref().map(|r| r.selection.clone()))
@@ -191,7 +191,7 @@ impl ToolBatch<'_> {
                     () = policy.withdrawn.cancelled() => return Err(TurnError::Invalid(UNAVAILABLE.into())),
                     () = self.cancellation.cancelled() => return Err(TurnError::Cancelled),
                     () = self.stop.cancelled() => return Err(TurnError::ShuttingDown),
-                    answer = reviewer.review(self.driver.turns.as_ref(),transcript,&checkpoint,tools) => answer,
+                    answer = reviewer.review(self.driver.turns.as_ref(), transcript, &review, tools) => answer,
                 }
             } else {
                 None

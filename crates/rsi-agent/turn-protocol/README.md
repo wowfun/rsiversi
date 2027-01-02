@@ -8,7 +8,10 @@ route cannot silently switch to a Host default. The policy also receives
 the first accepted human text and selected route of an unseeded root, without
 claim authority. It must return immediately and may decline the input.
 
-After `begin_review` commits, `read_review_facts` supplies ordered
+`begin_review` returns the previous denial’s Fact anchor alongside the
+committed checkpoint. This lets the reviewer distinguish consecutive
+denials from an intervening unreviewed batch in the same transcript pass.
+After publication, `read_review_facts` supplies ordered
 [transcript pages](../auto-review/README.md) through the response's durable
 model settlement. Each page retains claim isolation and advances by the
 original Fact coordinates. It excludes any speculative suffix.

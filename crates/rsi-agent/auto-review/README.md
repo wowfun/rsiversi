@@ -49,7 +49,9 @@ Denied calls get `AUTO_REVIEW_DENIED` and allowed siblings get
 `AUTO_REVIEW_STOPPED`. The third consecutive batch denial adds guidance to
 ask for clarification or try a safer approach. The first denied call reserves
 room for that guidance in its [durable diagnostic](../session-protocol/README.md#diagnostics)
-even when the rationale needs truncation. New trusted input resets the streak.
+even when the rationale needs truncation. New trusted input and an intervening
+batch with no Auto denial both break the streak. A batch that native policy
+rejects in full therefore needs no reviewer call or extra durable record.
 Reviewer failure can request
 one [batch choice](../turn-protocol/README.md) with Ask. Denials never
 fall through to that choice. Missing authority, cancellation, unavailable

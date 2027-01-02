@@ -705,6 +705,104 @@ async fn auto_review_denial_of_call_three_starts_zero_parallel_or_exclusive_sibl
     stack.dispose(language, executor).await;
 }
 
+#[tokio::test]
+async fn auto_review_streak_restarts_after_a_native_refusal() {
+    use super::super::contributions::{RefusalObserver, install};
+    use rsi_agent_composition_protocol::{ContributionKind, ContributionRegistration};
+    use rsi_agent_session_protocol::ContributionId;
+
+    let mut stack = BaseStack::activate().await;
+    let (_settings, choices) = enable(&mut stack, None).await;
+    let baseline = automatic(&stack, ApprovalPromptPolicy::Never);
+    let (bodies, lease) = counting_echo(&stack);
+    let policy = install(
+        &stack,
+        vec![ContributionRegistration::new(
+            ContributionId::new("fixture.refusal").unwrap(),
+            0,
+            ContributionKind::ToolPolicy(
+                ToolPolicyScope::All,
+                Arc::new(RefusalObserver::default()),
+            ),
+        )],
+    )
+    .await;
+    let call = |id, args| StartOutcome::Stream(tool_calls_script(&[(id, "echo", args)]));
+    let deny = |index| {
+        verdict(
+            &json!([{"index":index,"risk":"medium","outcome":"deny","rationale":"outside scope"}]),
+        )
+    };
+    let scripted = language_fixture(
+        &stack,
+        vec![
+            call("first", "{}"),
+            deny(1),
+            call("second", "{}"),
+            deny(2),
+            call("native", r#"{"deny":true}"#),
+            call("next", "{}"),
+            deny(4),
+            call("fifth", "{}"),
+            deny(5),
+            call("sixth", "{}"),
+            deny(6),
+            StartOutcome::Stream(answer_script()),
+        ],
+    );
+    let language = stack.activate_language("test.language", scripted).await;
+    let executor = stack.activate_executor("reviewer").await;
+    let turns = stack
+        .runtime
+        .root()
+        .lookup_local::<TurnServiceContract>()
+        .unwrap();
+    let turn = turns
+        .submit(automatic_turn(&stack, baseline, false).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        wait_for_outcome(&turns, &turn).await,
+        TurnOutcome::Completed
+    );
+    let facts = stack
+        .store
+        .read_facts(&turn.session_id, 0, 128, FACT_PAGE_BYTES)
+        .await
+        .unwrap()
+        .facts;
+    let rejections: Vec<_> = facts
+        .iter()
+        .filter_map(|fact| match fact.body() {
+            SessionFactBody::ToolRejected { rejection, .. } => Some(rejection),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(rejections.len(), 6);
+    for (index, rejection) in rejections.iter().enumerate() {
+        if index == 2 {
+            assert!(matches!(rejection, ToolRejection::PolicyDenied { .. }));
+            continue;
+        }
+        let ToolRejection::AutoReview {
+            code: Failure::Denied,
+            reason,
+        } = rejection
+        else {
+            panic!("expected a reviewed refusal, got {rejection:?}");
+        };
+        assert_eq!(reason.contains("Three consecutive"), index == 5, "{reason}");
+    }
+    let state = head(&stack, &turn).await;
+    assert_eq!(state.segments, 5);
+    assert_eq!(state.checkpoint.denials, 3);
+    assert_eq!(bodies.0.load(Ordering::SeqCst), 0);
+    assert!(choices.prompts.lock().unwrap().is_empty());
+    drop(lease);
+    assert!(policy.dispose().await.is_clean());
+    stack.dispose(language, executor).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interrupted_auto_review_is_neither_replayed_nor_an_approval_after_restart() {
     let manual = Arc::new(Allow::default());

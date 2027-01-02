@@ -5,10 +5,12 @@
 use futures_util::StreamExt as _;
 use rsi_agent_session_protocol::{
     EffectId, MAXIMUM_AGENT_DIAGNOSTIC_BYTES,
-    auto_review::{Checkpoint, Decision, EXHAUSTED, Failure, Instructions, MAX_SEGMENT},
+    auto_review::{Decision, EXHAUSTED, Failure, Instructions, MAX_SEGMENT},
     diagnostic_text,
 };
-use rsi_agent_turn_protocol::{ResponseResolution, ReviewerRoute, TurnClaim, TurnExecution};
+use rsi_agent_turn_protocol::{
+    ResponseResolution, ResponseReview, ReviewerRoute, TurnClaim, TurnExecution,
+};
 use rsi_ai_protocol::{
     AiError, ContentBlock, ErrorKind, FinishReason, LanguageAssembler, LanguageCall,
     LanguageCallOrigin, LanguageEvent, LanguageOutput, LanguageRequest, LanguageRequestOptions,
@@ -154,12 +156,19 @@ impl Reviewer<'_> {
         &self,
         turns: &dyn TurnExecution,
         transcript: &mut Transcript,
-        checkpoint: &Checkpoint,
+        review: &ResponseReview,
         tools: &[ToolDefinition],
     ) -> Option<Judgment> {
+        let checkpoint = &review.checkpoint;
         let attempt = checkpoint.in_flight_attempt.as_ref()?;
         let (count, summary) = transcript
-            .advance(self, turns, checkpoint.instructions.as_ref(), attempt)
+            .advance(
+                self,
+                turns,
+                checkpoint.instructions.as_ref(),
+                attempt,
+                review.previous_denial,
+            )
             .await?;
         let (messages, pending) = transcript.request(self, tools, count)?;
         let verdicts = self
@@ -179,8 +188,8 @@ impl Reviewer<'_> {
                 verdicts,
             },
             instructions: summary,
-            new_input: transcript.new_input,
-            note: if !transcript.new_input && checkpoint.denials == 2 {
+            reset_denials: transcript.reset_denials,
+            note: if !transcript.reset_denials && checkpoint.denials == 2 {
                 denied
             } else {
                 None
@@ -286,7 +295,7 @@ struct Record {
 pub struct Judgment {
     record: Record,
     instructions: Option<Instructions>,
-    new_input: bool,
+    reset_denials: bool,
     note: Option<usize>,
 }
 
@@ -299,7 +308,7 @@ impl Judgment {
                 verdicts: Vec::new(),
             },
             instructions: None,
-            new_input: false,
+            reset_denials: false,
             note: None,
         }
     }
@@ -368,7 +377,7 @@ impl Judgment {
         .map_err(|_| rsi_agent_turn_protocol::TurnError::Invalid(EXHAUSTED.into()))?;
         Ok(ResponseResolution {
             decision: self.record.decision,
-            reset_denials: self.new_input,
+            reset_denials: self.reset_denials,
             instructions: self.instructions.take(),
             segment,
         })

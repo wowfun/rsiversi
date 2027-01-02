@@ -720,7 +720,7 @@ async fn policy_constraints_accumulate_and_denial_never_starts_the_tool() {
 struct Settled(AtomicUsize);
 
 #[derive(Debug, Default)]
-struct RefusalObserver(Mutex<Vec<String>>);
+pub(super) struct RefusalObserver(Mutex<Vec<String>>);
 
 #[derive(Debug, Default)]
 struct HeldRefusal(CancellationToken);

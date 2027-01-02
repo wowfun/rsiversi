@@ -78,7 +78,7 @@ pub struct Transcript {
     calls: usize,
     body: Vec<(Message, bool)>,
     bytes: usize,
-    pub(super) new_input: bool,
+    pub(super) reset_denials: bool,
 }
 
 impl Transcript {
@@ -167,7 +167,7 @@ impl Transcript {
         }
         let mut ok = Some(());
         visit_inputs(header, fact.body(), |speaker, text| {
-            self.new_input |= speaker.trusted();
+            self.reset_denials |= speaker.trusted();
             if ok.is_some() && !text.is_empty() {
                 ok = block(speaker, seq, text, MAX_REQUEST_BYTES - self.bytes)
                     .and_then(|body| self.push(body, speaker.trusted()));
@@ -183,8 +183,9 @@ impl Transcript {
         turns: &dyn TurnExecution,
         prior: Option<&Instructions>,
         attempt: &Attempt,
+        previous_denial: Option<u64>,
     ) -> Option<(usize, Option<Instructions>)> {
-        self.new_input = false;
+        self.reset_denials = previous_denial.is_none();
         if let Some(prior) = prior
             && self.after < prior.through
         {
@@ -201,7 +202,8 @@ impl Transcript {
                 if compaction_installed(fact.body()) {
                     let trusted = self.take_trusted();
                     if trusted.is_empty() {
-                        *self = Self::default();
+                        self.calls = 0;
+                        self.bytes = 0;
                     } else {
                         // Consecutive compactions can install without any new
                         // instructions. Carry the summary across unchanged.
@@ -226,7 +228,9 @@ impl Transcript {
                         .then_some((count, replacement));
                 }
                 if count > 0 {
-                    self.new_input = false;
+                    // Native refusals have no review record. Only the preceding
+                    // denied response can continue a run of Auto refusals.
+                    self.reset_denials = Some(seq) != previous_denial;
                 }
             }
             self.after = page.through_seq;

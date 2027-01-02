@@ -14,6 +14,15 @@ pub struct ResponsePolicy {
     pub withdrawn: CancellationToken,
 }
 
+/// Inputs from the same domain read as the committed attempt.
+#[derive(Debug)]
+pub struct ResponseReview {
+    /// Durable instructions and current attempt.
+    pub checkpoint: auto_review::Checkpoint,
+    /// Settlement of the preceding denial, absent after other outcomes or interruption.
+    pub previous_denial: Option<u64>,
+}
+
 /// One outcome for the entire proposed batch. Publication never grants replay.
 #[derive(Debug)]
 pub struct ResponseResolution {
@@ -21,7 +30,7 @@ pub struct ResponseResolution {
     pub decision: auto_review::Decision,
     /// Reviewer-only replacement for previous compacted instructions.
     pub instructions: Option<auto_review::Instructions>,
-    /// New direct input since the preceding decision breaks a denial streak.
+    /// Trusted input or an intervening response with calls breaks a denial streak.
     pub reset_denials: bool,
     /// Immutable record of the decisions, encoded by their owner.
     pub segment: Vec<u8>,

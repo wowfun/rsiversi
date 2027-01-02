@@ -221,7 +221,7 @@ impl TurnExecution for AgentKernel {
         claim: &TurnClaim,
         source: &EffectId,
         reviewer: Option<rsi_agent_session_protocol::ModelSelection>,
-    ) -> TurnResult<rsi_agent_session_protocol::auto_review::Checkpoint> {
+    ) -> TurnResult<rsi_agent_turn_protocol::ResponseReview> {
         self.commit_review(claim, source, auto_review::Action::Begin(reviewer))
             .await
     }
