@@ -151,6 +151,8 @@ instant when it may be delivered again. Both delivery paths hold a reused
 target through its activity. The linked one-minute interval starts at the scheduled
 occurrence for a recurring automatic delivery and at admission for a one-shot
 or operator delivery. The catalog and Session projection share that deadline.
+`ScheduleController::delivery_holds` reports Session-owned reminders only.
+A request ID identifies a reminder within the Session that created it.
 
 The `rsi.schedule.next` Session projection gives the next automatic reminder
 as a linked `ScheduleMark` with its ID, optional explicit title, effective

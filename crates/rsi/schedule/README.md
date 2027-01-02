@@ -2,8 +2,12 @@
 
 The native Host-generation controller waits on one UTC timer for all scheduled
 Sessions. A future reminder holds its Session identity and next UTC deadline.
-Operator follow-ups share one idle wait per active target Session. The current
-holds wake catalog subscribers on admission and release. Recovery checks the
+Operator follow-ups share one idle wait per active target Session. A
+Session-owned reminder and a Workspace task can have the same ID and
+destination. Their execution holds belong to separate catalogs, including
+after restart. Admission and release wake only the owning catalog. A
+delivery admitted during an idle observation requires a fresh idle check
+before releasing either owner's holds. Recovery checks the
 last message in the canonical inbox before admitting another delivery.
 The controller previews the [due input](../../rsi-agent/schedule/README.md)
 at the observed time and sends it for atomic reservation. The driver keeps only the selected input while awaiting admission or settlement.

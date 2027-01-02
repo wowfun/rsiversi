@@ -1,7 +1,7 @@
 //! Owner-only task management. Observing the calendar creates no Session.
 use super::{
     ActivationPlan, ConfigValue, DomainRequestId, MetaError, PluginFactory, PreparedActivation,
-    ScheduleController, ScheduleService, WorkspaceScheduleContract, workspace::Change,
+    ScheduleService, WorkspaceScheduleContract, workspace::Change,
 };
 use rsi_api_protocol::{
     ApiContext, ApiError, ApiHandler, ApiMessage, ApiOutput, ApiRegistrarContract, ApiRegistration,
@@ -118,7 +118,7 @@ impl ApiHandler for Observer {
             return Err(ApiError::Invalid("Expected a task subscription".into()));
         };
         let owner = self.0.clone();
-        let mut holds = owner.delivery_holds();
+        let mut holds = owner.inner.holds.workspace.subscribe();
         let stream = async_stream::try_stream! {
             let mut last_revision = None;
             let mut live = Vec::new();

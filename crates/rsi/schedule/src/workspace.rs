@@ -602,7 +602,7 @@ impl WorkspaceSchedules {
 
 impl ScheduleService {
     fn request_delivery(&self, task: &mut Task, now: u64) -> Result<(), String> {
-        if task.running(&self.inner.delivery_holds.borrow())
+        if task.running(&self.inner.holds.workspace.borrow())
             || self.archived(&task.reserved_session_id)
         {
             return Err("Task is running or its Session is archived".into());
@@ -620,7 +620,7 @@ impl ScheduleService {
     }
     fn check_ended(&self, tasks: &[Observed]) -> Result<(), String> {
         let table = self.inner.workspace.table.snapshot().map_err(display)?;
-        let holds = self.inner.delivery_holds.borrow();
+        let holds = self.inner.holds.workspace.borrow();
         for row in tasks {
             let task = table
                 .get(row.id.as_str())

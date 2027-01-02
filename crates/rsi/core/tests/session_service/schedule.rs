@@ -2181,6 +2181,11 @@ async fn workspace_holds_a_queued_follow_up_through_restart() {
         .attach(&session)
         .await
         .unwrap();
+    target.execute_command(command(
+        id.as_str().unwrap(),
+        target.commands().await.unwrap().revision(),
+        json!({"action":"create","prompt":"Different reminder","rule":{"kind":"after","delay_ms":3_600_000}}),
+    )).await.unwrap();
     tokio::select! {
         () = run_message_to_terminal(&target, "blocker") => panic!("the blocker must remain active"),
         result = wait() => result.unwrap(),
@@ -2190,6 +2195,7 @@ async fn workspace_holds_a_queued_follow_up_through_restart() {
         workspace_update(&mut stream, |rows| rows[0]["reminder"]["consumed"] == true).await;
     assert_eq!(queued[0]["running"], true);
     assert_eq!(target.inspect().await.unwrap().pending.len(), 1);
+    assert_independent_reminder(&running, &id).await;
     drop((stream, target));
     assert!(running.shutdown().await.is_clean());
 
@@ -2199,6 +2205,7 @@ async fn workspace_holds_a_queued_follow_up_through_restart() {
         .expect("the queued follow-up reaches the provider");
     let mut stream = workspace_stream(&restarted).await;
     let current = workspace_update(&mut stream, |_| true).await;
+    assert_independent_reminder(&restarted, &id).await;
     assert_eq!(current, queued);
     let revision = &current[0]["revision"];
     let clear = json!({"action":"clear_ended","tasks":[{"id":id,"revision":revision}]});
@@ -2219,6 +2226,21 @@ async fn workspace_holds_a_queued_follow_up_through_restart() {
     drop(stream);
     assert!(restarted.shutdown().await.is_clean());
     provider.abort();
+}
+
+async fn assert_independent_reminder(running: &RunningRsi, id: &Value) {
+    let catalog = running
+        .session_service()
+        .unwrap()
+        .scheduled_tasks(None)
+        .await
+        .unwrap();
+    let local = &catalog.sessions[0].reminders[0];
+    assert_eq!(local.rule.id.as_str(), id.as_str().unwrap());
+    assert!(
+        !local.executing,
+        "a Workspace task cannot hold the Session reminder with the same ID"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

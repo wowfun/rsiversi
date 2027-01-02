@@ -4,9 +4,9 @@
 use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt};
 use rsi_agent_schedule::{
-    ReserveSchedule, SCHEDULE_DISPATCH, SCHEDULE_DOMAIN, SCHEDULE_RESERVE, SCHEDULE_SETTLE,
-    ScheduleClock, ScheduleController, ScheduleControllerContract, ScheduleEpoch, ScheduleMark,
-    ScheduleState, SettleSchedule, mutation_id, owner, request_id,
+    DeliveryHolds, ReserveSchedule, SCHEDULE_DISPATCH, SCHEDULE_DOMAIN, SCHEDULE_RESERVE,
+    SCHEDULE_SETTLE, ScheduleClock, ScheduleController, ScheduleControllerContract, ScheduleEpoch,
+    ScheduleMark, ScheduleState, SettleSchedule, mutation_id, owner, request_id,
 };
 use rsi_agent_session_protocol::{
     CommandArguments, CommandRevision, ContinuationInput, ContributionId, DomainMutationSource,
@@ -24,11 +24,11 @@ use rsi_meta::{
 };
 use std::result::Result;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, Weak},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Mutex as AsyncMutex, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 mod api;
@@ -61,6 +61,66 @@ impl ScheduleClock for UtcClock {
         }
     }
 }
+
+#[derive(Clone, Copy)]
+enum DeliveryOwner {
+    Session,
+    Workspace,
+}
+
+#[derive(Debug, Default)]
+struct Holds {
+    session: watch::Sender<DeliveryHolds>,
+    workspace: watch::Sender<DeliveryHolds>,
+}
+
+impl Holds {
+    // The generation gate serializes admissions with release across both owners.
+    // Only the first delivery to a destination starts an idle waiter.
+    fn admit(&self, owner: DeliveryOwner, session: &SessionId, task: &DomainRequestId) -> bool {
+        let (own, other) = match owner {
+            DeliveryOwner::Session => (&self.session, &self.workspace),
+            DeliveryOwner::Workspace => (&self.workspace, &self.session),
+        };
+        let mut first = false;
+        own.send_if_modified(|rows| {
+            let tasks = rows.entry(session.clone()).or_default();
+            first = tasks.is_empty();
+            tasks.insert(task.clone())
+        });
+        first && !other.borrow().contains_key(session)
+    }
+
+    fn counts(&self, session: &SessionId) -> [usize; 2] {
+        [&self.session, &self.workspace]
+            .map(|holds| holds.borrow().get(session).map_or(0, BTreeSet::len))
+    }
+
+    fn release(
+        &self,
+        session: &SessionId,
+        observed: [usize; 2],
+        timer: &tokio::sync::Notify,
+    ) -> bool {
+        // Under the gate, only this waiter can remove holds for this destination.
+        if self.counts(session) != observed {
+            return false;
+        }
+        let [reminders, tasks] = observed;
+        let clear = |rows: &mut DeliveryHolds| {
+            rows.remove(session);
+        };
+        if reminders != 0 {
+            self.session.send_modify(clear);
+        }
+        if tasks != 0 {
+            self.workspace.send_modify(clear);
+            timer.notify_one();
+        }
+        true
+    }
+}
+
 /// One generation's bounded set of live timer owners.
 #[derive(Clone, Debug)]
 pub struct ScheduleService {
@@ -70,7 +130,7 @@ pub struct ScheduleService {
 struct Inner {
     context: rsi_meta::Context,
     workspace: workspace::WorkspaceSchedules,
-    delivery_holds: tokio::sync::watch::Sender<rsi_agent_schedule::DeliveryHolds>,
+    holds: Holds,
     turns: Arc<dyn TurnService>,
     execution: Arc<dyn TurnExecution>,
     store: Arc<dyn SessionStore>,
@@ -136,7 +196,7 @@ impl ScheduleService {
             inner: Arc::new(Inner {
                 context: plan.context().clone(),
                 workspace: workspace::WorkspaceSchedules::open(plan).await?,
-                delivery_holds: tokio::sync::watch::channel(BTreeMap::new()).0,
+                holds: Holds::default(),
                 turns: plan.local::<TurnServiceContract>()?,
                 execution: plan.local::<TurnExecutionContract>()?,
                 store: plan.local::<SessionStoreContract>()?,
@@ -486,8 +546,8 @@ impl ScheduleService {
 }
 #[async_trait]
 impl ScheduleController for ScheduleService {
-    fn delivery_holds(&self) -> tokio::sync::watch::Receiver<rsi_agent_schedule::DeliveryHolds> {
-        self.inner.delivery_holds.subscribe()
+    fn delivery_holds(&self) -> watch::Receiver<DeliveryHolds> {
+        self.inner.holds.session.subscribe()
     }
 
     fn mark_tasks<'a>(
@@ -567,7 +627,8 @@ impl ScheduleController for ScheduleService {
         }
         if self
             .inner
-            .delivery_holds
+            .holds
+            .session
             .borrow()
             .get(session)
             .is_some_and(|tasks| tasks.contains(task))
@@ -588,38 +649,7 @@ impl ScheduleController for ScheduleService {
         session: &SessionId,
         task: &rsi_agent_session_protocol::DomainRequestId,
     ) {
-        let _gate = self.inner.gate.lock().unwrap();
-        if self.inner.stop.is_cancelled() {
-            return;
-        }
-        let mut first = false;
-        self.inner.delivery_holds.send_if_modified(|sessions| {
-            let tasks = sessions.entry(session.clone()).or_default();
-            first = tasks.is_empty();
-            tasks.insert(task.clone())
-        });
-        if !first {
-            return;
-        }
-        let service = self.clone();
-        let session = session.clone();
-        self.inner.tasks.spawn(async move {
-            loop {
-                let count = service.inner.delivery_holds.borrow()[&session].len();
-                tokio::select! { biased;
-                    () = service.inner.stop.cancelled() => return,
-                    result = service.inner.turns.wait_idle(&session) => {
-                        if let Err(error) = result { service.record_failure(&session, &display(error)); }
-                    }
-                }
-                // A second task may have published after this idle observation.
-                if service.inner.delivery_holds.send_if_modified(|sessions| {
-                    if sessions[&session].len() != count { return false; }
-                    sessions.remove(&session);
-                    true
-                }) { service.inner.changed.notify_one(); break; }
-            }
-        });
+        self.hold(DeliveryOwner::Session, session, task);
     }
     async fn refresh_pending(
         &self,
@@ -826,7 +856,7 @@ impl ScheduleService {
                     .map(|(session, alarm)| (session.clone(), alarm.at()));
                 drop(calendar);
                 let workspace = self.inner.workspace.next(
-                    &self.inner.delivery_holds.borrow(),
+                    &self.inner.holds.workspace.borrow(),
                     failed,
                     |session| archived.as_ref().is_some_and(|rows| rows.contains(session)),
                 );
@@ -1005,14 +1035,40 @@ impl ScheduleService {
         self.inner.changed.notify_one();
     }
 
+    fn hold(&self, owner: DeliveryOwner, session: &SessionId, task: &DomainRequestId) {
+        let _gate = self.inner.gate.lock().unwrap();
+        if self.inner.stop.is_cancelled() || !self.inner.holds.admit(owner, session, task) {
+            return;
+        }
+        let service = self.clone();
+        let session = session.clone();
+        self.inner.tasks.spawn(async move {
+            let inner = &service.inner;
+            loop {
+                let counts = inner.holds.counts(&session);
+                tokio::select! { biased;
+                    () = inner.stop.cancelled() => return,
+                    result = inner.turns.wait_idle(&session) => {
+                        if let Err(error) = result { service.record_failure(&session, &display(error)); }
+                    }
+                }
+                let _gate = inner.gate.lock().unwrap();
+                if inner.holds.release(&session, counts, &inner.changed) {
+                    break;
+                }
+            }
+        });
+    }
+
     async fn restore_delivery(
         &self,
+        owner: DeliveryOwner,
         session: &SessionId,
         task: &DomainRequestId,
         message: &MessageId,
     ) {
         match self.delivery_active(session, message).await {
-            Ok(true) => self.hold_delivery(session, task),
+            Ok(true) => self.hold(owner, session, task),
             Ok(false) => {}
             Err(problem) => self.record_failure(session, &problem),
         }
@@ -1046,8 +1102,13 @@ impl ScheduleService {
                                     .as_ref()
                                     .is_none_or(|r| r.input.message_id != last.message_id)
                             {
-                                self.restore_delivery(&session, &reminder.id, &last.message_id)
-                                    .await;
+                                self.restore_delivery(
+                                    DeliveryOwner::Session,
+                                    &session,
+                                    &reminder.id,
+                                    &last.message_id,
+                                )
+                                .await;
                             }
                         }
                         self.schedule(&session, &state);
@@ -1151,6 +1212,36 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shared_idle_wait_rechecks_both_owners_and_signals_only_the_changed_catalog() {
+        let holds = Holds::default();
+        let timer = tokio::sync::Notify::new();
+        let dest = SessionId::new("same-session").unwrap();
+        let id = DomainRequestId::new("same-task").unwrap();
+        let mut reminders = holds.session.subscribe();
+        let mut tasks = holds.workspace.subscribe();
+
+        assert!(holds.admit(DeliveryOwner::Workspace, &dest, &id));
+        assert!(!reminders.has_changed().unwrap());
+        assert!(tasks.borrow_and_update()[&dest].contains(&id));
+        let busy = holds.counts(&dest);
+        assert!(!holds.admit(DeliveryOwner::Session, &dest, &id));
+        assert!(reminders.borrow_and_update()[&dest].contains(&id));
+        assert!(!holds.release(&dest, busy, &timer));
+        assert!(!reminders.has_changed().unwrap());
+        assert!(!tasks.has_changed().unwrap());
+        assert!(holds.release(&dest, holds.counts(&dest), &timer));
+        assert!(timer.notified().now_or_never().is_some());
+        assert!(reminders.has_changed().unwrap() && reminders.borrow_and_update().is_empty());
+        assert!(tasks.has_changed().unwrap() && tasks.borrow_and_update().is_empty());
+
+        assert!(holds.admit(DeliveryOwner::Session, &dest, &id));
+        assert!(holds.release(&dest, holds.counts(&dest), &timer));
+        assert!(!tasks.has_changed().unwrap());
+        assert!(timer.notified().now_or_never().is_none());
+    }
+
     #[tokio::test(start_paused = true)]
     async fn contention_retries_fresh_operation_and_is_bounded() {
         let calls = std::cell::Cell::new(0);

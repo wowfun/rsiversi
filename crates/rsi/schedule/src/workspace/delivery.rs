@@ -1,7 +1,7 @@
 //! Reserve before creating a destination. The inbox is the acknowledgment.
 use super::{Ceiling, Observed, SandboxMode, Suspension, Task};
 use crate::{
-    ScheduleController, ScheduleService, SessionId, StoreError,
+    DeliveryOwner, ScheduleService, SessionId, StoreError,
     delivery::{matches_delivery, schedule_attribution},
     display,
 };
@@ -62,12 +62,17 @@ impl ScheduleService {
                         .as_ref()
                         .expect("validated Workspace delivery");
                     if page.sessions.binary_search(session).is_err()
-                        || task.running(&self.inner.delivery_holds.borrow())
+                        || task.running(&self.inner.holds.workspace.borrow())
                     {
                         continue;
                     }
-                    self.restore_delivery(session, &task.reminder.id, &last.message_id)
-                        .await;
+                    self.restore_delivery(
+                        DeliveryOwner::Workspace,
+                        session,
+                        &task.reminder.id,
+                        &last.message_id,
+                    )
+                    .await;
                 }
                 if !page.has_more {
                     break;
@@ -267,7 +272,7 @@ impl ScheduleService {
             };
             if current.due().is_none_or(|at| at > now)
                 || self.archived(&current.reserved_session_id)
-                || current.running(&self.inner.delivery_holds.borrow())
+                || current.running(&self.inner.holds.workspace.borrow())
             {
                 return Ok(());
             }
@@ -289,7 +294,7 @@ impl ScheduleService {
                 if let Some(probe) = crate::DELIVERY_PHASE.get() {
                     probe("before-confirm", &task.reserved_session_id);
                 }
-                self.hold_delivery(&task.reserved_session_id, id);
+                self.hold(DeliveryOwner::Workspace, &task.reserved_session_id, id);
                 task.confirm(self.inner.clock.now_ms())
                     .map_err(|_| task.revision)?;
             }
