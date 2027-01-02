@@ -1387,6 +1387,8 @@ dependencies = [
  "rsi-meta-contract",
  "serde",
  "serde_json",
+ "smallvec",
+ "sync_wrapper",
  "thiserror",
  "tokio",
  "tokio-util",

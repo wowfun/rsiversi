@@ -6060,6 +6060,8 @@ dependencies = [
  "schemars 1.2.2",
  "serde",
  "serde_json",
+ "smallvec",
+ "sync_wrapper",
  "thiserror 2.0.20",
  "tokio",
  "tokio-util",

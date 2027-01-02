@@ -1438,7 +1438,7 @@ fn request_too_large() -> SemanticError {
 )]
 pub struct LanguageRequest {
     data: std::sync::Arc<LanguageRequestData>,
-    retention: Option<std::sync::Arc<Vec<std::sync::Arc<dyn Send + Sync>>>>,
+    retention: rsi_api_protocol::RetainedGuards,
 }
 #[derive(Clone, Debug, PartialEq)]
 struct LanguageRequestData {
@@ -1501,7 +1501,7 @@ impl<'de> Deserialize<'de> for LanguageRequest {
                 settings: wire.settings,
                 extensions: wire.extensions,
             }),
-            retention: None,
+            retention: rsi_api_protocol::RetainedGuards::default(),
         };
         request
             .refresh_weight()
@@ -1513,9 +1513,8 @@ impl<'de> Deserialize<'de> for LanguageRequest {
 impl LanguageRequest {
     /// Attaches opaque resource ownership, excluded from wire bytes and equality.
     #[must_use]
-    pub fn with_retention<T: Send + Sync + 'static>(mut self, guard: T) -> Self {
-        let owners = self.retention.get_or_insert_with(Default::default);
-        std::sync::Arc::make_mut(owners).push(std::sync::Arc::new(guard));
+    pub fn with_retention<T: Send + 'static>(mut self, guard: T) -> Self {
+        self.retention.push(guard);
         self
     }
     /// Returns the cached exact canonical weight established at validation.
@@ -1547,7 +1546,7 @@ impl LanguageRequest {
     }
 
     fn mutable(&mut self) -> Result<&mut LanguageRequestData, SemanticError> {
-        if self.retention.is_some() {
+        if !self.retention.is_empty() {
             return Err(SemanticError::new(
                 "request.retained",
                 "request",
@@ -1595,7 +1594,7 @@ impl LanguageRequest {
                 settings: options.settings,
                 extensions: options.extensions,
             }),
-            retention: None,
+            retention: rsi_api_protocol::RetainedGuards::default(),
         })
     }
 
@@ -1655,7 +1654,7 @@ impl LanguageRequest {
 
     /// Consumes this request, transferring its messages without cloning them.
     pub fn into_messages(self) -> Result<Vec<Message>, SemanticError> {
-        if self.retention.is_some() {
+        if !self.retention.is_empty() {
             return Err(SemanticError::new(
                 "request.retained",
                 "request",

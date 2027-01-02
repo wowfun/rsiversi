@@ -22,7 +22,7 @@ mod upload;
 pub use authentication::*;
 pub use budget::{
     ByteAccumulator, ByteAdmission, ByteBudget, ByteReceiver, ByteReservation, RetainedBytes,
-    measure_json,
+    RetainedGuards, measure_json,
 };
 pub use call::*;
 pub use client::*;

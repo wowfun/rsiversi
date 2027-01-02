@@ -3664,6 +3664,8 @@ dependencies = [
  "rsi-meta-contract",
  "serde",
  "serde_json",
+ "smallvec",
+ "sync_wrapper",
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
@@ -5397,9 +5399,12 @@ dependencies = [
 name = "rsi-ui-api"
 version = "0.0.1"
 dependencies = [
+ "arrayvec",
+ "async-stream",
  "async-trait",
  "futures-util",
  "rsi-api-protocol",
+ "rsi-counters",
  "rsi-meta",
  "rsi-ui",
  "serde",

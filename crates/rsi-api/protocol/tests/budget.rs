@@ -694,6 +694,32 @@ fn repeated_retention_attachment_drops_without_recursive_wrappers() {
 }
 
 #[test]
+fn split_reservations_share_only_the_guards_captured_at_the_split() {
+    use std::sync::Arc;
+    let budget = ByteBudget::new(2).unwrap();
+    let shared = Arc::new(());
+    let late = Arc::new(());
+    let mut reservation = budget
+        .reserve(2)
+        .unwrap()
+        .with_retention(std::cell::Cell::new(shared.clone()));
+    let sibling = reservation.split(1).unwrap();
+    let wire = reservation
+        .with_retention(late.clone())
+        .copy(b"x")
+        .unwrap()
+        .into_bytes();
+    assert_eq!(Arc::strong_count(&late), 2);
+    drop(wire);
+    assert_eq!(budget.used(), 1);
+    assert_eq!(Arc::strong_count(&late), 1);
+    assert_eq!(Arc::strong_count(&shared), 2);
+    drop(sibling);
+    assert_eq!(budget.used(), 0);
+    assert_eq!(Arc::strong_count(&shared), 1);
+}
+
+#[test]
 fn newly_attached_guards_do_not_follow_existing_siblings() {
     let budget = ByteBudget::new(1).unwrap();
     let original = budget.copy(b"x").unwrap();

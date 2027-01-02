@@ -22,6 +22,8 @@ tokio-util.workspace = true
 tokio.workspace = true
 bytes.workspace = true
 arrayvec.workspace = true
+smallvec = { workspace = true, features = ["union"] }
+sync_wrapper.workspace = true
 hex.workspace = true
 serde.workspace = true
 serde_json.workspace = true

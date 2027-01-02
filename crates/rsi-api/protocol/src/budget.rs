@@ -61,7 +61,7 @@ impl ByteBudget {
         ByteReservation {
             budget: Some(self.clone()),
             bytes,
-            retention: None,
+            retention: RetainedGuards::default(),
         }
     }
     // An exact allocation and a growth request share the same atomic admission.
@@ -158,26 +158,31 @@ impl From<ByteBudget> for ByteAdmission {
 pub struct ByteReservation {
     budget: Option<ByteBudget>,
     bytes: usize,
-    retention: Option<Retentions>,
+    retention: RetainedGuards,
 }
 
-#[derive(Clone)]
-struct OpaqueRetention {
-    _owner: Arc<dyn Send + Sync>,
-}
-impl fmt::Debug for OpaqueRetention {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("retained owner")
+type Owners = smallvec::SmallVec<[Arc<dyn Send + Sync>; 2]>;
+
+/// Flat resource ownership shared by clones until the next attachment.
+#[derive(Clone, Default)]
+pub struct RetainedGuards(Option<Arc<Owners>>);
+
+impl RetainedGuards {
+    /// Keeps this guard alive with the existing owners and any subsequent clones.
+    pub fn push<T: Send + 'static>(&mut self, guard: T) {
+        let owner = Arc::new(sync_wrapper::SyncWrapper::new(guard));
+        Arc::make_mut(self.0.get_or_insert_with(Default::default)).push(owner);
+    }
+
+    /// Whether the value has no attached resource owners.
+    pub fn is_empty(&self) -> bool {
+        self.0.is_none()
     }
 }
 
-// Copy-on-write membership keeps new guards off existing siblings; each guard
-// is a flat shared owner, so attachment depth cannot become destructor depth.
-#[derive(Clone, Debug, Default)]
-struct Retentions(Arc<Vec<OpaqueRetention>>);
-impl Retentions {
-    fn push(&mut self, owner: Arc<dyn Send + Sync>) {
-        Arc::make_mut(&mut self.0).push(OpaqueRetention { _owner: owner });
+impl fmt::Debug for RetainedGuards {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("RetainedGuards")
     }
 }
 
@@ -185,24 +190,21 @@ impl ByteReservation {
     /// Transfers exact-length admission from another resource owner without a
     /// second pool. Acquire the guard before allocating; the API limit still applies.
     /// Shrinking the byte ceiling does not change the external guard's charge.
-    pub fn from_retention<T: Send + Sync + 'static>(bytes: usize, guard: T) -> Result<Self> {
+    pub fn from_retention<T: Send + 'static>(bytes: usize, guard: T) -> Result<Self> {
         if bytes > MAXIMUM_API_BYTES {
             return Err(ApiError::Invalid("API read exceeds 64 MiB".into()));
         }
         Ok(Self {
             budget: None,
             bytes,
-            retention: Some(Retentions(Arc::new(vec![OpaqueRetention {
-                _owner: Arc::new(guard),
-            }]))),
-        })
+            retention: RetainedGuards::default(),
+        }
+        .with_retention(guard))
     }
     /// Pins opaque admission through split, worker ownership and retained storage.
     #[must_use]
-    pub fn with_retention<T: Send + Sync + 'static>(mut self, guard: T) -> Self {
-        self.retention
-            .get_or_insert_with(Retentions::default)
-            .push(Arc::new(guard));
+    pub fn with_retention<T: Send + 'static>(mut self, guard: T) -> Self {
+        self.retention.push(guard);
         self
     }
     fn grow(&mut self, required: usize, preferred: usize) -> Result<()> {
@@ -414,7 +416,7 @@ impl ByteReceiver {
     /// Transfers storage without copying, retaining the complete allocated capacity.
     pub fn finish(self) -> RetainedBytes {
         let capacity = self.data.capacity();
-        RetainedBytes(Bytes::from_owner(self), capacity, None)
+        RetainedBytes(Bytes::from_owner(self), capacity, RetainedGuards::default())
     }
     /// Trims excessive slack before handing off a completed variable-length body.
     ///
@@ -431,7 +433,7 @@ impl ByteReceiver {
         compact(&mut self.data);
         let capacity = self.data.capacity();
         let mut reservation = destination.reserve_capacity(self.data.len(), capacity)?;
-        reservation.retention = self.reservation.retention.take();
+        reservation.retention = std::mem::take(&mut self.reservation.retention);
         if reservation.bytes < capacity {
             return reservation.copy(&self.data);
         }
@@ -458,7 +460,7 @@ impl AsRef<[u8]> for ByteReceiver {
 
 /// Immutable bytes whose last clone or slice owns their allocation's reservation.
 #[derive(Clone)]
-pub struct RetainedBytes(Bytes, usize, Option<Retentions>);
+pub struct RetainedBytes(Bytes, usize, RetainedGuards);
 
 impl PartialEq for RetainedBytes {
     fn eq(&self, other: &Self) -> bool {
@@ -483,9 +485,7 @@ impl RetainedBytes {
     /// transport transfer. Does not copy data or replace its byte reservation.
     #[must_use]
     pub fn with_retention<T: Send + 'static>(mut self, guard: T) -> Self {
-        self.2
-            .get_or_insert_with(Retentions::default)
-            .push(Arc::new(std::sync::Mutex::new(guard)));
+        self.2.push(guard);
         self
     }
     /// Returns a checked slice. Nonempty slices retain the complete allocation
@@ -511,27 +511,31 @@ impl RetainedBytes {
         Ok(Self(
             self.0.slice(start..end),
             if start == end { 0 } else { self.1 },
-            if start == end { None } else { self.2.clone() },
+            if start == end {
+                RetainedGuards::default()
+            } else {
+                self.2.clone()
+            },
         ))
     }
     /// Transfers the buffer to a byte-oriented transport without losing its owner.
     pub fn into_bytes(self) -> Bytes {
         struct Owner {
             data: Bytes,
-            _retention: Retentions,
+            _retention: RetainedGuards,
         }
         impl AsRef<[u8]> for Owner {
             fn as_ref(&self) -> &[u8] {
                 &self.data
             }
         }
-        if let Some(retention) = self.2 {
+        if self.2.is_empty() {
+            self.0
+        } else {
             Bytes::from_owner(Owner {
                 data: self.0,
-                _retention: retention,
+                _retention: self.2,
             })
-        } else {
-            self.0
         }
     }
     /// Borrows the exact immutable payload.

@@ -301,9 +301,8 @@ its encoded weight. Estimate input from cached canonical bytes at four bytes
 per token, leave a quarter of the remaining room (up to 32,768 tokens) for
 estimate error, and never lower the cap below the lesser of 1,024 and its
 configured value. Absence stays absent. A shared request stays immutable.
-Retentions accumulate in a flat shared collection. Clones retain their captured
-owners; attaching another owner preserves existing owners without building a
-recursive destruction chain.
+The request uses the [API retention contract](../../rsi-api/README.md)
+for sharing owners across clones and attaching additional guards.
 
 Validated request options and requests share immutable Tool definitions across
 clones and context planning. Constructor and wire decoding still establish their

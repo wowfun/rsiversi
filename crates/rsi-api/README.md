@@ -42,11 +42,13 @@ parsed and encoded in Rust with the repository's exact-number policy.
 An owner may attach an already acquired resource guard to immutable bytes with
 `RetainedBytes::with_retention`. The guard follows clones, nonempty slices and
 transport transfer without copying the payload or replacing its byte reservation.
-This binds object-count admission to the same last-reader lifetime as its bytes;
-the API foundation does not interpret the attached guard. Repeated guard attachment
-uses flat ownership, so releasing a buffer or reservation does not recursively
-drop one wrapper per attachment. Adding a guard does not extend its lifetime through
-pre-existing sibling buffers or split reservations.
+This binds object-count admission to the same last-reader lifetime as its bytes.
+`RetainedGuards` holds opaque resource owners for bytes, reservations and
+other in-process values. Only the final drop may touch a guard, so any
+owned `Send` guard suffices. Empty collections allocate nothing. Clones share
+the owners captured at clone time. Adding a guard keeps it local to that
+branch, including after a reservation split. Flat ownership keeps destruction
+depth independent of the number of attachments.
 
 The registry is an ordinary Meta plugin. An operation's unique registration owns
 admitted work. Retirement immediately fences new calls, cancels reads and streams,
