@@ -87,3 +87,5 @@ Scope retention owns ordered membership as well as eviction eligibility. Scope
 list and finalization inspect only that generation's members; global withdrawal
 still visits all relevant records. Producer entries are moved out of the registry
 before cooperative cancellation and opaque destruction run outside its mutex.
+
+Active job labels use the submitted description when nonempty and otherwise the job name.

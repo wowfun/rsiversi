@@ -680,7 +680,12 @@ impl Jobs for Service {
             .filter(|(_, record)| !record.status.is_terminal())
             .map(|(id, record)| rsi_jobs::ActiveJob {
                 id: id.clone(),
-                label: record.name.clone(),
+                label: record
+                    .description
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&record.name)
+                    .to_owned(),
             })
             .collect())
     }

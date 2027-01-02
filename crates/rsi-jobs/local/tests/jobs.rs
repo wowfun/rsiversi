@@ -487,10 +487,11 @@ async fn closing_roster_does_not_cancel_and_human_stop_keeps_output_and_notice()
     input.reporting = rsi_jobs::JobReporting::Notify {
         completion: Arc::new(Notices(tx)),
         foreground: None,
-        description: None,
+        description: Some("Compile workspace".into()),
     };
     let id = jobs.submit(&scope, input).await.unwrap();
     changed.await;
+    assert_eq!(jobs.active(&scope).unwrap()[0].label, "Compile workspace");
     assert_eq!(jobs.roster(&scope).unwrap()[0].status, JobStatus::Running);
     drop(scope.roster_changed());
     assert!(!control.cancelled.is_cancelled());
