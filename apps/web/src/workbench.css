@@ -4025,7 +4025,8 @@ button.rsi-fixed-preset {
   font-size: 12px;
   cursor: pointer;
 }
-.rsi-trajectory-toolbar button:hover, .rsi-record-inspector button:hover {
+.rsi-trajectory-toolbar button:disabled { opacity: .45; cursor: default; }
+.rsi-trajectory-toolbar button:enabled:hover, .rsi-record-inspector button:hover {
   background: var(--rsi-hover-bg);
   color: var(--rsi-text);
 }

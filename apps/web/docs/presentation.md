@@ -1623,7 +1623,10 @@ uses admission and normal completion. Never attribute a gap between
 settlements to a single operation.
 
 Search includes the loaded records in collapsed Turns. Controls can fold
-Turns, tool results and subcalls. Inspecting a hidden subcall from Chat reveals
+Turns, tool results and subcalls. Keep their toolbar positions stable and
+disable each action until the loaded history, including inherited entries,
+has something it can fold. A search or virtual scroll does not remove targets.
+Inspecting a hidden subcall from Chat reveals
 its group. While any group is open, the bulk action offers to hide subcalls
 again in one step. Keep Wrap lines with the inspected
 code or JSON. Opening or closing an inspector leaves the search field

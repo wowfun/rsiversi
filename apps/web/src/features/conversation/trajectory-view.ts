@@ -47,6 +47,7 @@ export function matchesTrajectory(entry: Entry, query: RegExp): boolean {
 export function trajectoryRows(entries:readonly Entry[], result?:(turn:string)=>ReturnType<WorkbenchController["turnResult"]>) {
   const turns = new Map<string,Boundary>();
   const rows = new Map<Entry,Row>();
+  let canFoldTurns = false, hasCalls = false, hasSubcalls = false;
   let preceding: number | undefined;
   for (const entry of entries) {
     const id = entry.turnId;
@@ -60,13 +61,20 @@ export function trajectoryRows(entries:readonly Entry[], result?:(turn:string)=>
         else if (start !== undefined && end.at_ms >= start) turn.duration = end.at_ms - start;
       }
       turns.set(id, turn);
-    } else if (turn) turn.multiple = true;
+    } else if (turn) {
+      turn.multiple = true;
+      canFoldTurns = true;
+    }
+    if (entry.role === "tool") {
+      hasCalls = true;
+      if (entry.subcall) hasSubcalls = true;
+    }
     const at = entry.timestampMs;
     const elapsed = at !== undefined && preceding !== undefined && at >= preceding ? at - preceding : undefined;
     rows.set(entry,{turn,elapsed});
     preceding = at;
   }
-  return rows;
+  return {rows, canFoldTurns, hasCalls, hasSubcalls};
 }
 
 function timeline(doc: Document, reveal:(source:Source, focus:boolean)=>void) {
@@ -425,7 +433,7 @@ export function createTrajectoryView(
       change(pressed);
     };
     toolbar.append(button);
-    return reflect;
+    return {button, reflect};
   }
   let duration = false;
   let collapsed = false, searching = false;
@@ -473,9 +481,10 @@ export function createTrajectoryView(
   let liveInput:readonly ConversationEntry[] | undefined;
   let tail:ConversationEntry[] = [];
   let changed = false, liveTurn = false;
-  let parentRows = new Map<Entry,Row>(), localRows = new Map<Entry,Row>();
+  const empty = trajectoryRows([]);
+  let parentRows = empty, localRows = empty;
   function draw() {
-    track.update(parent, local, parentRows, localRows, duration);
+    track.update(parent, local, parentRows.rows, localRows.rows, duration);
     changed = false;
   }
   toggle("duration","durationHelp","equal",value => {
@@ -483,13 +492,13 @@ export function createTrajectoryView(
     transcript.classList.toggle("rsi-actual-time",value);
     draw();
   });
-  const reflectTurns = toggle("turns","group","ungroup",value => {
+  const turns = toggle("turns","group","ungroup",value => {
     collapsed = value;
     localTurns.clear();
     parentTurns.clear();
     if (!searching) refresh("fold");
   });
-  const reflectCalls = toggle("calls","openCalls","closeCalls",value => {
+  const calls = toggle("calls","openCalls","closeCalls",value => {
     callsOpen = value;
     callOverrides = undefined;
     for (const row of mounted.values()) if (row.tool) row.tool.open = value;
@@ -498,16 +507,16 @@ export function createTrajectoryView(
     return entry.role === "tool" && callsOpen !== !!callOverrides?.has(entry);
   }
   function reflectResults() {
-    if (callOverrides) reflectCalls(!!(localOrdered.findLast(openResult) || parentInput?.findLast(openResult)));
+    if (callOverrides) calls.reflect(!!(localOrdered.findLast(openResult) || parentInput?.findLast(openResult)));
   }
   function rememberResult(row:LedgerRow) {
     if (!row.tool || row.tool.open === openResult(row.entry)) return;
     if (row.tool.open === callsOpen) callOverrides!.delete(row.entry);
     else (callOverrides ??= new WeakSet()).add(row.entry);
-    if (row.tool.open) reflectCalls(true);
+    if (row.tool.open) calls.reflect(true);
     else reflectResults();
   }
-  const reflectSubcalls = toggle("subcalls","hideSubcalls","showSubcalls",value => {
+  const subcalls = toggle("subcalls","hideSubcalls","showSubcalls",value => {
     subcallsHidden = value;
     revealedTools = undefined;
     if (!searching) refresh("fold");
@@ -530,7 +539,7 @@ export function createTrajectoryView(
       }
       if (subcallsHidden && entry.subcall && !inherited) {
         (revealedTools ??= new Set()).add(entry.subcall.parent_effect_id);
-        reflectSubcalls(false);
+        subcalls.reflect(false);
       }
     },
     // Mutable presentation copies belong to the live tail alone. An assistant delta
@@ -589,7 +598,7 @@ export function createTrajectoryView(
         }
         ordered = localOrdered;
       }
-      const rows = inherited ? parentRows : localRows;
+      const {rows} = inherited ? parentRows : localRows;
       const choices = inherited ? parentTurns : localTurns;
       searching = !!query;
       let shown = ordered;
@@ -617,20 +626,23 @@ export function createTrajectoryView(
       if (!hasParent && parentInput) {
         parentInput = undefined;
         parent = [];
-        parentRows.clear();
+        parentRows = empty;
         parentTurns.clear();
         changed = true;
       }
       if (changed) {
+        turns.button.toggleAttribute("disabled", !localRows.canFoldTurns && !parentRows.canFoldTurns);
+        calls.button.toggleAttribute("disabled", !localRows.hasCalls && !parentRows.hasCalls);
+        subcalls.button.toggleAttribute("disabled", !localRows.hasSubcalls && !parentRows.hasSubcalls);
         reflectResults();
-        if (!searching) reflectTurns(!!(collapsed || localTurns.size || parentTurns.size)
+        if (!searching) turns.reflect(!!(collapsed || localTurns.size || parentTurns.size)
           && !localOpen && !(hasParent && parentOpen));
         draw();
       }
     },
     render(entry:Entry, inherited:boolean, position:number, el?:HTMLElement) {
       const row = el && mounted.get(el);
-      const data = (inherited ? parentRows : localRows).get(entry);
+      const data = (inherited ? parentRows : localRows).rows.get(entry);
       const fold = data?.turn?.multiple && data.turn.first === entry && !searching
         ? collapsed !== (inherited ? parentTurns : localTurns).has(entry.turnId!) : undefined;
       if (row && row.entry === entry) {

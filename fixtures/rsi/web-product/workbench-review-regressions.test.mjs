@@ -28352,6 +28352,8 @@ async function checkTouchTranscript(context, origin, locale) {
     const preview = page.locator('[data-entry-id=answer] .rsi-record-toggle');
     const search = toolbar.getByRole('searchbox');
     await details.waitFor();
+    assert(await toolbar.locator('[data-trajectory=subcalls]').isDisabled());
+    assert(await toolbar.locator('[data-trajectory=calls]').isEnabled());
     for (const width of [390, 320]) {
       await page.setViewportSize({width, height: 700});
       await touchTargets(toolbar.locator('button:visible, .rsi-trajectory-search'), 5);
@@ -28763,6 +28765,15 @@ async function checkTrajectoryInspection(context, origin, locale) {
   try {
     await page.setViewportSize({width:1440,height:900});
     await openWorkbench(page, origin);
+    await page.evaluate(() => window.__E2E__.controller.store.setState(s=>({...s,
+      entries:[{id:"solo",role:"user",turnId:"solo",text:"Waiting for tools"}],viewMode:"trajectory",
+    })));
+    const folds = page.locator(".rsi-trajectory-toolbar button:not([data-trajectory=duration])");
+    await folds.first().waitFor();
+    assert.deepEqual(await folds.evaluateAll(buttons=>buttons.map(b=>{
+      b.click();
+      return [b.disabled,b.getAttribute("aria-pressed")];
+    })),Array(3).fill([true,"false"]), "a fold with no targets cannot affect future records");
     await page.evaluate(() => {
       const {store} = window.__E2E__.controller;
       const older = Array.from({length:240},(_,i)=>({id:'u'+i,turnId:'prior'+i,role:"user",text:"Turn "+i}));
@@ -28794,6 +28805,8 @@ async function checkTrajectoryInspection(context, origin, locale) {
     const call = table.locator('[data-entry-id=call]');
     const inspect = call.locator(".rsi-record-inspector > button");
     const action = name => page.locator('[data-trajectory='+name+']');
+    assert.deepEqual(await folds.evaluateAll(buttons=>buttons.map(b=>b.disabled)),[false,false,false],
+      "the first collapsible Turn, call and subcall enable their actions");
     const timeline = page.locator('.rsi-timeline canvas');
     await timeline.press('ArrowRight');
     assert.equal(await timeline.getAttribute('aria-valuenow'), '2', "advance from the announced first record");
