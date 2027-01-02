@@ -616,7 +616,7 @@ function previewMeasurements() {
 }
 
 async function interleavedFloors(page, workspace, measurements) {
-  const floor = await previewFloor(page.context(),name=>readFile(join(workspace,name)));
+  const floor = await previewFloor(page,name=>readFile(join(workspace,name)));
   return {
     async sample(mode, round, name = 'a-diff-target.ts') {
       const elapsed = await floor.sample(mode,name);

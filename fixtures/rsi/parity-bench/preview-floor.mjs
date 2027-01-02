@@ -2,7 +2,7 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 
 /** Shared minimum path. The test supplies the next read, never a caller-selected file path. */
-export async function previewFloor(context, read) {
+export async function previewFloor(product, read) {
   let requested;
   const server = createServer(async (req, res) => {
     res.setHeader('cache-control','no-store');
@@ -25,7 +25,7 @@ export async function previewFloor(context, read) {
     try { await page?.close(); } finally { server.close(); }
   }
   try {
-    page = await context.newPage();
+    page = await product.context().newPage();
     await page.goto('http://127.0.0.1:'+server.address().port+'/');
     await page.evaluate(() => {
       const button = document.querySelector('button');
@@ -70,12 +70,16 @@ export async function previewFloor(context, read) {
       };
       return new Promise(resolve => frame.onload = () => resolve());
     });
+    await product.bringToFront();
     return {
       async sample(mode,file) {
+        await page.bringToFront();
         requested = file;
         await page.evaluate(value=>window.armFloor(value),mode);
         await page.getByRole('button',{name:'Open'}).click();
-        return page.evaluate(()=>window.blank);
+        const elapsed = await page.evaluate(()=>window.blank);
+        await product.bringToFront();
+        return elapsed;
       },
       close,
     };
