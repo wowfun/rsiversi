@@ -114,7 +114,7 @@ impl ToolExecutor for Executor {
         let screenshot = matches!(operation, SessionOperation::Screenshot { .. });
         match self
             .owner
-            .call(
+            .call_validated(
                 SessionAuthority::Agent(caller),
                 operation,
                 execution.cancellation,

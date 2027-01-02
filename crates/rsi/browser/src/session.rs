@@ -114,23 +114,16 @@ impl SessionOperation {
     /// # Errors
     /// Rejects malformed bindings and inputs exceeding operation bounds.
     pub fn validate(&self) -> Result<(), String> {
-        if serde_json::to_vec(self)
-            .map_err(|_| "invalid browser operation")?
-            .len()
-            > 128 * 1024
+        let valid_id = |id: &str| {
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        };
+        if let Some(binding) = self.binding()
+            && (!valid_id(&binding.service_epoch) || !valid_id(&binding.browser_id))
         {
-            return Err("browser operation exceeds bound".into());
-        }
-        if let Some(binding) = self.binding() {
-            for id in [&binding.service_epoch, &binding.browser_id] {
-                if id.len() != 32
-                    || !id
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-                {
-                    return Err("invalid browser binding".into());
-                }
-            }
+            return Err("invalid browser binding".into());
         }
         match self {
             Self::Open { policy, url } => {
@@ -161,15 +154,12 @@ impl SessionOperation {
         } = self
         {
             let canonical = |s: &str, maximum: u64| {
-                s.parse::<u64>()
-                    .is_ok_and(|n| n > 0 && n <= maximum && n.to_string() == s)
+                matches!(s.as_bytes().first(), Some(b'1'..=b'9'))
+                    && s.parse::<u64>().is_ok_and(|n| n <= maximum)
             };
             if !canonical(document_version, u64::MAX)
                 || !canonical(node, 256)
-                || observation_id.len() != 32
-                || !observation_id
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+                || !valid_id(observation_id)
             {
                 return Err("invalid bounded node observation".into());
             }
@@ -307,6 +297,17 @@ impl SessionBrowser {
         cancellation: CancellationToken,
     ) -> Result<SessionResult, String> {
         operation.validate()?;
+        self.call_validated(authority, operation, cancellation)
+            .await
+    }
+
+    // The Tool decoder validates before admission to return field errors as Tool results.
+    pub(super) async fn call_validated(
+        self: &Arc<Self>,
+        authority: SessionAuthority,
+        operation: SessionOperation,
+        cancellation: CancellationToken,
+    ) -> Result<SessionResult, String> {
         let permission = authority.admit(ExecutionAdmissionKind::Scope)?;
         if self.stop.is_cancelled() {
             return Err("browser service retired".into());
@@ -1133,6 +1134,26 @@ mod tests {
         owner.close().await;
     }
     #[test]
+    fn maximal_fill_including_json_escapes_fits_the_operation_frame() {
+        let mut fill = SessionOperation::Fill {
+            binding: BrowserBinding {
+                service_epoch: "a".repeat(32),
+                browser_id: "b".repeat(32),
+            },
+            document_version: u64::MAX.to_string(),
+            observation_id: "c".repeat(32),
+            node: "256".into(),
+            text: "\0".repeat(16 * 1024),
+        };
+        fill.validate().unwrap();
+        assert!(serde_json::to_vec(&fill).unwrap().len() <= 128 * 1024);
+        if let SessionOperation::Fill { text, .. } = &mut fill {
+            text.push('x');
+        }
+        assert!(fill.validate().is_err());
+    }
+
+    #[test]
     fn node_actions_require_canonical_bounded_observation_coordinates() {
         let binding = BrowserBinding {
             service_epoch: "a".repeat(32),
@@ -1147,6 +1168,9 @@ mod tests {
         assert!(valid.validate().is_ok());
         for (version, observation, node) in [
             ("01", "c".repeat(32), "1"),
+            ("+1", "c".repeat(32), "1"),
+            ("18446744073709551616", "c".repeat(32), "1"),
+            ("1", "c".repeat(32), "+1"),
             ("0", "c".repeat(32), "1"),
             ("1", "x".repeat(32), "1"),
             ("1", "c".repeat(32), "257"),

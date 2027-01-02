@@ -208,12 +208,16 @@ latest observation's at most 256 ElementHandles is retained.
 The complete structured snapshot, including URL and observation coordinates,
 fits 64 KiB of encoded UTF-8 JSON and reports truncation. Page-controlled strings
 replace lone UTF-16 surrogates with U+FFFD before budgeting and serialization.
-Nodes omitted to meet
-that bound release their ElementHandles. Nodes are checked for attachment,
-document, actionability and operation-relevant semantics before dispatch; tokens
-never become caller selectors. Observation, successful mutation, navigation and
+Nodes omitted to meet that bound release their ElementHandles.
+Nodes are checked for attachment, document, actionability and operation-relevant
+semantics before dispatch. Tokens never become caller selectors.
+Observation, successful mutation, navigation and
 closure invalidate old references. URLs fit 8 KiB, fill values 16 KiB, and scroll
-moves one viewport up or down. New page targets fail the single-page invariant.
+moves one viewport up or down. The Tool decoder and direct caller boundary each
+check operation fields once before admission. No variant carries more than
+16 KiB of free text (including URL and origin together), so even six-byte
+JSON escapes plus bounded coordinates and keys fit the 128 KiB operation limit.
+New page targets fail the single-page invariant.
 
 PublicWeb allows anonymous public HTTPS/443. LocalDev top-level navigation is
 restricted to one granted exact HTTP loopback origin, with same-host/port WS and

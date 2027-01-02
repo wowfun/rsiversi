@@ -17,9 +17,11 @@ impl SessionPolicy {
     /// Rejects noncanonical or unsupported local origins.
     pub fn validate(&self) -> Result<(), String> {
         if let Self::LocalDev { origin } = self {
+            if origin.len() > 8192 {
+                return Err("local origin exceeds 8192 UTF-8 bytes".into());
+            }
             let url = Url::parse(origin).map_err(|_| "invalid local origin")?;
-            if origin.len() > 8192
-                || url.scheme() != "http"
+            if url.scheme() != "http"
                 || !matches!(url.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"))
                 || !url.username().is_empty()
                 || url.password().is_some()
@@ -148,6 +150,7 @@ mod tests {
             "http://localhost:3000/",
             "http://user@localhost:3000",
             "http://localhost:3000/path",
+            &"a".repeat(8193),
         ] {
             assert!(
                 SessionPolicy::LocalDev {
