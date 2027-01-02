@@ -33,6 +33,7 @@ export interface SessionPanelViewData {
   location?: WorkspaceLocation;
   workspacePluginCount: number;
   activeSessionRunning: boolean;
+  runningSubagents?: number;
   waitingForInput?: boolean;
   foldMode: TranscriptViewMode;
   telemetry: SessionMetrics | null;
@@ -712,7 +713,7 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
   function updateIndicators() {
     const activeTurns = lastData.waitingForInput ? 0 : (lastData.activeSessionRunning ? 1 : lastData.details?.runningTurns ?? 0);
     const subagents = lastData.sessionId && lastData.viewMode === "chat"
-      ? lastData.details?.subagents?.activeCount ?? 0 : 0;
+      ? Math.max(lastData.runningSubagents ?? 0, lastData.details?.subagents?.activeCount ?? 0) : 0;
     const summarized = layoutMode === "closed" && lastData.viewMode === "chat";
     activityIcon?.show(summarized && subagents > 0);
     const agents = subagents ? t("sessionPanel.subagents") + " · " + subagents : null;
@@ -839,7 +840,8 @@ export function createSessionPanel(options: SessionPanelOptions): SessionPanelCo
       const viewChanged = changedLocale || previous.sessionId !== data.sessionId || previous.viewMode !== data.viewMode;
       if (viewChanged && applyLayout(previous.sessionId)) return;
       if (viewChanged || previous.activeSessionRunning !== data.activeSessionRunning ||
-          previous.waitingForInput !== data.waitingForInput || previous.details !== data.details) updateIndicators();
+          previous.runningSubagents !== data.runningSubagents || previous.waitingForInput !== data.waitingForInput ||
+          previous.details !== data.details) updateIndicators();
       if (!hasNativeBody()) return;
       native!.update(previous, changedLocale);
       if (viewChanged || previous.details?.subagents !== data.details?.subagents) renderActivities();

@@ -421,7 +421,7 @@ Session switches
 are fenced by a monotonic attachment generation and `AbortController` so stale
 in-flight replies from superseded sessions are aborted and discarded. In browser
 runtimes, each primary or embedded view follows history, model and pending
-interactions through one [`surface-observe/10`](../../../crates/rsi/session-api/README.md)
+interactions through one [`surface-observe/11`](../../../crates/rsi/session-api/README.md)
 subscription in Chat mode. A live reply stays available through its commit
 marker. A matching `model_settled` history frame promotes that exact reply
 and applies the recorded timing, retry, failure and usage together.
@@ -565,7 +565,11 @@ missing predecessor, an absent meter or a failed initial read use the
 dedicated model-selection read. Model changes still read back a fresh
 selection and predecessor. When the active Session receives a Turn completion,
 start its usage read immediately. Refresh the activity roster and tools only
-if the panel is open.
+if the panel is open. The existing [attention feed](../../../crates/rsi/navigation-api/README.md)
+also reports changes to the number of running descendants. A closed
+panel uses that count without reading the subtree. An open native
+panel refreshes the roster on a count change to resolve the rows.
+Unrelated attention updates leave the roster alone.
 
 A visible, writable side conversation issues one bounded metrics read for
 its own loaded history and again after a later Turn settles. Its footer

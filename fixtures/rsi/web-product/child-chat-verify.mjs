@@ -85,10 +85,16 @@ try {
   await pane.locator('.rsi-quote-answer').nth(1).waitFor();
   await pane.locator('[data-composer-stat=usage] button').filter({hasText:"100 tok"}).waitFor();
   await page.screenshot({path:join(report,'child-answered.png')});
+  if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click();
+  const badge = toggle.locator('.rsi-session-panel-badge');
   await input.fill('Please hold this turn');
   await input.press('Enter');
+  await badge.waitFor();
+  assert.equal(await badge.textContent(),'1');
+  assert.match(await toggle.getAttribute('aria-description'),/Subagents.*1/);
   await pane.getByRole('button',{name:'Stop',exact:true}).click();
   await waitUntil(async () => (await terminals()).length === 3, 'child Stop');
+  await badge.waitFor({state:'hidden'});
   const outcomes = await terminals();
   assert.deepEqual(outcomes,['completed','completed','cancelled']);
   const parentFacts = await facts(parent);

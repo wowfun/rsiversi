@@ -638,6 +638,7 @@ export function mountWorkbenchApp(
 
   let activeTelemetry: SessionMetrics | null = null;
   let panelDetails: SessionPanelDetails | undefined;
+  let runningSubagents: number | undefined;
   let resumePanelDetails = false;
   let panelAbort: AbortController | undefined;
   let telemetryAbort: AbortController | undefined;
@@ -1154,6 +1155,7 @@ export function mountWorkbenchApp(
   function syncStagePanels() {
     const state = controller.store.getSnapshot();
     const waitingForInput = hasPendingInteraction(state);
+    runningSubagents = state.activeSessionId ? controller.attention.get(state.activeSessionId)?.running_subagents : undefined;
     sessionPanel.update({
       sessionId: !transcript.hidden && (state.activeWorkspace || state.historyLoaded) ? state.activeSessionId : null,
       viewMode: state.viewMode,
@@ -1162,6 +1164,7 @@ export function mountWorkbenchApp(
       location: state.activeWorkspace?.location,
       workspacePluginCount: state.mountedWorkspacePlugins.length,
       activeSessionRunning: state.activeSessionRunning && !waitingForInput,
+      runningSubagents,
       waitingForInput,
       foldMode: controller.preferences.displayStore.getSnapshot().transcript_view,
       telemetry: activeTelemetry,
@@ -4049,7 +4052,16 @@ export function mountWorkbenchApp(
       void attention.acknowledge(displayedChat, renderedThrough)?.catch(attention.reportFailure);
     });
   }
-  const stopReading = attention.rows.subscribe(scheduleReading);
+  const stopReading = attention.rows.subscribe(() => {
+    scheduleReading();
+    const {activeSessionId} = controller.store.getSnapshot();
+    if (!activeSessionId) return;
+    const count = attention.get(activeSessionId)?.running_subagents;
+    if (count === runningSubagents) return;
+    if (sessionPanel.hasNativeBody() && attention.rows.getSnapshot()) void refreshPanelDetails();
+    else panelDetails = undefined;
+    syncStagePanels();
+  });
   doc.defaultView?.addEventListener("focus", scheduleReading);
   doc.addEventListener("visibilitychange", scheduleReading);
   doc.addEventListener("visibilitychange", syncRunning);

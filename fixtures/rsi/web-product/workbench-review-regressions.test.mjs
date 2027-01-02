@@ -17624,6 +17624,17 @@ async function checkChatFlow(context, origin, locale) {
   } finally { await page.close(); }
 }
 
+async function publishRunningChildren(page, count, id="sess_a") {
+  await page.evaluate(({id, count}) => {
+    const {streams, controller} = window.__E2E__;
+    const feed = [...streams.values()].find(frame => frame.path.endsWith("/attention/follow/1/stream"));
+    feed.handlers.onItem({host_epoch:controller.mux.hostEpoch, truncated:false, entries:count ? [{
+      position:{conversation:{kind:"native", id},epoch:"0",sequence:"1"},
+      status:"running", running_subagents:count, reading:{manual:false, unseen:false, failed:false},
+    }] : []});
+  }, {id, count});
+}
+
 async function checkActivityGlyph(context, origin, locale) {
   const page = await context.newPage();
   try {
@@ -17648,6 +17659,17 @@ async function checkActivityGlyph(context, origin, locale) {
       });
     });
     const prior=await reads();
+    await toggle.focus();
+    await publishRunningChildren(page,2);
+    assert.equal(await badge.textContent(),"2","a closed panel follows visible running children before its first roster");
+    assert.match(await toggle.getAttribute("aria-description"), locale==="en" ? /Subagents.*2/ : /子智能体.*2/);
+    await publishRunningChildren(page,1);
+    assert.equal(await badge.textContent(),"1");
+    await publishRunningChildren(page,3, "sess_b");
+    assert(await badge.isHidden());
+    assert(await toggle.evaluate(el=>el===document.activeElement));
+    await publishRunningChildren(page,0);
+    assert.equal(await reads(),prior,"the summary needs no subtree read");
     await toggle.click();
     await page.locator('[data-panel-section="activity"]').waitFor();
     assert(await badge.isHidden());
@@ -17742,6 +17764,18 @@ async function checkChatAside(context, origin, locale) {
     });
     await agents.waitFor({state:"detached"});
     assert.equal(await rosterReads(),initial+2,"the next completion clears an earlier roster in one read");
+    await page.evaluate(()=>{ window.__E2E__.childPaneProbe = true; window.__E2E__.continuations = true; });
+    await publishRunningChildren(page,2);
+    await agents.waitFor();
+    assert.equal(await rosterReads(),initial+3,"a visible roster resolves newly running children");
+    await publishRunningChildren(page,2);
+    assert.equal(await rosterReads(),initial+3,"an unchanged count shares the current roster");
+    await page.evaluate(()=>{ window.__E2E__.childPaneProbe = false; window.__E2E__.continuations = false; });
+    await publishRunningChildren(page,0);
+    await agents.waitFor({state:"detached"});
+    assert.equal(await rosterReads(),initial+4);
+    await publishRunningChildren(page,3,"sess_b");
+    assert.equal(await rosterReads(),initial+4,"other Sessions do not refresh this panel");
     const label = locale==="en"?"Checklist":"任务清单";
     await page.evaluate(label=>{
       const env = window.__E2E__;

@@ -5143,6 +5143,9 @@ contributes its selected tools. The MCP summary appears once configuration statu
 an explicit empty state for zero configured servers. The activity summary counts the current open turn and descendants with open
 turns, active activations, waking messages or unfinished programs. The Subagents
 section also lists inactive children, grouped under their immediate parent.
+The closed toggle shows running descendants even before the first roster
+read. A loaded roster can include additional waiting descendants. The
+summary never adds a running child twice.
 Opening a branch uses its direct children from the same subtree read.
 Nested lists keep the first two branch guides and reduce deeper indentation.
 The task name wraps, with a secondary status and an independent side-pane
