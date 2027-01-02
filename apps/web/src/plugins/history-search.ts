@@ -320,12 +320,11 @@ export function createHistorySearch(
       previous.remove();
     }
     if (!archived) return;
-    const card = open.parentElement!;
     if (!canRestore) {
       const label = doc.createElement("span");
       label.className = "rsi-history-archived";
       label.textContent = t("archive.show");
-      card.append(label);
+      open.after(label);
       return;
     }
     const restore = button(t("nav.unarchive"), async () => {
@@ -347,7 +346,7 @@ export function createHistorySearch(
     restore.dataset.action = "restore-archived";
     restore.className = "rsi-btn-ghost rsi-history-archived";
     restore.setAttribute("aria-label", name);
-    card.append(restore);
+    open.after(restore);
   }
 
   function renderExcerpt(text: string, highlights: Highlight[], title?: string) {
@@ -488,8 +487,8 @@ export function createHistorySearch(
         if (row) updateWorkspaceHint(row, item);
       }
     };
-    function page(focusRow?: string, offset = start) {
-      const focused = focusRow ?? (recent.contains(doc.activeElement) ? (doc.activeElement as HTMLElement).dataset.sessionId : undefined);
+    function page(focusFrom?: number, offset = focusFrom ?? start) {
+      let target: HTMLButtonElement | undefined;
       if (offset !== start) {
         for (const group of recent.children) {
           if ((group as HTMLElement).dataset.history === "messages") results.append(group.firstElementChild!);
@@ -529,30 +528,51 @@ export function createHistorySearch(
         }
         position++;
         updateArchive(row, id, item.archived);
-        if (id === focused && doc.activeElement !== row) row.focus();
+        if (focusFrom !== undefined && i >= focusFrom) target ??= row;
       }
       while (recent.childElementCount > position) recent.lastElementChild!.remove();
       // A cursor without a title must not displace an already visible message.
       if (!position && scroll.firstElementChild === recent) scroll.insertBefore(recent, titleSkeleton);
-      if (start) recent.append(button(t("workspace.back"), () => page(found[start - 32]?.sessionId, start - 32)));
+      const back = start ? button(t("workspace.back"), () => page(start - 32)) : null;
+      if (back) recent.append(back);
       if (found.length > start + 32 || next) {
         const more = button(t("history.moreTitles"), () => {
-          if (found.length > start + 32) page(found[start + 32]?.sessionId, start + 32);
-          else { more.disabled = true; void searchTitles(next); }
+          if (found.length > start + 32) page(start + 32);
+          else { more.disabled = true; void searchTitles(next, more); }
         });
+        more.disabled = searchingTitles && found.length <= start + 32;
         more.dataset.action = "more-conversations";
         recent.append(more);
+        target ??= more;
       }
+      if (focusFrom !== undefined) (target ?? back ?? input).focus();
     }
-    async function searchTitles(after: object | null) {
+    async function searchTitles(after: object | null, more?: HTMLButtonElement) {
       const signal = requestSignal();
       searchingTitles = true;
       loading();
+      let matches;
+      let notice;
       try {
-        const matches = await controller.searchConversations(query, after, signal, archived);
-        if (signal.aborted || (!after && !matches.entries.length && !matches.next)) return;
-        const previousCount = found.length;
-        canRestore = matches.can_archive;
+        matches = await controller.searchConversations(query, after, signal, archived);
+      } catch (error) {
+        if (signal.aborted) return;
+        notice = doc.createElement("p");
+        notice.setAttribute("role", "status");
+        failure(error, notice);
+      }
+      if (signal.aborted) return;
+      searchingTitles = false;
+      const previousCount = found.length;
+      if (matches) {
+        if (canRestore !== matches.can_archive) {
+          canRestore = matches.can_archive;
+          for (const badge of scroll.querySelectorAll(".rsi-history-archived")) {
+            const open = badge.parentElement!.firstElementChild as HTMLButtonElement;
+            updateArchive(open, open.dataset.sessionId!, true);
+          }
+        }
+        if (!after && !matches.entries.length && !matches.next) return settleResults();
         if (matches.entries.length) {
           if (!positions) {
             // An empty query initially borrows the active directory. Only the search owns these edits.
@@ -574,25 +594,13 @@ export function createHistorySearch(
           }
         }
         next = matches.next;
-        const offset = after && previousCount === start + 32 && found.length > previousCount ? previousCount : start;
-        const focus = after && (doc.activeElement === doc.body || recent.contains(doc.activeElement));
-        page(focus ? found[previousCount]?.sessionId : undefined, offset);
-        if (focus && found.length === previousCount) {
-          (recent.querySelector<HTMLElement>('[data-action="more-conversations"]') ?? input).focus();
-        }
-      } catch (error) {
-        if (signal.aborted) return;
-        page();
-        const notice = doc.createElement("p");
-        notice.setAttribute("role", "status");
-        failure(error, notice);
-        recent.append(notice);
-      } finally {
-        if (!signal.aborted) {
-          searchingTitles = false;
-          settleResults();
-        }
       }
+      const focus = more && (doc.activeElement === more || doc.activeElement === doc.body);
+      const advance = after && previousCount === start + 32 && found.length > previousCount
+        && (focus || !recent.contains(doc.activeElement));
+      page(focus ? previousCount : undefined, advance ? previousCount : start);
+      if (notice) recent.append(notice);
+      settleResults();
     }
     page();
     if (actions.childElementCount) actions.replaceChildren();

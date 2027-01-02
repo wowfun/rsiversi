@@ -11235,6 +11235,11 @@ button.rsi-shortcut-keys:focus-visible::after { outline: 1px solid var(--rsi-acc
   overflow: hidden;
 }
 .rsi-history-excerpt { white-space: pre-wrap; padding: 4px 8px; }
+.rsi-history-excerpt:has(> span:focus-visible) {
+  outline: var(--rsi-focus-ring-width) solid var(--rsi-focus-ring);
+  outline-offset: -2px;
+}
+.rsi-history-excerpt > span:focus-visible { outline: none; }
 .rsi-workspace-picker {
   width: min(680px, calc(100vw - 24px));
   height: min(500px, calc(100dvh - 32px));

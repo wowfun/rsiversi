@@ -2277,7 +2277,11 @@ results and their focus intact. After a 150 ms pause in typing, Navigation
 searches saved titles, identities and workspace paths, including available pins. Older matches load on request, even when the
 preceding scan returned no visible rows. In that case, put the continuation
 after the message matches so a late title response cannot move a result
-out from under a pointer. When a title search observes a changed
+out from under a pointer. When stepping through title pages, focus the first
+new title that is not already shown as a message. If there is none, focus
+a paging control or the search field. While a page is loading, changes
+to message results keep its request single. If focus returns to a current
+title, keep that page in view until the reader asks to continue. When a title search observes a changed
 Navigation metadata revision, the sidebar rereads the saved directory and pin
 order. Directory updates keep sidebar controls mounted so keyboard focus can
 return to the opener. Subsequent local searches use the updated directory. Editing or closing cancels the
@@ -2316,7 +2320,8 @@ When saved results confirm a visible row, keep its masked title, workspace
 hint and controls in place. Apply changed fields to the same button.
 Replace a changed title and its highlights in a single update.
 Keep the archive action and its accessible name aligned with the current
-label and restore permission.
+label and restore permission, including on messages that arrive before
+Navigation reports the current permission.
 Use the first match’s current Navigation label for the entire group.
 An archived result offers Unarchive when allowed. On touch screens,
 make the field, Close, archive selector, disclosures and actions at least
@@ -2372,8 +2377,9 @@ Conceal revealed credentials when an excerpt leaves the results, including
 excerpts attached to a title. Opening an external original immediately
 replaces previous rows and any previews waiting for a disclosure. Focus
 Back to results in place of the search icon. Read pages on demand as one
-continuous text with inline mask controls. If a read fails, keep completed
-pages and offer Retry at that offset. Leaving the original cancels the read.
+continuous text with inline mask controls. After keyboard activation,
+move focus to the new text with a single outline around the reader. If
+a read fails, keep completed pages and offer Retry at that offset. Leaving the original cancels the read.
 External hits open different original records and keep separate buttons. The first match includes its current native label from
 Navigation when available. Use that label while rendering the first excerpt
 without a follow-up request. Fall back to a loaded label or the authorized

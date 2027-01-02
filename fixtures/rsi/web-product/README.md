@@ -14,7 +14,9 @@ views. Test the [viewer kind](../../../apps/web/docs/renderers.md) shared
 by text and source files with a plain-text path. At responsive breakpoints
 wait for the owning drawer, rail or panel to change before measuring its
 controls. Verify search interaction against the visible results, field and
-sticky selector inside the scrollable directory. Check the active terminal
+sticky selector inside the scrollable directory. Include the Navigation
+revision and archive permission on every search page, including empty pages
+that arrive after message matches. Check the active terminal
 input across keyboard navigation, screen updates and resizes. After typing
 into a short viewport, let the focused composer complete its resize before
 scrolling the queue into view. Install a simulated clock only in the owning

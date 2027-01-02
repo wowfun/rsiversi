@@ -3118,11 +3118,30 @@ function workspaceInventory(id) {
   return { workspace_id: wsB, supported_location: true, plugins: [] };
 }
 
-function navigationPage(after) {
+function navigationPage(after, query = "") {
+  const page = {metadata_revision:"0",can_archive:window.__E2E__?.owner !== false,entries:[],next:null};
+  if (query) {
+    if (query === "delayed") return new Promise(resolve => {
+      window.__E2E__.releaseTitleSearch = () => resolve({...page, entries: [
+        {session: "stale-id", path: "/delayed", metadata: {title:"Stale conversation"}},
+      ]});
+    });
+    if (query === "empty page") return after
+      ? {...page, entries:[{session:"page",path:"/repo/a",metadata:{title:"After the empty page"}}]}
+      : new Promise(resolve => {
+        window.__E2E__.continueTitles = () => resolve({...page,next:{token:"more-titles"}});
+      });
+    if (query !== "older") return page;
+    return after
+      ? {...page, entries: [{session: "old-id", path: "/older", metadata: {title: "Older saved conversation"}}]}
+      : {...page,next: {token: "next-cut"}, pins: [
+          {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
+          {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
+        ]};
+  }
   const entry = (session, title, workspace, path) => ({session, metadata:{title}, workspace, path, location:{kind:"local"}, last_activity_ms:"100"});
-  const can_archive = window.__E2E__?.owner !== false;
-  if (after) return {metadata_revision:"0",can_archive, entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")], next:null};
-  return {metadata_revision:"0",can_archive, entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b"),
+  if (after) return {...page, entries: [entry("sess_older", "A conversation from last week", wsA, "/repo/a")]};
+  return {...page, entries:[entry("sess_a","Session A",wsA,"/repo/a"),entry("sess_b","Session B",wsB,"/repo/b"),
     ...Array.from({length:6}, (_,i) => ({...entry("extra_b_"+i, i < 2 ? null : "Issue "+i, wsB, "/repo/b"), blank:i === 0}))], next:{token:"sidebar-cut"}};
 }
 
@@ -3425,24 +3444,7 @@ const mockMux = {
       return {entries:[{...navigationPage(null).entries[0],session:"usage-fixture"}]};
     }
     if (path.endsWith("/navigation/query/6/read")) {
-      if (req.filter.query === "") return navigationPage(req.after);
-      if (req.filter.query === "delayed") return new Promise(resolve => {
-        window.__E2E__.releaseTitleSearch = () => resolve({entries: [
-          {session: "stale-id", path: "/delayed", metadata: {title:"Stale conversation"}},
-        ], next: null});
-      });
-      if (req.filter.query === "empty page") return req.after
-        ? {entries:[{session:"page",path:"/repo/a",metadata:{title:"After the empty page"}}], next:null}
-        : new Promise(resolve => {
-          window.__E2E__.continueTitles = () => resolve({entries:[],next:{token:"more-titles"}});
-        });
-      if (req.filter.query !== "older") return {entries: [], next: null};
-      return req.after
-        ? {entries: [{session: "old-id", path: "/older", metadata: {title: "Older saved conversation"}}], next: null}
-        : {entries: [], next: {token: "next-cut"}, pins: [
-            {status: "available", entry: {session: "pin-id", path: "/older", metadata: {title: "Older pinned conversation"}}},
-            {status: "missing", session: "gone-id", metadata: {title: "Missing pin"}},
-          ]};
+      return navigationPage(req.after, req.filter.query);
     }
     if (path.endsWith("/session/scheduled-task-history/1/read")) {
       if (req.session_id !== "sess_a" || req.id !== "once") throw new Error("Wrong reminder");
@@ -10356,7 +10358,7 @@ async function checkHistoryArchive(context, origin, locale) {
           return {session:"older",metadata:{archived}};
         }
         if (path.endsWith("/navigation/query/6/read") && request.filter.archived === true) {
-          return {entries:[],next:null,can_archive:true};
+          return {metadata_revision:"0",entries:[],next:null,can_archive:true};
         }
         if (path.endsWith("/navigation/query/6/read") && request.filter.archived === null && !request.filter.query) {
           await new Promise(resolve=>{window.releaseMergedTitles=resolve;});
@@ -10365,7 +10367,7 @@ async function checkHistoryArchive(context, origin, locale) {
               metadata:{title:"A newer title",archived:false}},
             {session:"older",path:"/repo/a",location:{kind:"ssh",target:"b".repeat(32)},workspace:null,
               metadata:{title:"Earlier",archived}},
-          ],next:null,can_archive:true};
+          ],metadata_revision:"0",next:null,can_archive:true};
         }
         return call(path, request, signal);
       };
@@ -10481,7 +10483,7 @@ async function checkMaskedSessionTitle(context, origin, locale) {
       controller.searchConversations = () => new Promise(resolve => {
         window.__E2E__.releaseSaved = () => resolve({
           entries:[{session:"sess_a",path:"/repo/a",location:{kind:"local"},workspace:window.__E2E__.wsA,
-            metadata:{title:title+" updated"}}],next:null,
+            metadata:{title:title+" updated"}}],metadata_revision:"0",next:null,can_archive:true,
         });
       });
       const subscribe = controller.mux.subscribe.bind(controller.mux);

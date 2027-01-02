@@ -1778,6 +1778,83 @@ test("saved titles and promoted matches keep archive actions and their masked la
   }
 });
 
+test("restore permission follows saved pages even when messages arrived first", async () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  const pages = [Promise.withResolvers(), Promise.withResolvers()];
+  let stream;
+  const search = createHistorySearch(doc, {
+    store:createStore({sessions:[],canArchive:false}),
+    searchConversations:(_query, after) => pages[after ? 1 : 0].promise,
+    mux:{subscribe(_path, _input, handlers) {stream = handlers; return () => {};}},
+  }, () => {}, historyDirectory("show"));
+  try {
+    const form = search.element.querySelector("form");
+    form.querySelector("input").value = "find";
+    form.dispatchEvent({type:"submit"});
+    stream.onItem({type:"matches",labels:{one:{title:"Find old",archived:true}},matches:[{
+      scope:{conversation:{kind:"native",id:"one"}},hit:{preview:"Find body"},highlights:[],label:"/ws",
+    }]});
+    const target = form.querySelector("[data-session-id='one']");
+    const card = target.parentElement;
+    const more = () => form.querySelector("[data-action='more-conversations']");
+    assert.equal(card.querySelector(".rsi-history-archived").localName,"span");
+    pages[0].resolve({entries:[],next:{token:"more"},can_archive:true});
+    await pages[0].promise;
+    const restore = card.querySelector("[data-action='restore-archived']");
+    assert.ok(restore);
+    more().focus();
+    more().click();
+    restore.focus();
+    pages[1].resolve({entries:[{session:"another",path:"/ws",metadata:{title:"Find another"}}],next:null,can_archive:false});
+    await pages[1].promise;
+    assert.ok(doc.activeElement === target, "removing Restore returns to its own match, even after paging");
+    assert.equal(card.querySelector(".rsi-history-archived").localName,"span");
+    assert.equal(card.querySelector("p").textContent,"Find body");
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
+test("a message filtering out a title keeps a pending title page single and respects refocus", async () => {
+  const {doc, win} = createFakeEnv();
+  const previous = globalThis.window;
+  globalThis.window = win;
+  let stream, reads = 0;
+  const pending = Promise.withResolvers();
+  const search = createHistorySearch(doc, {
+    store:createStore({sessions:Array.from({length:32}, (_,i) => ({sessionId:"s"+i,title:"Find "+i,cwd:"/ws"}))}),
+    searchConversations:() => ++reads === 1 ? Promise.resolve({entries:[],next:{token:"next"},can_archive:false}) : pending.promise,
+    mux:{subscribe(_path, _input, handlers) {stream = handlers; return () => {};}},
+  }, () => {}, historyDirectory());
+  try {
+    const form = search.element.querySelector("form");
+    const more = () => form.querySelector("[data-action='more-conversations']");
+    form.querySelector("input").value = "find";
+    form.dispatchEvent({type:"submit"});
+    await new Promise(resolve => setImmediate(resolve));
+    more().focus();
+    more().click();
+    stream.onItem({type:"matches",labels:{s0:{title:"Archived",archived:true}},matches:[{
+      scope:{conversation:{kind:"native",id:"s0"}},hit:{preview:"Find body"},highlights:[],label:"/ws",
+    }]});
+    assert.ok(more().disabled);
+    const current = form.querySelector("[data-session-id='s1']");
+    current.focus();
+    pending.resolve({entries:[{session:"s32",path:"/ws",metadata:{title:"Find 32"}}],next:null,can_archive:false});
+    await pending.promise;
+    assert.ok(doc.activeElement === current && form.contains(current));
+    more().click();
+    assert.ok(doc.activeElement === form.querySelector("[data-session-id='s32']"));
+    assert.equal(reads,2);
+  } finally {
+    search.dispose();
+    globalThis.window = previous;
+  }
+});
+
 test("history promotes the same focused title button and never leaves a duplicate activation target", async () => {
   const {doc, win} = createFakeEnv();
   const previous = globalThis.window;
@@ -1830,6 +1907,11 @@ test("history promotes the same focused title button and never leaves a duplicat
     assert.equal(target.getAttribute("aria-current"), "page");
     assert.ok(doc.activeElement === last);
     assert.equal(form.querySelectorAll("[data-session-id='one']").length, 1);
+    const back = form.querySelector("[data-history='recent']").lastElementChild;
+    back.focus();
+    back.click();
+    assert.ok(doc.activeElement === form.querySelector("[data-session-id='id0']"),
+      "Back skips the message already pinned to the end and focuses the first visible title");
     target.click();
     assert.deepEqual(selected, {sessionId:"one",title:"Find current",archived:true});
   } finally {
