@@ -3254,12 +3254,7 @@ impl SessionStore for SqliteStore {
         let owner = Arc::clone(&self.inner);
         let reference = self
             .with_cas_publication(move || {
-                let reference = install_cas(
-                    &owner.cas_dir,
-                    candidate,
-                    &owner.cas_publication,
-                    Some(&owner.verified_cas),
-                )?;
+                let reference = install_cas(&owner.cas_dir, candidate, &owner.cas_publication)?;
                 rsi_agent_store_protocol::PreparedCasObject::new(reference, lease)
             })
             .await?;
@@ -3311,24 +3306,7 @@ impl SessionStore for SqliteStore {
             let reservation = admission
                 .reserve(maximum)
                 .map_err(StoreError::read_admission)?;
-            let bytes =
-                cas::read_cas_file_cached(&cas_dir, &verified.sha256, maximum, &verified_cas)?;
-            if u64::try_from(bytes.len())
-                .map_err(|_| StoreError::Corrupt("CAS body length exceeds u64".into()))?
-                != verified.byte_len
-            {
-                return Err(StoreError::Corrupt(
-                    "CAS body length disagrees with metadata".into(),
-                ));
-            }
-            match bytes {
-                cas::AdmittedCasBytes::Owned(vec) => reservation
-                    .retain_vec(vec)
-                    .map_err(StoreError::read_admission),
-                cas::AdmittedCasBytes::Cached(arc) => {
-                    reservation.copy(&arc).map_err(StoreError::read_admission)
-                }
-            }
+            cas::read_cas_file_cached(&cas_dir, verified.sha256, reservation, &verified_cas)
         })
         .await
     }

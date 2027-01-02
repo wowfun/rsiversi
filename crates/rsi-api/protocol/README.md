@@ -44,8 +44,10 @@ applies its own narrower range and reports its own input error.
 A completed ByteReceiver acquires the destination lease before releasing
 the source lease. When only the payload fits, it copies into the smaller
 admitted allocation. Rejection releases the unfinished transfer. A separately bounded producer
-can move its existing vector into a reservation covering its full capacity.
-Immutable clones and slices retain the destination lease until their last owner drops.
+can transfer an existing vector or share its immutable allocation with readers.
+Each reader reserves the full allocation capacity. Clones, slices and transport
+bytes retain that reader's charge until its last owner drops. A producer that
+keeps the shared allocation has its own retention bound.
 
 LocalCompatibilityKey is an opaque 256-bit deployment-selection fence for native
 local transports. The caller owns its derivation and build/launch policy; the

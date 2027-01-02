@@ -189,7 +189,6 @@ pub(super) fn install_cas(
     cas_dir: &Path,
     candidate: PreparedCandidate,
     publication: &Publication,
-    verified_cache: Option<&VerifiedCasCache>,
 ) -> Result<CasObjectRef> {
     let cas = PublicationDirectory::new(
         rsi_files_native_fs::open_absolute_directory_no_follow(cas_dir).map_err(io_error)?,
@@ -203,7 +202,7 @@ pub(super) fn install_cas(
         .map_err(io_error)?,
     )
     .map_err(io_error)?;
-    install_in_namespaces(&cas, &staging, candidate, publication, verified_cache)
+    install_in_namespaces(&cas, &staging, candidate, publication)
 }
 
 #[cfg(any(unix, windows))]
@@ -212,25 +211,17 @@ fn install_in_namespaces(
     staging: &PublicationDirectory,
     candidate: PreparedCandidate,
     publication: &Publication,
-    verified_cache: Option<&VerifiedCasCache>,
 ) -> Result<CasObjectRef> {
-    let PreparedCandidate {
-        reference,
-        bytes: arc_bytes,
-    } = candidate;
-    let bytes = arc_bytes.as_ref();
+    let PreparedCandidate { reference, bytes } = candidate;
     let sha256 = &reference.sha256;
     let target = Path::new(sha256);
     match cas.open(target) {
         Ok((file, metadata)) => {
-            let stamp = sync_verified_existing(file, &metadata, bytes, publication)
+            sync_verified_existing(file, &metadata, &bytes, publication)
                 .map_err(|error| cas_read_error(sha256, error))?;
             publication
                 .run(PublicationStep::NamespaceSync, || cas.sync())
                 .map_err(io_error)?;
-            if let (Some(cache), Some(stamp)) = (verified_cache, stamp) {
-                cache.insert(reference.sha256.clone(), stamp, arc_bytes);
-            }
             return Ok(reference);
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -245,21 +236,17 @@ fn install_in_namespaces(
     let mut file =
         rsi_files_native_fs::create_relative_private_file_no_follow(&staging.directory, temporary)
             .map_err(io_error)?;
-    let mut published_stamp = None;
     let publish = (|| -> std::io::Result<()> {
-        publication.run(PublicationStep::Write, || file.write_all(bytes))?;
+        publication.run(PublicationStep::Write, || file.write_all(&bytes))?;
         publication.run(PublicationStep::FileSync, || file.sync_all())?;
-        let staged_stamp = rsi_files_native_fs::file_stamp(&file).ok();
         drop(file);
         match publication.run(PublicationStep::Link, || {
             cas.link(staging, temporary, target)
         }) {
-            Ok(()) => {
-                published_stamp = staged_stamp;
-            }
+            Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 let (file, metadata) = cas.open(target)?;
-                published_stamp = sync_verified_existing(file, &metadata, bytes, publication)?;
+                sync_verified_existing(file, &metadata, &bytes, publication)?;
             }
             Err(error) => return Err(error),
         }
@@ -273,9 +260,6 @@ fn install_in_namespaces(
         let _ignored = staging.remove(temporary);
         return Err(io_error(error));
     }
-    if let (Some(cache), Some(stamp)) = (verified_cache, published_stamp) {
-        cache.insert(reference.sha256.clone(), stamp, arc_bytes);
-    }
     Ok(reference)
 }
 
@@ -284,7 +268,6 @@ pub(super) fn install_cas(
     _cas_dir: &Path,
     _candidate: PreparedCandidate,
     _publication: &Publication,
-    _verified_cache: Option<&VerifiedCasCache>,
 ) -> Result<CasObjectRef> {
     filesystem::require_native_platform()?;
     unreachable!("unsupported platforms refuse native authority")
@@ -320,7 +303,6 @@ mod publication_authority_tests {
             &staging,
             PreparedCandidate::new(Arc::from(b"retained body".as_slice())),
             &Publication::default(),
-            None,
         )
         .unwrap();
         assert_eq!(
@@ -337,7 +319,7 @@ fn sync_verified_existing(
     metadata: &fs::Metadata,
     bytes: &[u8],
     publication: &Publication,
-) -> std::io::Result<Option<rsi_files_native_fs::FileStamp>> {
+) -> std::io::Result<()> {
     if metadata.len() != bytes.len() as u64 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
@@ -374,15 +356,7 @@ fn sync_verified_existing(
             "existing CAS body grew during verification",
         ));
     }
-    publication.run(PublicationStep::ExistingFileSync, || file.sync_all())?;
-    #[cfg(any(unix, windows))]
-    {
-        Ok(rsi_files_native_fs::file_stamp(&file).ok())
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        Ok(None)
-    }
+    publication.run(PublicationStep::ExistingFileSync, || file.sync_all())
 }
 
 #[cfg(unix)]
@@ -558,172 +532,120 @@ const MAXIMUM_VERIFIED_CAS_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Debug, Default)]
 struct VerifiedCasCacheState {
-    entries: VecDeque<(String, rsi_files_native_fs::FileStamp, Arc<[u8]>)>,
+    entries: VecDeque<(String, rsi_files_native_fs::FileStamp, Arc<Vec<u8>>)>,
     total_bytes: usize,
-    #[cfg(test)]
-    hits: u64,
-    #[cfg(test)]
-    misses: u64,
+}
+
+impl VerifiedCasCacheState {
+    fn remove(&mut self, digest: &str) {
+        if let Some(index) = self.entries.iter().rposition(|(sha, _, _)| sha == digest)
+            && let Some((_, _, bytes)) = self.entries.remove(index)
+        {
+            self.total_bytes -= bytes.len();
+        }
+    }
 }
 
 #[derive(Debug, Default)]
 pub(super) struct VerifiedCasCache(Mutex<VerifiedCasCacheState>);
 
 impl VerifiedCasCache {
-    pub(super) fn get(
-        &self,
-        digest: &str,
-        stamp: &rsi_files_native_fs::FileStamp,
-    ) -> Option<Arc<[u8]>> {
-        let mut state = self
-            .0
+    fn state(&self) -> std::sync::MutexGuard<'_, VerifiedCasCacheState> {
+        self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let idx = state.entries.iter().position(|(sha, _, _)| sha == digest)?;
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn get(&self, digest: &str, stamp: &rsi_files_native_fs::FileStamp) -> Option<Arc<Vec<u8>>> {
+        let mut state = self.state();
+        let idx = state
+            .entries
+            .iter()
+            .rposition(|(sha, _, _)| sha == digest)?;
         if &state.entries[idx].1 != stamp {
-            if let Some((_, _, old)) = state.entries.remove(idx) {
-                state.total_bytes = state.total_bytes.saturating_sub(old.len());
-            }
+            let (_, _, old) = state.entries.remove(idx)?;
+            state.total_bytes -= old.len();
             return None;
         }
-        let item = state.entries.remove(idx)?;
-        let bytes = Arc::clone(&item.2);
-        state.entries.push_back(item);
-        #[cfg(test)]
-        {
-            state.hits = state.hits.saturating_add(1);
+        let bytes = state.entries[idx].2.clone();
+        if idx + 1 < state.entries.len() {
+            let item = state.entries.remove(idx)?;
+            state.entries.push_back(item);
         }
         Some(bytes)
     }
 
-    pub(super) fn insert(
-        &self,
-        digest: String,
-        stamp: rsi_files_native_fs::FileStamp,
-        bytes: Arc<[u8]>,
-    ) {
-        let mut state = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        #[cfg(test)]
-        {
-            state.misses = state.misses.saturating_add(1);
-        }
-        let len = bytes.len();
-        if len > MAXIMUM_VERIFIED_CAS_BYTES {
-            return;
-        }
-        if let Some(existing) = state.entries.iter().position(|(sha, _, _)| sha == &digest)
-            && let Some((_, _, old)) = state.entries.remove(existing)
-        {
-            state.total_bytes = state.total_bytes.saturating_sub(old.len());
-        }
+    fn insert(&self, digest: String, stamp: rsi_files_native_fs::FileStamp, bytes: Arc<Vec<u8>>) {
+        let mut state = self.state();
+        // A concurrent reader can have installed this digest since the lookup.
+        state.remove(&digest);
         while state.entries.len() >= MAXIMUM_VERIFIED_CAS_ENTRIES
-            || state.total_bytes.saturating_add(len) > MAXIMUM_VERIFIED_CAS_BYTES
+            || state.total_bytes + bytes.len() > MAXIMUM_VERIFIED_CAS_BYTES
         {
-            let Some((_, _, evicted)) = state.entries.pop_front() else {
-                break;
-            };
-            state.total_bytes = state.total_bytes.saturating_sub(evicted.len());
+            let (_, _, evicted) = state
+                .entries
+                .pop_front()
+                .expect("cacheable body fits alone");
+            state.total_bytes -= evicted.len();
         }
-        state.total_bytes = state.total_bytes.saturating_add(len);
+        state.total_bytes += bytes.len();
         state.entries.push_back((digest, stamp, bytes));
     }
 
     pub(super) fn evict(&self, digest: &str) {
-        let mut state = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = state.entries.iter().position(|(sha, _, _)| sha == digest)
-            && let Some((_, _, old)) = state.entries.remove(existing)
-        {
-            state.total_bytes = state.total_bytes.saturating_sub(old.len());
-        }
-    }
-
-    #[cfg(test)]
-    pub(super) fn stats(&self) -> (u64, u64, usize) {
-        let state = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        (state.hits, state.misses, state.entries.len())
+        self.state().remove(digest);
     }
 }
 
-pub(super) enum AdmittedCasBytes {
-    Owned(Vec<u8>),
-    Cached(Arc<[u8]>),
-}
-
-impl AdmittedCasBytes {
-    pub(super) fn len(&self) -> usize {
-        match self {
-            Self::Owned(bytes) => bytes.len(),
-            Self::Cached(bytes) => bytes.len(),
-        }
-    }
-}
-
-/// The caller reserved the exact validated object length before this allocation.
+/// The caller validated the object identity and reserved the exact published length.
 pub(super) fn read_cas_file_cached(
     cas_dir: &Path,
-    digest: &str,
-    length: usize,
+    digest: String,
+    reservation: rsi_api_protocol::ByteReservation,
     cache: &VerifiedCasCache,
-) -> Result<AdmittedCasBytes> {
-    let expected = decode_sha256("CAS identity", digest)?;
-    let path = cas_dir.join(digest);
-    let (mut file, actual) = open_cas_file(&path).map_err(|error| cas_read_error(digest, error))?;
+) -> Result<rsi_api_protocol::RetainedBytes> {
+    let length = reservation.bytes();
+    let path = cas_dir.join(&digest);
+    let (mut file, actual) =
+        open_cas_file(&path).map_err(|error| cas_read_error(&digest, error))?;
     if actual.len() != length as u64 {
-        cache.evict(digest);
+        cache.evict(&digest);
         return Err(StoreError::Corrupt(format!(
             "CAS entry exceeds {length} bytes, is not regular, or has changed length"
         )));
     }
     #[cfg(any(unix, windows))]
-    let stamp =
-        rsi_files_native_fs::file_stamp(&file).map_err(|error| cas_read_error(digest, error))?;
-    #[cfg(any(unix, windows))]
-    if let Some(cached) = cache.get(digest, &stamp) {
-        return Ok(AdmittedCasBytes::Cached(cached));
-    }
+    let stamp = if length <= MAXIMUM_VERIFIED_CAS_BYTES {
+        let stamp = rsi_files_native_fs::file_stamp(&file)
+            .map_err(|error| cas_read_error(&digest, error))?;
+        if let Some(bytes) = cache.get(&digest, &stamp) {
+            return reservation
+                .retain_shared_vec(bytes)
+                .map_err(StoreError::read_admission);
+        }
+        Some(stamp)
+    } else {
+        None
+    };
     let bytes = read_admitted_cas_body(&mut file, length)?;
+    let expected = decode_sha256("CAS identity", &digest)?;
     if rsi_counters::observe!(Hashing, Sha256::digest(&bytes))[..] != expected {
-        cache.evict(digest);
+        cache.evict(&digest);
         return Err(StoreError::Corrupt(
             "CAS body does not match its digest".into(),
         ));
     }
     #[cfg(any(unix, windows))]
-    cache.insert(digest.to_owned(), stamp, Arc::from(bytes.as_slice()));
-    Ok(AdmittedCasBytes::Owned(bytes))
-}
-
-/// The caller reserved the exact validated object length before this allocation.
-#[cfg(test)]
-pub(super) fn read_cas_file_admitted(
-    cas_dir: &Path,
-    digest: &str,
-    length: usize,
-) -> Result<Vec<u8>> {
-    let expected = decode_sha256("CAS identity", digest)?;
-    let path = cas_dir.join(digest);
-    let (mut file, actual) = open_cas_file(&path).map_err(|error| cas_read_error(digest, error))?;
-    if actual.len() != length as u64 {
-        return Err(StoreError::Corrupt(format!(
-            "CAS entry exceeds {length} bytes, is not regular, or has changed length"
-        )));
+    if let Some(stamp) = stamp {
+        let bytes = Arc::new(bytes);
+        cache.insert(digest, stamp, bytes.clone());
+        return reservation
+            .retain_shared_vec(bytes)
+            .map_err(StoreError::read_admission);
     }
-    let bytes = read_admitted_cas_body(&mut file, length)?;
-    if Sha256::digest(&bytes)[..] != expected {
-        return Err(StoreError::Corrupt(
-            "CAS body does not match its digest".into(),
-        ));
-    }
-    Ok(bytes)
+    reservation
+        .retain_vec(bytes)
+        .map_err(StoreError::read_admission)
 }
 
 fn read_admitted_cas_body(file: &mut impl std::io::Read, length: usize) -> Result<Vec<u8>> {
@@ -855,6 +777,39 @@ mod admitted_tests {
         );
     }
 
+    #[test]
+    fn verified_cas_cache_bounds_distinct_objects_and_preserves_recent_readers() {
+        let cache = VerifiedCasCache::default();
+        let stamp = rsi_files_native_fs::FileStamp {
+            len: 1,
+            modified: (1, 0),
+            changed: (1, 0),
+            file_id: [1; 24],
+        };
+        for i in 0..MAXIMUM_VERIFIED_CAS_ENTRIES {
+            cache.insert(i.to_string(), stamp, Arc::new(vec![1]));
+        }
+        let first = cache.get("0", &stamp).unwrap();
+        cache.insert("next".into(), stamp, Arc::new(vec![2]));
+        assert!(cache.get("1", &stamp).is_none());
+        assert!(Arc::ptr_eq(&first, &cache.get("0", &stamp).unwrap()));
+        cache.insert("next".into(), stamp, Arc::new(vec![2]));
+        assert_eq!(cache.state().total_bytes, MAXIMUM_VERIFIED_CAS_ENTRIES);
+        cache.insert(
+            "full".into(),
+            rsi_files_native_fs::FileStamp {
+                len: MAXIMUM_VERIFIED_CAS_BYTES as u64,
+                ..stamp
+            },
+            Arc::new(vec![0; MAXIMUM_VERIFIED_CAS_BYTES]),
+        );
+        assert_eq!(cache.state().total_bytes, MAXIMUM_VERIFIED_CAS_BYTES);
+        assert_eq!(cache.state().entries.len(), 1);
+        assert_eq!(Arc::strong_count(&first), 1);
+        cache.evict("full");
+        assert_eq!(cache.state().total_bytes, 0);
+    }
+
     #[cfg(any(unix, windows))]
     #[test]
     fn verified_cas_cache_reuses_unchanged_file_and_rejects_corruption_or_cold_reopen() {
@@ -890,15 +845,23 @@ mod admitted_tests {
         }
 
         let cache = VerifiedCasCache::default();
-        let first = read_cas_file_cached(&cas_dir, &digest, body.len(), &cache).unwrap();
-        assert!(matches!(first, AdmittedCasBytes::Owned(ref v) if v.as_slice() == body));
-        assert_eq!(cache.stats(), (0, 1, 1));
+        let read = |cache| {
+            read_cas_file_cached(
+                &cas_dir,
+                digest.clone(),
+                rsi_api_protocol::ByteBudget::default()
+                    .reserve(body.len())
+                    .unwrap(),
+                cache,
+            )
+        };
+        let first = read(&cache).unwrap();
+        let second = read(&cache).unwrap();
+        assert_eq!(first.as_bytes(), body);
+        assert_eq!(first.as_bytes().as_ptr(), second.as_bytes().as_ptr());
+        assert_eq!(cache.state().total_bytes, body.len());
 
-        let second = read_cas_file_cached(&cas_dir, &digest, body.len(), &cache).unwrap();
-        assert!(matches!(second, AdmittedCasBytes::Cached(ref a) if a.as_ref() == body));
-        assert_eq!(cache.stats(), (1, 1, 1));
-
-        // Corrupt in-place with same length + bumped mtime -> stamp changes -> cache evicts & SHA-256 fails closed!
+        // In-place corruption with a changed stamp forces a fresh digest check.
         let mut corrupt = body.to_vec();
         corrupt[0] ^= 0xFF;
         let future = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
@@ -908,17 +871,12 @@ mod admitted_tests {
             file.sync_all().unwrap();
             file.set_modified(future).unwrap();
         }
-        assert!(matches!(
-            read_cas_file_cached(&cas_dir, &digest, body.len(), &cache),
-            Err(StoreError::Corrupt(_))
-        ));
-        assert_eq!(cache.stats().2, 0);
+        assert!(matches!(read(&cache), Err(StoreError::Corrupt(_))));
+        assert_eq!(cache.state().total_bytes, 0);
+        assert_eq!(first.as_bytes(), body);
 
         // Fresh generation (cold reopen) always re-verifies SHA-256 from disk.
         let cold = VerifiedCasCache::default();
-        assert!(matches!(
-            read_cas_file_cached(&cas_dir, &digest, body.len(), &cold),
-            Err(StoreError::Corrupt(_))
-        ));
+        assert!(matches!(read(&cold), Err(StoreError::Corrupt(_))));
     }
 }

@@ -537,6 +537,35 @@ async fn cas_publication_faults_never_admit_metadata_and_retry_resynchronizes() 
 
 #[tokio::test]
 #[cfg(any(unix, windows))]
+async fn cas_readers_share_verified_bytes_with_independent_reservations() {
+    use rsi_api_protocol::ByteBudget;
+    let root = private_tempdir();
+    let store = SqliteStore::initialize(root.path()).unwrap();
+    let object = store.put_cas(vec![7; 4096].into()).await.unwrap();
+    let first = ByteBudget::new(4096).unwrap();
+    let second = ByteBudget::new(4096).unwrap();
+    let a = store.read_cas(&object, first.clone().into()).await.unwrap();
+    let b = store
+        .read_cas(&object, second.clone().into())
+        .await
+        .unwrap();
+    assert_eq!(a.as_bytes().as_ptr(), b.as_bytes().as_ptr());
+    assert_eq!((first.used(), second.used()), (4096, 4096));
+    assert!(
+        store
+            .read_cas(&object, second.clone().into())
+            .await
+            .is_err()
+    );
+    let slice = a.into_bytes().slice(0..1);
+    drop(b);
+    assert_eq!((first.used(), second.used()), (4096, 0));
+    drop(slice);
+    assert_eq!(first.used(), 0);
+}
+
+#[tokio::test]
+#[cfg(any(unix, windows))]
 async fn cas_existing_corrupt_or_linked_target_is_never_replaced() {
     let root = private_tempdir();
     let store = SqliteStore::initialize(root.path()).unwrap();
@@ -557,7 +586,12 @@ async fn cas_existing_corrupt_or_linked_target_is_never_replaced() {
     };
     write_body(b"wrong");
     assert!(matches!(
-        crate::cas::read_cas_file_admitted(&cas, &digest, 5),
+        crate::cas::read_cas_file_cached(
+            &cas,
+            digest.clone(),
+            rsi_api_protocol::ByteBudget::default().reserve(5).unwrap(),
+            &store.inner.verified_cas
+        ),
         Err(StoreError::Corrupt(_))
     ));
     assert!(matches!(

@@ -148,6 +148,34 @@ fn native_allocations_transfer_without_copy_and_keep_unused_capacity() {
 }
 
 #[test]
+fn sharing_a_cached_vector_charges_its_capacity_only_to_each_reader() {
+    use std::sync::Arc;
+    let mut source = Vec::with_capacity(16);
+    source.extend_from_slice(b"hello");
+    let source = Arc::new(source);
+    let budget = ByteBudget::new(32).unwrap();
+    assert!(
+        budget
+            .reserve(5)
+            .unwrap()
+            .retain_shared_vec(source.clone())
+            .is_err()
+    );
+    let reader = budget
+        .reserve(32)
+        .unwrap()
+        .retain_shared_vec(source.clone())
+        .unwrap();
+    assert_eq!(source.as_ptr(), reader.as_bytes().as_ptr());
+    assert_eq!(reader.allocation_weight(), 16);
+    let slice = reader.into_bytes().slice(0..1);
+    assert_eq!(budget.used(), 16);
+    drop(slice);
+    assert_eq!(budget.used(), 0);
+    assert_eq!(Arc::strong_count(&source), 1);
+}
+
+#[test]
 fn slices_and_clones_retain_the_original_allocation_until_its_last_owner_drops() {
     let budget = ByteBudget::new(8).unwrap();
     let bytes = budget.copy(b"private!").unwrap();

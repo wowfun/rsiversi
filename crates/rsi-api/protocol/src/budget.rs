@@ -275,6 +275,29 @@ impl ByteReservation {
         }
         .finish())
     }
+    /// Shares a separately bounded immutable allocation, charging its full capacity
+    /// until this reader's last clone or slice drops.
+    pub fn retain_shared_vec(mut self, data: Arc<Vec<u8>>) -> Result<RetainedBytes> {
+        struct Reader {
+            data: Arc<Vec<u8>>,
+            _reservation: ByteReservation,
+        }
+        impl AsRef<[u8]> for Reader {
+            fn as_ref(&self) -> &[u8] {
+                &self.data
+            }
+        }
+        let capacity = data.capacity();
+        self.shrink(capacity)?;
+        Ok(RetainedBytes(
+            Bytes::from_owner(Reader {
+                data,
+                _reservation: self,
+            }),
+            capacity,
+            RetainedGuards::default(),
+        ))
+    }
     /// Encodes in a single pass under the original reservation and retains the allocated capacity.
     pub fn encode<T: Serialize + ?Sized>(self, value: &T) -> Result<RetainedBytes> {
         ByteAccumulator {
