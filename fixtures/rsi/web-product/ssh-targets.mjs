@@ -1,10 +1,11 @@
 import { closePaired, paired } from './paired-env.mjs';
 import { cleanupAll } from './cleanup.mjs';
+import { png } from './png.mjs';
 import { observeJsonStream } from './model-stream-probe.mjs';
 import { verifyTargetIsolation } from './ssh-contention.mjs';
 import { assemble } from '../../../apps/devtools/packages.mjs';
 import { startService, waitUntil, boundedRun } from './service.mjs';
-import { chooseConversationAction, connectWithDeviceReceipt, pickWorkspaceDirectory,
+import { chooseConversationAction, connectWithDeviceReceipt, isSessionSettled, launchBrowserOptions, pickWorkspaceDirectory,
   protocols, readCallerIdentity, rsiApi, submitSessionPrompt, writeBrowserResult } from './workbench-browser.mjs';
 import { chromium, request as requests } from 'playwright';
 import { mkdir, mkdtemp, readFile, writeFile, rm, symlink } from 'node:fs/promises';
@@ -67,7 +68,7 @@ try {
     return result.Ok;
   };
 
-  browser = await chromium.launch({ headless: true });
+  browser = await chromium.launch(launchBrowserOptions());
   const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   page = await context.newPage();
   page.setDefaultTimeout(60_000);
@@ -230,7 +231,7 @@ try {
     return body.records;
   };
   const visible = await workspaces(page);
-  const localId = visible.find(row => row.coordinates.location.kind === 'local').id;
+  const {id: localId, coordinates: localFolder} = visible.find(row => row.coordinates.location.kind === 'local');
   const remoteId = visible.find(row => row.coordinates.location.target === candidateId).id;
   const secondary = join(root, 'secondary');
   const alias = join(root, 'second-link');
@@ -299,7 +300,8 @@ try {
   checks.push('an inactive private SSH draft leaves Search on withdrawal and resumes only on authorized return');
 
   // Enroll the draft without starting a model turn.
-  await submitSessionPrompt(page, sessionId, 'Remote directory verification', 'next_step');
+  const markdown = '![plot](./out.png)';
+  await submitSessionPrompt(page, sessionId, 'Remote plot\n\n' + markdown, 'next_step');
   await waitUntil(remoteVisible, 'initial remote Session');
   await row.waitFor();
   grant(false);
@@ -312,13 +314,16 @@ try {
   assert.equal(await assertDenied(page), registration.id);
   assert([401, 403].includes((await remote('resolve-directory', currentRequest)).status()));
   checks.push('same live HTTP directory request denied immediately after Use revocation');
-  grant(true);
-  await heading(remoteId).waitFor();
-  await waitUntil(remoteVisible, 'restored remote Session');
-  assert.equal(await composer.evaluate(el => el.value), '');
-  await search.click();
-  await result.click();
-  await page.waitForFunction(expected => document.querySelector('[data-composer-input]')?.value === expected, draft);
+  const reopenRemote = async () => {
+    grant(true);
+    await heading(remoteId).waitFor();
+    await waitUntil(remoteVisible, 'restored remote Session');
+    assert.equal(await composer.evaluate(el => el.value), '');
+    await search.click();
+    await result.click();
+    await page.waitForFunction(expected => document.querySelector('[data-composer-input]')?.value === expected, draft);
+  };
+  await reopenRemote();
   await page.locator('.rsi-file-viewer pre').getByText(text, { exact: true }).waitFor();
   await search.click();
   await result.waitFor();
@@ -330,6 +335,39 @@ try {
   checks.push('revocation closes the selected Session, preview and search result while keeping its draft for explicit return');
   await heading(localId).waitFor();
   checks.push('live SSH registration and Session removed and restored on grant changes without a reload');
+
+  const main = page.locator('#rsi-conversation-transcript');
+  const plotSize = async pane => {
+    const plot = pane.locator('img[alt="plot"]');
+    await plot.waitFor();
+    return plot.evaluate(async image => {
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    });
+  };
+  const send = page.locator('[data-action="send-prompt"]');
+  await writeFile(join(service.workspace, 'out.png'), png(96, 64, [212,106,55,255]));
+  await writeFile(join(localFolder.path, 'out.png'), png(128, 80, [50,123,219,255]));
+  await reopenRemote();
+  await send.click();
+  assert.deepEqual(await plotSize(main), [96,64]);
+  await waitUntil(() => isSessionSettled(page, sessionId), 'remote plot completion');
+  await newSession(localId);
+  await composer.fill('Local plot\n\n' + markdown);
+  await send.click();
+  assert.deepEqual(await plotSize(main), [128,80]);
+  const dock = page.locator('#rsi-inspector');
+  if (!await dock.isVisible()) await page.locator('[data-action="open-inspector"]').click();
+  await row.dragTo(dock, {targetPosition:{x:80,y:230}});
+  const side = page.locator(`[data-sidebar-chat="${sessionId}"]`);
+  assert.deepEqual(await plotSize(side), [96,64]);
+  assert.deepEqual(await plotSize(main), [128,80]);
+  await page.screenshot({path:join(report, 'ssh-plots.png')});
+  screens.push({width:1440, height:900, file:'ssh-plots.png'});
+  checks.push('local main and docked SSH conversations decode distinct plots at ./out.png');
+  grant(false);
+  await side.waitFor({state:'hidden'});
+  assert.deepEqual(await plotSize(main), [128,80]);
 
   checks.push(
     await verifyTargetIsolation({
