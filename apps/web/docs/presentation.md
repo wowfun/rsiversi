@@ -1310,9 +1310,12 @@ remain visible with a route back to the list. Changing Session or closing the di
 observation and discards its form. Closing returns focus to More conversation
 actions when the original Session is still selected.
 
-At 390 pixels the idle composer keeps attachment,
-the selected permission mode, model selection and Send on one row.
-Each control offers a 44 pixel touch target.
+At 320 and 390 pixels the idle composer keeps attachment, permission mode,
+model selection and Send on one row. Use the shield and accessible mode
+name for every narrow owner picker, including Auto. Keep a gap of at least
+6 px between the standard permission and model controls for tapping back
+into the editor, even while the Session is busy. Each control offers a
+44 pixel touch target.
 The permission control and the installed `/permission` suggestion share one
 chooser for the current [Session policy](../../../crates/rsi-agent/permission/README.md).
 Before a Session exists the Host owner can open Permissions in a registered
@@ -3795,9 +3798,12 @@ field and each choice offer a 44 px minimum target height.
 
 The model, permission and queued preset menus open above their buttons
 when space allows.
-The permission menu focuses the selected mode or first choice as it opens,
-so an immediate Escape closes it without covering the editor. A new Session
-revision alone leaves the options and focus intact. A changed list keeps
+The permission menu focuses the selected mode or first choice as it opens.
+While the Host catalog is pending, focus the loading status. Fit a loading
+or error notice to its text without reserving space for the choices. Tab and
+Escape work immediately, including after a read failure. Move focus to the selection
+on arrival only if it is still in the menu. A new Session revision alone leaves
+the options and focus intact. A changed list keeps
 focus on the same preset or exact saved decision. If that decision goes
 away, return to the selected mode or first choice. Actions use the latest
 revision. A risk confirmation still belongs to the revision that opened it.

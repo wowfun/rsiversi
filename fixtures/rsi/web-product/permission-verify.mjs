@@ -247,6 +247,11 @@ try {
   await review.locator('[data-action=confirm-auto-review]').click();
   await selected(page,'auto');
   await trigger.locator('[data-icon=shield-auto]').waitFor();
+  await page.setViewportSize({width:320,height:844});
+  assert.equal(await trigger.getAttribute('aria-label'),'Permission mode · Auto');
+  assert.equal(await trigger.innerText(), '', 'Auto uses its distinctive shield in the compact picker');
+  await page.screenshot({path:join(report,'auto-320.png')});
+  await page.setViewportSize({width:1440,height:900});
   await trigger.click();
   await page.locator(permission('danger-full-access')).click();
   await page.locator('.rsi-risk-acknowledgement input').first().check();

@@ -20,7 +20,7 @@ type Target = ProjectedPermission | Composer;
 type Edit = PermissionPreset | {action:"forget"; scope:PermissionScope};
 
 type Policy = ProjectedPermission["value"];
-type PermissionOption = HTMLButtonElement & {rule?: PermissionRule};
+type PermissionOption = HTMLElement & {rule?: PermissionRule};
 
 function sameDecision(a: PermissionRule, b: PermissionRule) {
   const x = a.scope, y = b.scope;
@@ -133,11 +133,17 @@ export function createPermissionPresets(
   }
 
   function message(text:string) {
-    const note = doc.createElement("span");
-    note.className = "rsi-permission-desc";
-    note.setAttribute("role", "status");
-    note.textContent = text;
-    menu.replaceChildren(note);
+    const note = menu.firstElementChild;
+    if (note) {
+      note.textContent = text;
+      return;
+    }
+    const status = doc.createElement("span");
+    status.setAttribute("role", "status");
+    status.tabIndex = -1;
+    status.autofocus = true;
+    status.textContent = text;
+    menu.append(status);
   }
 
   async function loadCatalog(target: string) {
@@ -149,7 +155,6 @@ export function createPermissionPresets(
       if (signal.aborted) return;
       catalog = result.body;
       populate();
-      menu.querySelector<HTMLButtonElement>("button[autofocus]")?.focus();
     } catch {
       if (!signal.aborted) message(t("composer.permission.catalogError"));
     }
@@ -171,7 +176,7 @@ export function createPermissionPresets(
     displayed = policy;
     const focused = doc.activeElement?.parentNode === menu ? doc.activeElement as PermissionOption : undefined;
     menu.replaceChildren();
-    let restore: HTMLButtonElement | undefined;
+    let restore: HTMLElement | undefined;
     let initial: HTMLButtonElement | undefined;
     for (const mode of permissionModes) {
       if (catalog ? !catalog.modes.some(item => item.preset === mode)

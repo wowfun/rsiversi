@@ -6045,7 +6045,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
       max-height: min(var(--menu-limit, 360px), 100% - var(--menu-top) - 8px);
       position-try-fallbacks: flip-inline, --composer-window, flip-block, --composer-window flip-block, --composer-viewport;
     }
-    .rsi-permission-menu {
+    .rsi-permission-menu:has(> .rsi-permission-option) {
       min-height: min(152px, 100dvh - var(--menu-top) - 12px);
     }
     .rsi-model-menu {
@@ -6382,7 +6382,6 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
     flex: none;
     & > svg:first-child { display: block; }
     & > span { display: none; }
-    &[data-permission="auto"] > span { display: inline; }
   }
   .rsi-composer-bar [data-action="model-options"] {
     container: model-control / inline-size;
@@ -6453,7 +6452,7 @@ button.rsi-stat:is(:hover, :focus-visible, [aria-expanded="true"]) { background:
   .rsi-composer-bar { margin-inline: -6px; }
   @container (width < 360px) {
     .rsi-composer-bar .rsi-composer-group { column-gap: 0; }
-    .rsi-composer-bar .rsi-composer-space { flex-basis: 0; }
+    .rsi-composer-bar .rsi-permission-trigger[aria-haspopup] { padding-inline: 5px; }
     .rsi-composer-bar > .rsi-composer-group:last-child > button { margin-inline-start: 0; }
     .rsi-composer-bar .rsi-alternate-send { padding-inline: 1px; }
   }
@@ -15864,6 +15863,13 @@ button.rsi-history-notice { cursor: pointer; }
   padding: 8px;
   border-radius: var(--rsi-radius-md);
   box-shadow: 0 8px 24px #0003;
+}
+.rsi-permission-menu > [role="status"] {
+  padding: 6px 8px;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  border-radius: var(--rsi-radius-sm);
+  color: var(--rsi-text-muted);
 }
 .rsi-permission-option {
   display: flex;

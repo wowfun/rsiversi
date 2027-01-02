@@ -145,6 +145,8 @@ try {
     views.push({...geometry, modelIcon:icon});
     await page.screenshot({path:join(report,'queue-'+width+'.png')});
     assert.ok(Math.abs(geometry.offset) <= 1 && geometry.overlap <= 1,JSON.stringify(geometry));
+    const [,,permissionTarget,modelTarget] = geometry.targets;
+    assert.ok(modelTarget.x - permissionTarget.x - permissionTarget.width >= 6, JSON.stringify(geometry));
     const centers = geometry.targets.slice(1).map(t => t.y+t.height/2);
     assert.ok(Math.max(...centers) - Math.min(...centers) <= 1, JSON.stringify(geometry));
     for (const [i,t] of geometry.targets.entries()) {

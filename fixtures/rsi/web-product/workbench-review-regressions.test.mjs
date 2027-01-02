@@ -2753,6 +2753,27 @@ async function checkPermissionControls(context,origin,locale) {
         },
       });
     });
+    const status = page.locator('.rsi-permission-menu [role=status]');
+    for (const key of ["Tab", "Shift+Tab", "Escape"]) {
+      await page.evaluate(() => {
+        const env = window.__E2E__;
+        env.catalogPause = new Promise(resolve => env.resumeCatalog = resolve);
+      });
+      await trigger.focus();
+      await page.keyboard.press("Enter");
+      await status.waitFor();
+      await page.keyboard.press(key);
+      const focus = () => page.evaluate(() => document.activeElement.dataset.action);
+      const expected = key === "Tab" ? "model-options" : key === "Shift+Tab" ? "composer-actions" : "permission-options";
+      assert.equal(await focus(), expected);
+      await page.evaluate(() => {
+        const env = window.__E2E__;
+        env.resumeCatalog();
+        delete env.catalogPause;
+      });
+      assert(!await full.isVisible(), key + " dismisses the pending menu");
+      assert.equal(await focus(), expected);
+    }
     await trigger.click();
     await full.waitFor();
     assert.equal(await auto.count(),0);
@@ -3168,6 +3189,7 @@ const mockMux = {
       return {target:req.target, body:view.revision.control_seq};
     }
     if (path.endsWith("/permission/catalog/1/read")) {
+      if (window.__E2E__.catalogPause) await window.__E2E__.catalogPause;
       const enabled = settings["rsi.auto-review"].value.enabled;
       const presets = ["read-only","workspace-write",...enabled ? ["auto"] : [],"danger-full-access"];
       return {target:req.target,body:window.__E2E__.permissionCatalog ?? {

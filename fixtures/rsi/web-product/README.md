@@ -341,7 +341,8 @@ itself negotiates the service connection.
   Session the model selector displays either its model caption or the
   compact icon at each width. Measure the caption separately from any
   teamwork indicator. The standard running actions fit one row down to
-  320 px without overlapping or shrinking their touch targets.
+  320 px without overlapping or shrinking their touch targets. Keep the
+  [editor focus gap](../../../apps/web/docs/presentation.md) between groups.
 - `composer-modes-verify.mjs` exercises the owner composer against an isolated
   native Host using the selected `RSI_WEB_BROWSER` and reports the engine
   and browser version. It enters and leaves Plan mode in a draft, then checks the
