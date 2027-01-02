@@ -85,11 +85,10 @@ pub(crate) async fn discover(
     {
         return Err(McpError::Protocol);
     }
-    let instructions = match response.get_mut("instructions") {
-        None => None,
-        Some(Value::String(text)) if text.len() <= 32768 => Some(std::mem::take(text)),
-        _ => return Err(McpError::Protocol),
-    };
+    let instructions = response
+        .get_mut("instructions")
+        .map(server_instructions)
+        .transpose()?;
     drop(response);
     connection.subscribe(&capabilities).await?;
     let definitions: Vec<McpTool> = if capabilities.get("tools").is_some() {
@@ -150,4 +149,36 @@ pub(crate) async fn discover(
         return Err(McpError::Disconnected);
     }
     Ok(manifest)
+}
+
+fn server_instructions(value: &mut Value) -> Result<String> {
+    use rsi_mcp_protocol::MAXIMUM_INSTRUCTION_BYTES as LIMIT;
+    let Value::String(text) = value else {
+        return Err(McpError::Protocol);
+    };
+    if text.len() <= LIMIT {
+        return Ok(std::mem::take(text));
+    }
+    eprintln!("warning: truncating MCP server instructions to {LIMIT} bytes");
+    let prefix = text[..text.floor_char_boundary(LIMIT - 3)].trim_end();
+    Ok(format!("{prefix}..."))
+}
+
+#[test]
+fn truncates_only_oversized_instruction_strings() {
+    let prefix = "x".repeat(32763);
+    assert_eq!(
+        server_instructions(&mut json!(format!("{prefix} 界 xyz"))).unwrap(),
+        format!("{prefix}...")
+    );
+    assert_eq!(
+        server_instructions(&mut json!("x".repeat(32768)))
+            .unwrap()
+            .len(),
+        32768
+    );
+    assert!(matches!(
+        server_instructions(&mut json!(false)),
+        Err(McpError::Protocol)
+    ));
 }

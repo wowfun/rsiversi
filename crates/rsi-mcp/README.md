@@ -71,7 +71,9 @@ use one active and one queued bounded reply; overflow closes the connection.
 This prevents a server reply from blocking the only stdout reader behind an
 in-flight client frame. Both pumps stop with the connection epoch.
 Server instructions are attributed external data,
-exposed through explicit resource reads rather than system instructions.
+exposed through explicit resource reads. Discovery warns and truncates a
+string longer than 32,768 bytes at a UTF-8 boundary, trimming trailing space
+before the final three dots. Other types fail negotiation.
 
 ## Resource templates
 

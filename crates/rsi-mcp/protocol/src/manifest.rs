@@ -2,6 +2,8 @@ use super::{MAXIMUM_RESOURCES, MAXIMUM_SERVERS, MAXIMUM_TOOLS, Result, digest, n
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
+/// Maximum retained UTF-8 byte length of attributed server instructions.
+pub const MAXIMUM_INSTRUCTION_BYTES: usize = 32_768;
 /// Stable owning Agent Domain; codec identity is independent of connection epochs.
 pub const MANIFEST_DOMAIN: &str = "rsi.mcp.manifest";
 /// Frozen template discovery, resource reader and unambiguous tool-identity contract; older codecs are rejected.
@@ -195,7 +197,7 @@ impl ServerManifest {
             || self
                 .instructions
                 .as_ref()
-                .is_some_and(|value| value.len() > 32768)
+                .is_some_and(|value| value.len() > MAXIMUM_INSTRUCTION_BYTES)
             || self.tools.len() > MAXIMUM_TOOLS
             || (self.resources.len()
                 + self.templates.entries().len()
