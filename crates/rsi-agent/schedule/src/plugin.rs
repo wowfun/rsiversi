@@ -11,7 +11,7 @@ use rsi_agent_composition_protocol::{
     SessionCommandRegistration, SessionProjection, SessionProjectionContext,
 };
 use rsi_agent_session_protocol::{
-    CommandArguments, ContributionId, DomainIdentity, DomainRequestId, DomainStateView, EffectId,
+    CommandArguments, ContributionId, DomainIdentity, DomainRequestId, DomainStateView,
     MessageDelivery, MessageId, ProjectionValue, SessionCommandDescriptor,
 };
 use rsi_agent_turn_protocol::{
@@ -531,12 +531,12 @@ impl ToolExecutor for ScheduleTool {
         let caller = execution
             .extension::<AgentCallerAuthority>()
             .ok_or_else(|| tool_error("Schedule requires Agent authority"))?;
-        let effect = caller
-            .tool_effect_id()
+        let (effect, seq) = caller
+            .tool_invocation()
             .ok_or_else(|| tool_error("Schedule requires an exact started Tool"))?;
         let domains = self
             .turns
-            .tool_settlement_domains(caller.claim(), effect)
+            .tool_settlement_domains(caller.claim(), (effect, seq))
             .await
             .map_err(tool_error)?;
         let (prepared_revision, mut state) =
@@ -560,7 +560,7 @@ impl ToolExecutor for ScheduleTool {
         if !epoch.is_open() {
             return Err(tool_error("Schedule Host generation is closed"));
         }
-        let id = mutation_id(effect)?;
+        let id = mutation_id(seq)?;
         let edit = ScheduleEdit::parse(kind, &arguments, self.plugin.host.as_ref(), &caller)?;
         edit.apply(&mut state, &id)?;
         if !self
@@ -576,7 +576,7 @@ impl ToolExecutor for ScheduleTool {
         // The previous owner may have settled its reservation while disarming.
         let domains = self
             .turns
-            .tool_settlement_domains(caller.claim(), effect)
+            .tool_settlement_domains(caller.claim(), (effect, seq))
             .await
             .map_err(tool_error)?;
         let policy = mutation_policy_guard(&domains)?;
@@ -647,13 +647,8 @@ fn edit_receipt(
 ///
 /// # Errors
 /// Returns an error if the derived identity violates the domain request contract.
-pub fn mutation_id(effect: &EffectId) -> rsi_tools_protocol::Result<DomainRequestId> {
-    use sha2::{Digest, Sha256};
-    DomainRequestId::new(format!(
-        "schedule-tool-{:x}",
-        rsi_counters::observe!(Hashing, Sha256::digest(effect.as_str().as_bytes()))
-    ))
-    .map_err(tool_error)
+pub fn mutation_id(intent_seq: u64) -> rsi_tools_protocol::Result<DomainRequestId> {
+    DomainRequestId::new(format!("schedule-tool-{intent_seq}")).map_err(tool_error)
 }
 /// Checks the original acceptance; later human steering cannot promote an automatic Turn.
 ///

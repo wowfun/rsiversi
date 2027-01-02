@@ -432,14 +432,14 @@ pub(super) enum DriveFailure {
 pub(super) fn tool_start_extensions(
     turns: &dyn TurnExecution,
     claim: &TurnClaim,
-    effect_id: &EffectId,
+    invocation: (&EffectId, u64),
     evidence_bytes: usize,
 ) -> std::result::Result<rsi_tools_protocol::ToolExecutionExtensions, TurnError> {
     let rsi_agent_turn_protocol::ToolStartAuthorities {
         caller,
         background,
         program,
-    } = turns.tool_start_authorities(claim, effect_id)?;
+    } = turns.tool_start_authorities(claim, invocation)?;
     let mut extensions = rsi_tools_protocol::ToolExecutionExtensions::default()
         .with(Arc::new(rsi_tools_protocol::ToolExecutionSession {
             classify: false,
@@ -447,7 +447,7 @@ pub(super) fn tool_start_extensions(
         }))
         .map_err(|error| TurnError::Invalid(error.to_string()))?
         .with(Arc::new(
-            rsi_jobs::JobOrigin::new(effect_id.as_str().to_owned())
+            rsi_jobs::JobOrigin::new(invocation.0.as_str().to_owned())
                 .map_err(|error| TurnError::Invalid(error.to_string()))?,
         ))
         .map_err(|error| TurnError::Invalid(error.to_string()))?

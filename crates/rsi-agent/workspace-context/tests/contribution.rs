@@ -1002,12 +1002,16 @@ async fn fork_boundaries_preserve_only_the_selected_baseline_and_new_user_skills
         effect_id: tool_effect.clone(),
         identity,
     }]);
+    let mut intent_seq = None;
     for batch in batches {
         let rsi_agent_turn_protocol::PublishAttempt::Published(facts) =
             kernel.publish(&parent, batch).await.unwrap()
         else {
             panic!("bounded fixture publication");
         };
+        if matches!(facts.facts()[0].body(), SessionFactBody::ToolIntent { .. }) {
+            intent_seq = Some(facts.facts()[0].seq());
+        }
         kernel
             .flush(&parent, facts.facts().last().unwrap().seq())
             .await
@@ -1020,7 +1024,9 @@ async fn fork_boundaries_preserve_only_the_selected_baseline_and_new_user_skills
             model: None,
             reasoning_effort: None,
             cancellation: CancellationToken::new(),
-            caller: kernel.tool_caller(&parent, &tool_effect).unwrap(),
+            caller: kernel
+                .tool_caller(&parent, (&tool_effect, intent_seq.unwrap()))
+                .unwrap(),
             child_session_id: SessionId::new("child").unwrap(),
             task_name: "child".into(),
             message_id: MessageId::new("child-task").unwrap(),

@@ -691,3 +691,9 @@ of the current model sequence in memory. It detaches live-only Tool state from
 the terminal event before journaling or broadcasting it. A new user input, provider switch,
 terminal reply or finished Turn releases that state. Cold recovery never starts
 a new model call to reconstruct it.
+
+Tool start and settlement use the published intent Fact directly. Its sequence
+and effect ID identify one invocation within the claim, including retained
+results and nested Program calls. A later invocation can reuse the ID.
+
+Each model attempt captures only the image descriptors of its final request. Its Tool batch shares those descriptors through PreparedStepMedia at authenticated start, including nested Program calls. Retries replace the snapshot. Retained results never need to reopen media.

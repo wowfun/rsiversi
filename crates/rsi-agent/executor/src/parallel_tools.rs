@@ -154,13 +154,12 @@ impl OrderedResults {
 
 impl ToolBatch<'_> {
     async fn execute(&self, index: usize, effect: PreparedToolEffect) -> Completion {
-        let (effect_id, identity) = intent_key(effect.intent.body());
         let result = self
             .driver
             .start_tool_raw(
-                effect_id,
+                self.media.as_ref(),
+                &effect.intent,
                 effect.prepared,
-                identity,
                 self.composition,
                 self.claim,
                 self.jobs,
@@ -226,12 +225,11 @@ impl ToolBatch<'_> {
             .driver
             .publish_tool_start(claim, composition, fold, pending)
             .await?;
-        let (effect_id, identity) = intent_key(prepared.intent.body());
+        let (_, identity) = intent_key(prepared.intent.body());
         let (result, nested_results) = match self
             .start_tool(
-                effect_id,
+                &prepared.intent,
                 prepared.prepared,
-                identity,
                 scheduling,
                 match prepared.intent.body() {
                     SessionFactBody::ToolIntent {

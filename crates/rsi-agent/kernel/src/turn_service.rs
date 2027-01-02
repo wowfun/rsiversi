@@ -607,8 +607,8 @@ impl TurnService for AgentKernel {
         use rsi_agent_session_protocol::{CommandArguments, DomainRequestId};
         use sha2::{Digest as _, Sha256};
 
-        let effect = caller
-            .tool_effect_id()
+        let (effect, intent_seq) = caller
+            .tool_invocation()
             .ok_or_else(|| TurnError::Invalid("Agent command requires a started Tool".into()))?;
         self.validate_agent_caller(&caller)?;
         let header = caller.header();
@@ -624,6 +624,7 @@ impl TurnService for AgentKernel {
             id.update(part);
             id.update([0]);
         }
+        id.update(intent_seq.to_be_bytes());
         let request_id = DomainRequestId::new(format!("agent-{:x}", id.finalize()))
             .expect("bounded Agent effect identity");
         let arguments = CommandArguments::new(serde_json::Value::Object(
@@ -2586,7 +2587,7 @@ fn write_spawn_identity(
     fields.serialize_entry("output", &request.output_contract)?;
     fields.serialize_entry("parent", request.caller.header().fingerprint())?;
     fields.serialize_entry("turn", request.caller.turn_id())?;
-    fields.serialize_entry("effect", &request.caller.tool_effect_id())?;
+    fields.serialize_entry("effect", &request.caller.tool_invocation())?;
     fields.serialize_entry("selection", &request.caller.source_selection())?;
     fields.end()
 }

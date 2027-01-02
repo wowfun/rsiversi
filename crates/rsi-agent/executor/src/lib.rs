@@ -353,6 +353,7 @@ fn intent_key(body: &SessionFactBody) -> (&EffectId, &ToolResultIdentity) {
 }
 
 struct ToolBatch<'a> {
+    media: Option<Arc<rsi_tools_protocol::PreparedStepMedia>>,
     driver: &'a Driver,
     source: &'a EffectId,
     claim: &'a mut TurnClaim,
@@ -440,6 +441,7 @@ use execution_support::{
 #[derive(Debug)]
 enum ModelAttempt {
     Output {
+        media: Option<Arc<rsi_tools_protocol::PreparedStepMedia>>,
         effect: EffectId,
         settlement_seq: u64,
         attempt: rsi_agent_session_protocol::ModelAttemptLog,
@@ -458,6 +460,7 @@ enum AttemptSlot {
 }
 
 struct ModelStreamContext<'a> {
+    media: Option<Arc<rsi_tools_protocol::PreparedStepMedia>>,
     profile: &'a rsi_ai_protocol::LanguageProfile,
     origin: &'a mut rsi_ai_protocol::LanguageCallOrigin,
     live: Box<dyn rsi_agent_turn_protocol::ModelAttemptLease>,

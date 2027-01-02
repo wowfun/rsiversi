@@ -229,7 +229,7 @@ async fn tool_result_and_domain_settle_together_across_faults_and_cancellation()
             );
             assert!(
                 run.kernel
-                    .tool_settlement_domains(&run.claim, caller.tool_effect_id().unwrap())
+                    .tool_settlement_domains(&run.claim, caller.tool_invocation().unwrap())
                     .await
                     .is_ok()
             );
@@ -332,7 +332,7 @@ async fn tool_result_and_domain_settle_together_across_faults_and_cancellation()
             );
             assert!(
                 run.kernel
-                    .tool_caller(&run.claim, caller.tool_effect_id().unwrap())
+                    .tool_caller(&run.claim, caller.tool_invocation().unwrap())
                     .is_err()
             );
         }

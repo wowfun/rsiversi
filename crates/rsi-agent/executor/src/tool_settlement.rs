@@ -31,11 +31,11 @@ impl Driver {
     async fn settlement_domains(
         &self,
         claim: &TurnClaim,
-        effect_id: &EffectId,
+        invocation: (&EffectId, u64),
     ) -> std::result::Result<Vec<rsi_agent_session_protocol::DomainStateView>, DriveFailure> {
         tokio::time::timeout(
             Duration::from_secs(30),
-            self.turns.tool_settlement_domains(claim, effect_id),
+            self.turns.tool_settlement_domains(claim, invocation),
         )
         .await
         .map_err(|_| {
@@ -84,7 +84,10 @@ impl Driver {
                 ToolSettlementScope::Retained => &[][..],
                 ToolSettlementScope::Successful(_) | ToolSettlementScope::All => match &captured {
                     Some(domains) => domains,
-                    None => captured.insert(self.settlement_domains(claim, effect_id).await?),
+                    None => captured.insert(
+                        self.settlement_domains(claim, (effect_id, intent.seq()))
+                            .await?,
+                    ),
                 },
             };
             let context = ToolSettlementContext {

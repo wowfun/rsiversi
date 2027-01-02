@@ -302,9 +302,10 @@ staging. Installation always verifies live ownership and the publication
 gate under the state lock. Reuse fails before live publication. Completed identities do not
 accumulate in resident Turn state. The Store's uniqueness constraint
 independently protects direct append paths.
-An active effect's map key is its sole in-memory identity. Transitions still
-require that key, the matching effect kind and the expected started state;
-model purpose, Tool result identity and image ordering remain separate checks.
+The effect map holds each active ID once. Transitions require the key,
+matching effect kind and expected started state. Model purpose, Tool result
+identity and image ordering remain separate checks. A Tool effect also keeps
+its intent Fact sequence for the lifetime of that invocation.
 
 Fact publication reserves process capacity before sealing its receipt and
 installing the staged Turn. Only complete acceptance exposes that receipt.
@@ -535,8 +536,12 @@ check. That check, under the short Kernel state lock, verifies the exact claim,
 executor registration, open mutation gate, and execution cancellation. An
 accepted mutation holds a move-only source lease through its owned commit task,
 Store retries, and resident installation even when the caller stops waiting.
-Tool callers additionally bind an active, started Tool effect. Its ToolIntent
-names a completed Conversation model effect in the same Turn and must match
+Tool callers additionally bind the ID and intent Fact sequence of an active,
+started Tool. The Kernel checks both coordinates under the claim, including
+on each side of a settlement domain read. A later use of the ID cannot revive
+a caller. The producing response owns the frozen model and Tool selection
+for the entire batch, including Program calls. A new Step can only replace it
+once active effects close. Each model-origin ToolIntent names a completed Conversation model effect in the same Turn and must match
 that response's exact call identity, name and arguments. Only a settled
 ToolCalls response supplies these proofs. Staged updates share the response's
 immutable proofs by call ID. Each stage owns its outstanding slots, so

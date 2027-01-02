@@ -605,7 +605,7 @@ fn producing_step_selection_fences_model_and_nested_program_intents() {
         &["tool_first"],
     )));
     let hidden = tool_intent(&turn_id, "hidden", true);
-    assert!(apply_tool_body(&mut turn, &hidden).is_err());
+    assert!(apply_tool_body(&mut turn, 1, &hidden).is_err());
     assert!(turn.effects.is_empty());
     let mut first = tool_intent(&turn_id, "first", true);
     let SessionFactBody::ToolIntent {
@@ -620,9 +620,10 @@ fn producing_step_selection_fences_model_and_nested_program_intents() {
     *program_role = rsi_tools_protocol::ToolProgramRole::Coordinator;
     let parent = effect_id.clone();
     let identity = identity.clone();
-    apply_tool_body(&mut turn, &first).unwrap();
+    apply_tool_body(&mut turn, 1, &first).unwrap();
     apply_tool_body(
         &mut turn,
+        1,
         &SessionFactBody::ToolStarted {
             turn_id: turn_id.clone(),
             effect_id: parent.clone(),
@@ -646,7 +647,7 @@ fn producing_step_selection_fences_model_and_nested_program_intents() {
         ordinal: 1,
     };
     *program_role = rsi_tools_protocol::ToolProgramRole::Callable;
-    assert!(apply_tool_body(&mut turn, &nested).is_err());
+    assert!(apply_tool_body(&mut turn, 1, &nested).is_err());
     assert_eq!(turn.effects.len(), 1);
 }
 
@@ -662,8 +663,8 @@ fn overlapping_tool_intents_require_every_definition_to_be_parallel_safe() {
         ("call-second", "tool_second"),
     ])));
 
-    apply_tool_body(&mut turn, &first).unwrap();
-    apply_tool_body(&mut turn, &second).unwrap();
+    apply_tool_body(&mut turn, 1, &first).unwrap();
+    apply_tool_body(&mut turn, 1, &second).unwrap();
     assert_eq!(turn.effects.len(), 2);
     let SessionFactBody::ToolIntent {
         effect_id,
@@ -681,6 +682,7 @@ fn overlapping_tool_intents_require_every_definition_to_be_parallel_safe() {
     assert!(
         apply_tool_body(
             &mut turn,
+            1,
             &start(EffectId::new("missing-effect").unwrap(), identity.clone(),)
         )
         .is_err()
@@ -691,7 +693,7 @@ fn overlapping_tool_intents_require_every_definition_to_be_parallel_safe() {
     else {
         unreachable!();
     };
-    assert!(apply_tool_body(&mut turn, &start(effect_id.clone(), other.clone())).is_err());
+    assert!(apply_tool_body(&mut turn, 1, &start(effect_id.clone(), other.clone())).is_err());
     assert!(
         turn_state::apply_model_body(
             &mut turn,
@@ -704,10 +706,10 @@ fn overlapping_tool_intents_require_every_definition_to_be_parallel_safe() {
         .is_err()
     );
     let valid = start(effect_id.clone(), identity.clone());
-    apply_tool_body(&mut turn, &valid).unwrap();
-    assert!(apply_tool_body(&mut turn, &valid).is_err());
+    apply_tool_body(&mut turn, 1, &valid).unwrap();
+    assert!(apply_tool_body(&mut turn, 1, &valid).is_err());
     assert!(matches!(
-        apply_tool_body(&mut turn, &exclusive),
+        apply_tool_body(&mut turn, 1, &exclusive),
         Err(TurnError::Invalid(message))
             if message.contains("parallel-safe definitions")
     ));
@@ -717,9 +719,9 @@ fn overlapping_tool_intents_require_every_definition_to_be_parallel_safe() {
         "call-exclusive",
         "tool_exclusive",
     )])));
-    apply_tool_body(&mut turn, &exclusive).unwrap();
+    apply_tool_body(&mut turn, 1, &exclusive).unwrap();
     assert!(matches!(
-        apply_tool_body(&mut turn, &first),
+        apply_tool_body(&mut turn, 1, &first),
         Err(TurnError::Invalid(message))
             if message.contains("parallel-safe definitions")
     ));
@@ -734,7 +736,7 @@ fn tool_refusal_consumes_only_its_proven_call_while_a_sibling_effect_remains_act
         ("call-second", "tool_second"),
     ])));
     let first = tool_intent(&turn_id, "first", false);
-    apply_tool_body(&mut turn, &first).unwrap();
+    apply_tool_body(&mut turn, 1, &first).unwrap();
     let SessionFactBody::ToolIntent {
         effect_id,
         identity,
@@ -745,6 +747,7 @@ fn tool_refusal_consumes_only_its_proven_call_while_a_sibling_effect_remains_act
     };
     apply_tool_body(
         &mut turn,
+        1,
         &SessionFactBody::ToolStarted {
             turn_id: turn_id.clone(),
             effect_id: effect_id.clone(),
@@ -787,14 +790,14 @@ fn tool_refusal_consumes_only_its_proven_call_while_a_sibling_effect_remains_act
     if let SessionFactBody::ToolRejected { arguments, .. } = &mut wrong {
         *arguments = serde_json::json!({"changed":true}).try_into().unwrap();
     }
-    assert!(apply_tool_body(&mut turn, &wrong).is_err());
+    assert!(apply_tool_body(&mut turn, 1, &wrong).is_err());
     assert!(
-        apply_tool_body(&mut turn, &refusal("first")).is_err(),
+        apply_tool_body(&mut turn, 1, &refusal("first")).is_err(),
         "refusal cannot settle an admitted body"
     );
-    apply_tool_body(&mut turn, &second).unwrap();
+    apply_tool_body(&mut turn, 1, &second).unwrap();
     assert!(
-        apply_tool_body(&mut turn, &second).is_err(),
+        apply_tool_body(&mut turn, 1, &second).is_err(),
         "source identity is consumed once"
     );
     assert_eq!(turn.effects.len(), 1);

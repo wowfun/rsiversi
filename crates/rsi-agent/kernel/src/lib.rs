@@ -875,6 +875,7 @@ enum ActiveEffect {
         next_index: u32,
     },
     Tool {
+        intent_seq: u64,
         name: String,
         source_selection: Arc<rsi_agent_session_protocol::ModelSelection>,
         source_tools: Option<Arc<[StepToolName]>>,

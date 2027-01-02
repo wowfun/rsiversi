@@ -436,6 +436,59 @@ impl ToolEvidenceBudget {
     }
 }
 
+/// Read capability for images present in a single post-compaction request.
+#[derive(Debug)]
+pub struct PreparedStepMedia {
+    reader: Arc<dyn rsi_media_protocol::Media>,
+    images: Vec<rsi_media_protocol::MediaDescriptor>,
+}
+
+impl PreparedStepMedia {
+    /// The orchestrator supplies the final request's image descriptors, without loading bytes.
+    pub fn new(
+        reader: Arc<dyn rsi_media_protocol::Media>,
+        images: Vec<rsi_media_protocol::MediaDescriptor>,
+    ) -> Self {
+        Self { reader, images }
+    }
+    /// Find an exact canonical PNG, including its length for admission before the read.
+    pub fn image(&self, sha256: &str) -> Option<PreparedImage<'_>> {
+        let image = self
+            .images
+            .iter()
+            .find(|m| m.sha256() == sha256 && m.mime_type() == "image/png")?;
+        let (w, h) = image.dimensions()?;
+        Some(PreparedImage {
+            reader: self.reader.as_ref(),
+            reference: MediaRef::new(
+                image.id().clone(),
+                image.mime_type(),
+                image.byte_len(),
+                w,
+                h,
+            )
+            .ok()?,
+        })
+    }
+}
+
+/// Borrowed access to a single selected image.
+#[derive(Debug)]
+pub struct PreparedImage<'a> {
+    reader: &'a dyn rsi_media_protocol::Media,
+    reference: MediaRef,
+}
+impl PreparedImage<'_> {
+    /// Exact encoded size.
+    pub fn byte_len(&self) -> u64 {
+        self.reference.bytes()
+    }
+    /// Read through the existing verified Media backend.
+    pub async fn read(&self) -> rsi_media_protocol::Result<rsi_media_protocol::StoredMedia> {
+        self.reader.read(&self.reference).await
+    }
+}
+
 /// Opaque, typed process-local capabilities injected at Tool start.
 #[derive(Clone, Default)]
 pub struct ToolExecutionExtensions {

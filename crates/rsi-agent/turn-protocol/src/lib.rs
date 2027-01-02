@@ -1647,7 +1647,7 @@ impl TurnClaimIssuer {
     pub fn tool_caller(
         &self,
         claim: &TurnClaim,
-        effect_id: EffectId,
+        (effect_id, intent_fact_seq): (&EffectId, u64),
         identity: rsi_tools_protocol::ToolResultIdentity,
         selection: Arc<rsi_agent_session_protocol::ModelSelection>,
         source_tools: Option<Arc<[StepToolName]>>,
@@ -1656,7 +1656,8 @@ impl TurnClaimIssuer {
         let mut caller = self.agent_caller(claim)?;
         caller.tool_origin = Some(StartedToolOrigin {
             model_intent_seq,
-            effect_id,
+            intent_fact_seq,
+            effect_id: effect_id.clone(),
             identity,
             selection,
         });
@@ -1747,6 +1748,7 @@ pub struct AgentCallerAuthority {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StartedToolOrigin {
+    intent_fact_seq: u64,
     model_intent_seq: u64,
     effect_id: EffectId,
     identity: rsi_tools_protocol::ToolResultIdentity,
@@ -1782,7 +1784,14 @@ impl AgentCallerAuthority {
         self.claim.execution()
     }
 
-    /// Returns the exact started Tool effect, absent for internal claim callers.
+    /// Returns the exact invocation for start and settlement checks under this claim.
+    pub fn tool_invocation(&self) -> Option<(&EffectId, u64)> {
+        self.tool_origin
+            .as_ref()
+            .map(|origin| (&origin.effect_id, origin.intent_fact_seq))
+    }
+
+    /// Returns the effect label for display and correlation.
     pub fn tool_effect_id(&self) -> Option<&EffectId> {
         self.tool_origin.as_ref().map(|origin| &origin.effect_id)
     }
@@ -2109,8 +2118,12 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
         ))
     }
     /// Derives authority from an authenticated, started Tool effect.
-    fn tool_caller(&self, claim: &TurnClaim, effect_id: &EffectId) -> Result<AgentCallerAuthority> {
-        let _ = (claim, effect_id);
+    fn tool_caller(
+        &self,
+        claim: &TurnClaim,
+        invocation: (&EffectId, u64),
+    ) -> Result<AgentCallerAuthority> {
+        let _ = (claim, invocation);
         Err(TurnError::Invalid(
             "this executor does not expose Tool caller authority".into(),
         ))
@@ -2119,9 +2132,9 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
     fn tool_start_authorities(
         &self,
         claim: &TurnClaim,
-        effect_id: &EffectId,
+        invocation: (&EffectId, u64),
     ) -> Result<ToolStartAuthorities> {
-        self.tool_caller(claim, effect_id)
+        self.tool_caller(claim, invocation)
             .map(|caller| ToolStartAuthorities {
                 caller,
                 background: None,
@@ -2137,9 +2150,9 @@ pub trait TurnExecution: fmt::Debug + Send + Sync + 'static {
     async fn tool_settlement_domains(
         &self,
         claim: &TurnClaim,
-        effect_id: &EffectId,
+        invocation: (&EffectId, u64),
     ) -> Result<Vec<DomainStateView>> {
-        let _ = (claim, effect_id);
+        let _ = (claim, invocation);
         Err(TurnError::Invalid(
             "Tool settlement domain reads are unsupported".into(),
         ))

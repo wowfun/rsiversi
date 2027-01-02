@@ -72,7 +72,7 @@ impl AgentKernel {
             ));
         }
         let caller = if let Some(caller) = tool_caller {
-            let effect = caller.tool_effect_id().ok_or_else(|| {
+            let effect = caller.tool_invocation().ok_or_else(|| {
                 TurnError::Invalid("Tool domain mutation requires a started effect".into())
             })?;
             let authenticated = self.tool_caller(claim, effect)?;

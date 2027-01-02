@@ -236,19 +236,26 @@ impl ToolSource {
 }
 
 pub(super) fn validate_caller(turn: &TurnControl, caller: &AgentCallerAuthority) -> TurnResult<()> {
-    if let Some(effect) = caller.tool_effect_id() {
-        match turn.effects.get(effect) {
-            Some(ActiveEffect::Tool {
-                started: true,
-                source_selection,
-                source_tools,
-                ..
-            }) if Some(source_selection.as_ref()) == caller.source_selection()
-                && source_tools.as_deref() == caller.source_tools() => {}
-            _ => return Err(TurnError::StaleClaim),
-        }
+    if let Some(invocation) = caller.tool_invocation() {
+        started_tool(turn, invocation)?;
     }
     Ok(())
+}
+
+pub(super) fn started_tool<'a>(
+    turn: &'a TurnControl,
+    (id, seq): (&EffectId, u64),
+) -> TurnResult<&'a ActiveEffect> {
+    match turn.effects.get(id) {
+        Some(
+            effect @ ActiveEffect::Tool {
+                started: true,
+                intent_seq,
+                ..
+            },
+        ) if *intent_seq == seq => Ok(effect),
+        _ => Err(TurnError::StaleClaim),
+    }
 }
 
 #[cfg(test)]

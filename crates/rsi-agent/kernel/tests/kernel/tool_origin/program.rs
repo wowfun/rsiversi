@@ -251,7 +251,10 @@ async fn first_turn_siblings_share_one_cold_reopen_cut_despite_steering_and_tool
                 reasoning_effort: None,
                 cancellation: CancellationToken::new(),
                 caller: kernel
-                    .tool_caller(&claim, &EffectId::new(id).unwrap())
+                    .tool_caller(
+                        &claim,
+                        invocation(&kernel, &claim, &EffectId::new(id).unwrap()).await,
+                    )
                     .unwrap(),
                 child_session_id: child.clone(),
                 task_name: id.into(),
@@ -486,10 +489,16 @@ async fn nested_program_calls_bind_frozen_catalog_parent_and_ordinals_and_stay_o
     );
     flush_bodies(&kernel, &claim, vec![started(turn, "one")]).await;
     let outer = kernel
-        .tool_start_authorities(&claim, &EffectId::new("outer").unwrap())
+        .tool_start_authorities(
+            &claim,
+            invocation(&kernel, &claim, &EffectId::new("outer").unwrap()).await,
+        )
         .unwrap();
     let inner = kernel
-        .tool_start_authorities(&claim, &EffectId::new("one").unwrap())
+        .tool_start_authorities(
+            &claim,
+            invocation(&kernel, &claim, &EffectId::new("one").unwrap()).await,
+        )
         .unwrap();
     assert!(outer.background.is_some() && outer.program.is_some());
     assert!(std::sync::Arc::ptr_eq(
@@ -714,7 +723,10 @@ async fn repeated_wait_inside_one_program_reports_only_new_message_identities() 
             .await;
             flush_bodies(&kernel, &claim, vec![started(turn, &id)]).await;
             let caller = kernel
-                .tool_caller(&claim, &EffectId::new(&id).unwrap())
+                .tool_caller(
+                    &claim,
+                    invocation(&kernel, &claim, &EffectId::new(&id).unwrap()).await,
+                )
                 .unwrap();
             let waiting = kernel
                 .wait_agent(

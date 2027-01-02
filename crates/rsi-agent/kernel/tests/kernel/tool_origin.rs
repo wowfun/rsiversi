@@ -13,13 +13,38 @@ pub(super) async fn flush_bodies(
         .unwrap();
 }
 
+async fn invocation<'a>(
+    kernel: &AgentKernel,
+    claim: &TurnClaim,
+    id: &'a EffectId,
+) -> (&'a EffectId, u64) {
+    let mut after = 0;
+    let mut seq = 0;
+    loop {
+        let page = kernel
+            .read_facts(claim, after, MAXIMUM_FACTS_PER_READ)
+            .await
+            .unwrap();
+        for fact in &page.facts {
+            if matches!(fact.body(), SessionFactBody::ToolIntent { effect_id, turn_id, .. } if effect_id == id && turn_id == claim.turn_id())
+            {
+                seq = fact.seq();
+            }
+        }
+        if page.through_seq == after {
+            return (id, seq);
+        }
+        after = page.through_seq;
+    }
+}
+
 /// Enters real source evidence for tests whose control Tool remains live.
 pub(super) async fn control_tool_caller(
     kernel: &AgentKernel,
     claim: &TurnClaim,
 ) -> rsi_agent_turn_protocol::AgentCallerAuthority {
     let tool = EffectId::new("fixture-control-tool").unwrap();
-    if let Ok(caller) = kernel.tool_caller(claim, &tool) {
+    if let Ok(caller) = kernel.tool_caller(claim, invocation(kernel, claim, &tool).await) {
         return caller;
     }
     let mut prepared = snapshot();
@@ -50,17 +75,20 @@ async fn control_tool_caller_with_snapshot(
     claim: &TurnClaim,
     prepared: PreparedCallSnapshot,
 ) -> rsi_agent_turn_protocol::AgentCallerAuthority {
-    let tool = EffectId::new("fixture-control-tool").unwrap();
     publish_model_source(kernel, claim, "fixture-call", "fixture_control", &prepared).await;
+    start_control_call(kernel, claim, "fixture-call").await
+}
+
+async fn start_control_call(
+    kernel: &AgentKernel,
+    claim: &TurnClaim,
+    call: &str,
+) -> rsi_agent_turn_protocol::AgentCallerAuthority {
+    let tool = EffectId::new("fixture-control-tool").unwrap();
     let model = EffectId::new("source-model").unwrap();
     let turn_id = claim.turn_id().clone();
-    let identity = ToolResultIdentity::new(
-        "fixture",
-        "fixture-control-tool",
-        "fixture-call",
-        "a".repeat(64),
-    )
-    .unwrap();
+    let identity =
+        ToolResultIdentity::new("fixture", "fixture-control-tool", call, "a".repeat(64)).unwrap();
     flush_bodies(
         kernel,
         claim,
@@ -87,7 +115,9 @@ async fn control_tool_caller_with_snapshot(
         }],
     )
     .await;
-    kernel.tool_caller(claim, &tool).unwrap()
+    kernel
+        .tool_caller(claim, invocation(kernel, claim, &tool).await)
+        .unwrap()
 }
 
 pub(super) async fn publish_model_source(
@@ -268,6 +298,67 @@ pub(super) async fn finish_control_tool(kernel: &AgentKernel, claim: &TurnClaim)
 }
 
 #[tokio::test]
+async fn reusing_an_effect_id_in_one_batch_does_not_revive_the_first_caller() {
+    let store = Arc::new(FactReadRaceStore::new(Arc::new(MemoryStore::new())));
+    let kernel =
+        AgentKernel::recover_with_clock(store.clone(), composition(), Arc::new(FixedClock))
+            .await
+            .unwrap();
+    let workers = kernel.start_workers();
+    submit(&kernel, "repeated-effect", "use two calls").await;
+    let lease = kernel.register("batch-worker".into()).unwrap();
+    let claim = kernel
+        .claim("batch-worker", CancellationToken::new())
+        .await
+        .unwrap()
+        .unwrap();
+    publish_model_calls(
+        &kernel,
+        &claim,
+        &[
+            ("fixture-call", "fixture_control"),
+            ("second", "fixture_control"),
+        ],
+        &snapshot(),
+    )
+    .await;
+    let first = start_control_call(&kernel, &claim, "fixture-call").await;
+    store.pause_domain_read.store(true, Ordering::Release);
+    let read = kernel.tool_settlement_domains(&claim, first.tool_invocation().unwrap());
+    let replace = async {
+        store.domain_read_entered.notified().await;
+        finish_control_tool(&kernel, &claim).await;
+        let second = start_control_call(&kernel, &claim, "second").await;
+        store.release_domain_read.notify_one();
+        second
+    };
+    let (stale, second) = tokio::join!(read, replace);
+    assert!(matches!(stale, Err(TurnError::StaleClaim)));
+    assert_eq!(first.tool_effect_id(), second.tool_effect_id());
+    let old = first.tool_invocation().unwrap();
+    assert_ne!(old, second.tool_invocation().unwrap());
+    assert!(matches!(
+        kernel.tool_start_authorities(&claim, old),
+        Err(TurnError::StaleClaim)
+    ));
+    assert!(matches!(
+        kernel.tool_settlement_domains(&claim, old).await,
+        Err(TurnError::StaleClaim)
+    ));
+    kernel
+        .tool_settlement_domains(&claim, second.tool_invocation().unwrap())
+        .await
+        .unwrap();
+    assert!(kernel.subagent_models(&second).is_ok());
+    assert!(matches!(
+        kernel.subagent_models(&first),
+        Err(TurnError::StaleClaim)
+    ));
+    drop(lease);
+    kernel.shutdown(workers).await.unwrap();
+}
+
+#[tokio::test]
 async fn application_registration_binds_owner_without_forcing_approval() {
     use rsi_agent_session_protocol::{ApplicationToolBinding, ApplicationToolView};
     use rsi_tools_protocol::ToolProgramRole::{Callable, Unavailable};
@@ -378,7 +469,9 @@ async fn application_registration_binds_owner_without_forcing_approval() {
         }],
     )
     .await;
-    let caller = kernel.tool_caller(&claim, &effect_id).unwrap();
+    let caller = kernel
+        .tool_caller(&claim, invocation(&kernel, &claim, &effect_id).await)
+        .unwrap();
     assert!(std::ptr::eq(
         caller.source_tools().unwrap().as_ptr(),
         names.as_ptr()
@@ -504,7 +597,7 @@ async fn child_model_comes_from_producing_request_and_tool_authority_expires() {
     ));
     assert!(
         kernel
-            .tool_caller(&claim, caller.tool_effect_id().unwrap())
+            .tool_caller(&claim, caller.tool_invocation().unwrap())
             .is_err()
     );
     drop(lease);
@@ -580,7 +673,10 @@ async fn frozen_tool_policy_is_enforced_before_kernel_publication() {
     );
     assert!(
         kernel
-            .tool_caller(&claim, &EffectId::new("denied-effect").unwrap())
+            .tool_caller(
+                &claim,
+                invocation(&kernel, &claim, &EffectId::new("denied-effect").unwrap()).await
+            )
             .is_err()
     );
     kernel
@@ -648,7 +744,7 @@ fn named_receipt_v1(request: &SpawnAgentRequest) -> String {
         "task": request.task_name, "message_id": request.message_id, "message": request.message,
         "fork": request.fork_turns, "output": request.output_contract,
         "parent": request.caller.header().fingerprint(),
-        "turn": request.caller.turn_id(), "effect": request.caller.tool_effect_id(),
+        "turn": request.caller.turn_id(), "effect": request.caller.tool_invocation(),
         "selection": request.caller.source_selection(),
     });
     format!("{:x}", Sha256::digest(serde_json::to_vec(&value).unwrap()))

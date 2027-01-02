@@ -244,8 +244,8 @@ impl ToolExecutor for PlanTool {
         if caller.header().fork_origin().is_some() {
             return Err(tool_error("plan Tools are root-only"));
         }
-        let effect = caller
-            .tool_effect_id()
+        let (effect, seq) = caller
+            .tool_invocation()
             .ok_or_else(|| tool_error("plan Tool requires a started effect"))?;
         if self.write {
             let document: Document = arguments
@@ -269,7 +269,7 @@ impl ToolExecutor for PlanTool {
         let (mode_revision, review_revision, request) = {
             let domains = self
                 .turns
-                .tool_settlement_domains(caller.claim(), effect)
+                .tool_settlement_domains(caller.claim(), (effect, seq))
                 .await
                 .map_err(tool_error)?;
             let (mode_revision, enabled) =

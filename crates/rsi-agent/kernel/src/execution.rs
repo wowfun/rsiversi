@@ -151,7 +151,7 @@ impl AgentKernel {
     fn started_tool_authorities(
         &self,
         claim: &TurnClaim,
-        effect_id: &EffectId,
+        invocation: (&EffectId, u64),
         for_start: bool,
     ) -> TurnResult<rsi_agent_turn_protocol::ToolStartAuthorities> {
         let state = lock_state(&self.inner);
@@ -159,22 +159,19 @@ impl AgentKernel {
         if for_start {
             Self::guard_start(claim, turn)?;
         }
-        let Some(ActiveEffect::Tool {
-            started: true,
+        let ActiveEffect::Tool {
             source_selection,
             source_tools,
             identity,
             program_role,
             ..
-        }) = turn.effects.get(effect_id)
+        } = tool_origin::started_tool(turn, invocation)?
         else {
-            return Err(TurnError::Invalid(
-                "Tool caller requires an exact started Tool effect".into(),
-            ));
+            unreachable!()
         };
         let caller = self.inner.claim_issuer.tool_caller(
             claim,
-            effect_id.clone(),
+            invocation,
             identity.clone(),
             Arc::clone(source_selection),
             source_tools.clone(),
@@ -694,28 +691,32 @@ impl TurnExecution for AgentKernel {
     fn tool_caller(
         &self,
         claim: &TurnClaim,
-        effect_id: &EffectId,
+        invocation: (&EffectId, u64),
     ) -> TurnResult<AgentCallerAuthority> {
-        self.started_tool_authorities(claim, effect_id, false)
+        self.started_tool_authorities(claim, invocation, false)
             .map(|authorities| authorities.caller)
     }
 
     fn tool_start_authorities(
         &self,
         claim: &TurnClaim,
-        effect_id: &EffectId,
+        invocation: (&EffectId, u64),
     ) -> TurnResult<rsi_agent_turn_protocol::ToolStartAuthorities> {
-        self.started_tool_authorities(claim, effect_id, true)
+        self.started_tool_authorities(claim, invocation, true)
     }
 
     async fn tool_settlement_domains(
         &self,
         claim: &TurnClaim,
-        effect_id: &EffectId,
+        invocation: (&EffectId, u64),
     ) -> TurnResult<Vec<rsi_agent_session_protocol::DomainStateView>> {
-        self.tool_caller(claim, effect_id)?;
+        let check = || {
+            let state = lock_state(&self.inner);
+            tool_origin::started_tool(state.validate_claim(claim)?, invocation).map(|_| ())
+        };
+        check()?;
         let domains = self.domain_states(claim.session_id()).await?;
-        self.tool_caller(claim, effect_id)?;
+        check()?;
         Ok(domains)
     }
 

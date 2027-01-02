@@ -348,3 +348,5 @@ can use the [response review](../../rsi-agent/auto-review/README.md) shortcut.
 Remote calls, shell commands, coordinators, escalation and externally supplied
 implementations always require review. A classification grants no authority
 and never substitutes for the Tool policy, approval or sandbox checks.
+
+PreparedStepMedia is a read-only capability for the exact images of the producing language request. Tool start supplies it only after authenticating the invocation. It exposes neither a general CAS reader nor a Session lookup.

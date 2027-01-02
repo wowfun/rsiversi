@@ -429,7 +429,7 @@ impl ScheduleService {
         receipt: &DomainMutationReceipt,
     ) -> Result<(), String> {
         let effect = caller
-            .tool_effect_id()
+            .tool_invocation()
             .ok_or("Schedule arm requires started Tool")?;
         if self
             .inner
@@ -438,7 +438,7 @@ impl ScheduleService {
             .map_err(display)?
             != *caller
             || receipt.session_id() != caller.session_id()
-            || receipt.commit().request_id() != Some(&mutation_id(effect).map_err(display)?)
+            || receipt.commit().request_id() != Some(&mutation_id(effect.1).map_err(display)?)
             || !matches!(receipt.commit().source(), DomainMutationSource::Turn { turn_id } if turn_id == caller.turn_id())
         {
             return Err("Schedule receipt does not belong to its exact Tool".into());

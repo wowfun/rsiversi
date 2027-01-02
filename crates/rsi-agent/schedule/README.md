@@ -196,3 +196,6 @@ policy write rejects the mutation without rewriting the policy domain.
 task for visible conversation identities. Its optional display title never
 falls back to the instruction. The caller owns Session visibility and the
 service owns active timer state.
+
+The Schedule mutation ID uses the Tool intent Fact sequence. This uniquely
+identifies a call within the Session that owns the domain receipt.

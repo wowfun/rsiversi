@@ -109,7 +109,7 @@ pub(super) fn apply_executor_body(
         | SessionFactBody::ToolRejected { .. }
         | SessionFactBody::ToolCallsSuperseded { .. }
         | SessionFactBody::ToolStarted { .. }
-        | SessionFactBody::ToolResult { .. } => apply_tool_body(turn, body)?,
+        | SessionFactBody::ToolResult { .. } => apply_tool_body(turn, seq, body)?,
         SessionFactBody::PluginContextCompacted { .. } => {
             if turn
                 .region
@@ -163,6 +163,7 @@ pub(super) fn record_claim(turn: &mut TurnControl, seq: u64, human: bool) {
 fn apply_step_body(turn: &mut TurnControl, body: &SessionFactBody, seq: u64) -> TurnResult<()> {
     match body {
         SessionFactBody::StepStarted { step_id, .. } => {
+            ensure_no_active_effect(turn)?;
             turn.selected_tools = None;
             turn.application = None;
             turn.tool_source = None;
@@ -501,7 +502,11 @@ pub(super) fn apply_image_body(turn: &mut TurnControl, body: &SessionFactBody) -
 }
 
 #[allow(clippy::too_many_lines)] // Intent admission, rejection, supersession, start and settlement share one source-proof state machine.
-pub(super) fn apply_tool_body(turn: &mut TurnControl, body: &SessionFactBody) -> TurnResult<()> {
+pub(super) fn apply_tool_body(
+    turn: &mut TurnControl,
+    seq: u64,
+    body: &SessionFactBody,
+) -> TurnResult<()> {
     match body {
         SessionFactBody::ToolRejected {
             identity,
@@ -604,6 +609,7 @@ pub(super) fn apply_tool_body(turn: &mut TurnControl, body: &SessionFactBody) ->
                 .insert(
                     effect_id.clone(),
                     ActiveEffect::Tool {
+                        intent_seq: seq,
                         name: name.clone(),
                         source_selection,
                         source_tools,

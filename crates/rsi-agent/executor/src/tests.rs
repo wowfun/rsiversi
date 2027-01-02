@@ -1515,9 +1515,9 @@ fn a_rejected_tool_origin_cannot_construct_external_execution_authority() {
         ..Default::default()
     };
     let effect = EffectId::new("unauthenticated-tool").unwrap();
-    assert!(turns.tool_caller(&claim, &effect).is_err());
+    assert!(turns.tool_caller(&claim, (&effect, 1)).is_err());
     assert!(
-        crate::execution_support::tool_start_extensions(&turns, &claim, &effect, 32 * 1024)
+        crate::execution_support::tool_start_extensions(&turns, &claim, (&effect, 1), 32 * 1024)
             .is_err()
     );
     assert_eq!(turns.publish_calls.load(Ordering::SeqCst), 0);

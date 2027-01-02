@@ -104,23 +104,22 @@ impl ProgramToolDispatcher for Dispatch {
 impl ToolBatch<'_> {
     pub(super) async fn start_tool(
         &self,
-        effect_id: &EffectId,
+        intent: &SessionFact,
         prepared: Box<dyn PreparedToolCall>,
-        identity: &ToolResultIdentity,
         scheduling: ToolScheduling,
         coordinator: Option<(&mut ModelContextState, SandboxMode)>,
     ) -> std::result::Result<(Arc<ToolResult>, Vec<SettledToolCall>), DriveFailure> {
         if let Some(scope) = coordinator {
             return execution_support::with_cancellation(self.cancellation, self.stop, |token| {
-                self.run_coordinator(effect_id, prepared, identity, scheduling, scope, token)
+                self.run_coordinator(intent, prepared, scheduling, scope, token)
             })
             .await;
         }
         self.driver
             .start_tool_raw(
-                effect_id,
+                self.media.as_ref(),
+                intent,
                 prepared,
-                identity,
                 self.composition,
                 self.claim,
                 self.jobs,
@@ -137,19 +136,19 @@ impl ToolBatch<'_> {
     #[allow(clippy::too_many_lines)] // Poll the coordinator and its nested effects on one task.
     async fn run_coordinator(
         &self,
-        effect_id: &EffectId,
+        intent: &SessionFact,
         prepared: Box<dyn PreparedToolCall>,
-        identity: &ToolResultIdentity,
         scheduling: ToolScheduling,
         (fold, sandbox): (&mut ModelContextState, SandboxMode),
         token: CancellationToken,
     ) -> std::result::Result<(Arc<ToolResult>, Vec<SettledToolCall>), DriveFailure> {
         // The permit on every Request bounds both queued and executing calls.
         let (sender, mut receiver) = mpsc::unbounded_channel();
+        let effect_id = intent_key(intent.body()).0;
         let run = self.driver.start_tool_raw(
-            effect_id,
+            self.media.as_ref(),
+            intent,
             prepared,
-            identity,
             self.composition,
             self.claim,
             self.jobs,
@@ -368,13 +367,12 @@ impl ToolBatch<'_> {
             .publish_tool_start(claim, composition, &mut cursor, pending)
             .await?;
         drop(cursor);
-        let (effect_id, identity) = intent_key(prepared.intent.body());
         let result = self
             .driver
             .start_tool_raw(
-                effect_id,
+                self.media.as_ref(),
+                &prepared.intent,
                 prepared.prepared,
-                identity,
                 composition,
                 claim,
                 self.jobs,

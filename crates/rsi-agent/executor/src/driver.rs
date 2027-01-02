@@ -581,7 +581,7 @@ impl Driver {
             let prepared = prepared_options
                 .as_ref()
                 .expect("a fresh request prepares options before its retry series");
-            let (source_model_effect_id, attempt) = match self
+            let (source_model_effect_id, attempt, media) = match self
                 .run_model_attempt(
                     claim,
                     prepared,
@@ -611,8 +611,11 @@ impl Driver {
                     continue;
                 }
                 ModelAttempt::Output {
-                    effect, attempt, ..
-                } => (effect, attempt),
+                    effect,
+                    attempt,
+                    media,
+                    ..
+                } => (effect, attempt, media),
             };
             if cancellation.is_cancelled() {
                 return Err(DriveFailure::Turn(TurnOutcome::Cancelled));
@@ -670,6 +673,7 @@ impl Driver {
                 scheduled.push((call, scheduling));
             }
             let mut batch = ToolBatch {
+                media,
                 driver: self,
                 source: &source_model_effect_id,
                 claim,
@@ -975,6 +979,7 @@ impl Driver {
         };
         let snapshot = prepared.snapshot();
         let capture = evidence::Capture::new(&request, profile, snapshot)?;
+        let media = step_media(&request, &self.media);
         drop(request);
         let (effect_id, retry_attempt) = match slot {
             AttemptSlot::Scheduled(retry) => (retry.effect_id.clone(), Some(retry.number)),
@@ -1035,6 +1040,7 @@ impl Driver {
             .consume_model_stream(
                 fold,
                 ModelStreamContext {
+                    media,
                     profile,
                     origin,
                     purpose: purpose.event_purpose(),
@@ -1090,6 +1096,7 @@ impl Driver {
         let codes = prepared.retryable_codes();
         let (evidence, capacity) = read_model_attempt(prepared, &mut attempt).await?;
         let ModelStreamContext {
+            media,
             purpose,
             claim,
             effect_id,
@@ -1181,6 +1188,7 @@ impl Driver {
                 ..
             } => Err(DriveFailure::Turn(TurnOutcome::Cancelled)),
             _ => Ok(ModelAttempt::Output {
+                media,
                 effect: effect_id.clone(),
                 settlement_seq: facts.facts()[0].seq(),
                 attempt,
@@ -1908,9 +1916,9 @@ impl Driver {
     #[allow(clippy::too_many_arguments)] // Start binds one prepared effect to its durable identity and exact turn-scoped authorities.
     pub(super) async fn start_tool_raw(
         &self,
-        effect_id: &EffectId,
+        step_media: Option<&Arc<rsi_tools_protocol::PreparedStepMedia>>,
+        intent: &SessionFact,
         prepared: Box<dyn PreparedToolCall>,
-        identity: &ToolResultIdentity,
         composition: &AgentCompositionPin,
         claim: &TurnClaim,
         job_scope: Option<&JobScopeAuthority>,
@@ -1920,16 +1928,20 @@ impl Driver {
         stop: &CancellationToken,
         program: Option<tokio::sync::mpsc::UnboundedSender<super::program::Request>>,
     ) -> std::result::Result<Arc<ToolResult>, DriveFailure> {
+        let (effect_id, identity) = intent_key(intent.body());
         let execution_cancel = cancellation.child_token();
         let _cancel_on_drop = execution_cancel.clone().drop_guard();
         let cwd = std::path::PathBuf::from(claim.working_coordinates().path());
         let mut extensions = crate::execution_support::tool_start_extensions(
             self.turns.as_ref(),
             claim,
-            effect_id,
+            (effect_id, intent.seq()),
             self.config.optional_tool_evidence_bytes,
         )
         .map_err(fatal)?;
+        if let Some(media) = step_media {
+            extensions = extensions.with(Arc::clone(media)).map_err(fatal)?;
+        }
         if scheduling == ToolScheduling::ExclusiveFinal
             && let Ok(parking) = EXECUTOR_LANE_PARKING.try_with(Clone::clone)
         {
@@ -2698,4 +2710,32 @@ impl Drop for CompositionReplay<'_> {
     fn drop(&mut self) {
         let _ = self.turns.set_composition_rebuilding(self.claim, false);
     }
+}
+
+fn step_media(
+    request: &rsi_ai_protocol::LanguageRequest,
+    reader: &Arc<dyn Media>,
+) -> Option<Arc<rsi_tools_protocol::PreparedStepMedia>> {
+    use rsi_ai_protocol::MessageContent;
+    if request.unique_media_bytes() == 0 {
+        return None;
+    }
+    let mut images = Vec::new();
+    for message in request.messages() {
+        let parts = match message.content() {
+            [MessageContent::ToolResult { content, .. }] => content.as_slice(),
+            parts => parts,
+        };
+        for part in parts {
+            if let MessageContent::Image(image) = part {
+                images.push(image.clone());
+            }
+        }
+    }
+    (!images.is_empty()).then(|| {
+        Arc::new(rsi_tools_protocol::PreparedStepMedia::new(
+            Arc::clone(reader),
+            images,
+        ))
+    })
 }
