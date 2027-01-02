@@ -504,6 +504,7 @@ async fn capacity_precedes_preparation_and_idle_sweep_releases_pins_held_by_loca
 
 #[tokio::test(start_paused = true)]
 async fn an_active_operation_owns_its_pin_until_completion_then_gets_a_fresh_idle_lease() {
+    use futures_util::StreamExt as _;
     let directory = tempfile::tempdir().unwrap();
     let preparation = Preparation::new(false);
     let approvals = Arc::new(TreeApprovals::default());
@@ -523,17 +524,25 @@ async fn an_active_operation_owns_its_pin_until_completion_then_gets_a_fresh_idl
         approvals.clone(),
     );
     let handle = service.create(request("active-draft")).await.unwrap();
+    let retained = handle.retain_draft().unwrap().unwrap();
     let gate = approvals.pending.lock().await;
     let mut pending = Box::pin(handle.pending_approvals());
     assert!(futures_util::poll!(&mut pending).is_pending());
     assert_eq!(approvals.reads.load(Ordering::SeqCst), 1);
+    drop(retained);
     tokio::time::advance(std::time::Duration::from_mins(61)).await;
     tokio::task::yield_now().await;
     assert_eq!(preparation.leases.load(Ordering::SeqCst), 1);
     drop(gate);
     pending.await.unwrap();
     tokio::time::advance(std::time::Duration::from_mins(59)).await;
-    handle.header().await.unwrap();
+    let mut observer = handle.observe_draft().await.unwrap();
+    assert_eq!(observer.next().await.unwrap().unwrap(), Some(0));
+    tokio::time::advance(std::time::Duration::from_mins(2)).await;
+    assert!(matches!(
+        handle.header().await,
+        Err(SessionError::NotFound(_))
+    ));
     service.stop().await.unwrap();
     assert_eq!(preparation.leases.load(Ordering::SeqCst), 0);
 }

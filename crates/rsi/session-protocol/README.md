@@ -563,10 +563,11 @@ An identical live retry does not repeat those reads, even if the registration
 is subsequently removed; a new draft with that unknown WorkspaceId fails.
 Dropping a create waiter does not cancel its service-owned preparation. Creating
 drafts have a one-hour absolute preparation deadline; timeout drops preparation,
-fails its waiters and releases capacity. Idle Ready drafts expire after one hour;
-activity renews that lease, and active
-operations retain their lease until completion. Targeted lookup expires only
-that identity; a one-minute service sweep reclaims all idle expired pins.
+fails its waiters and releases capacity. Idle Ready drafts expire after one hour.
+An active operation prevents idle expiry until it finishes. Completing ordinary
+work or dropping the last retained owner starts a fresh idle hour. Catalog
+inspection and observation never renew it. Targeted lookup expires only that
+identity. A one-minute service sweep reclaims all idle expired pins.
 Expired local handle clones cannot retain a pin or revive a draft. A successful
 durable publication releases the slot. If the Store instead proves that the
 identity belongs to a different Header, the old draft expires and cannot

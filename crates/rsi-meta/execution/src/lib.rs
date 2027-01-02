@@ -149,6 +149,15 @@ pub struct Deadline {
 }
 
 impl Deadline {
+    /// Moves this deadline relative to its clock. Existing timers and clones
+    /// keep their original instant.
+    ///
+    /// # Panics
+    /// Panics if the trusted duration overflows the backend's elapsed clock.
+    pub fn reset_after(&mut self, duration: Duration) {
+        self.at = self.execution.instant_after(duration);
+    }
+
     /// Arms an owned timer at this deadline for callers that store it across polls.
     pub fn timer(&self) -> BoxFuture<'static, ()> {
         self.execution.0.sleep_until(self.at)

@@ -63,6 +63,21 @@ async fn dropping_preparation_waiter_keeps_the_job_owned() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn resetting_a_deadline_leaves_existing_timers_and_copies_alone() {
+    let execution = Execution::native(tokio::runtime::Handle::current());
+    let mut deadline = execution.deadline_after(Duration::from_secs(5));
+    let original = deadline.clone();
+    let timer = deadline.timer();
+    tokio::time::advance(Duration::from_secs(3)).await;
+    deadline.reset_after(Duration::from_secs(5));
+    timer.await;
+    assert!(original.has_elapsed());
+    assert!(!deadline.has_elapsed());
+    tokio::time::advance(Duration::from_secs(3)).await;
+    assert!(deadline.has_elapsed());
+}
+
+#[tokio::test(start_paused = true)]
 async fn expired_deadline_does_not_poll_a_ready_mutation() {
     let execution = Execution::native(tokio::runtime::Handle::current());
     let deadline = execution.deadline_after(Duration::from_secs(1));

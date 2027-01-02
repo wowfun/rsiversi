@@ -252,6 +252,10 @@ share one immutable set of generation dependencies. A builder that reconfigures 
 clone keeps its changes local. Caller identity, lifecycle admission, protection
 leases and draft ownership remain separate. The registry that holds drafts stays
 outside those dependencies so a handle cannot keep its own registry alive.
+Each preparation owns one deadline on the service clock. Only a live,
+unowned draft needs an idle deadline update at completion. Retained owners
+refer weakly to the exact entry, so retirement can release the preparation
+while stale owners still exist.
 The standard Host's approval broker is also an ordinary plugin; the launcher neither
 constructs Session adapters nor registers a second broker per client.
 

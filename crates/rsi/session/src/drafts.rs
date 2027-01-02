@@ -92,7 +92,28 @@ struct LeaseState {
     retired: bool,
 }
 
+impl LeaseState {
+    fn expired(&mut self) -> bool {
+        if !self.retired && self.active == 0 && self.owners == 0 && self.deadline.has_elapsed() {
+            self.retired = true;
+        }
+        self.retired
+    }
+
+    fn renew(&mut self) {
+        if !self.retired && self.owners == 0 {
+            self.deadline.reset_after(IDLE);
+        }
+    }
+}
+
 impl Entry {
+    fn lease(&self) -> std::sync::MutexGuard<'_, LeaseState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     // Called under the directory lock. A getter can be between cloning the
     // entry, subscribing to its result, and binding its own handle.
     fn is_unused_shared_blank(self: &Arc<Self>) -> bool {
@@ -118,10 +139,7 @@ impl Entry {
         if !matches!(draft.revision(), CommandRevision::Draft { revision: 0 }) {
             return false;
         }
-        let lease = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lease = self.lease();
         lease.owners == 0
             && !handle
                 .services
@@ -134,17 +152,6 @@ impl Entry {
         !self.request.shared()
             && matches!(self.owner, DraftCreator::Device(_))
             && matches!(&*self.result.borrow(), Some(Ok(handle)) if !handle.private_owner && !handle.is_published())
-    }
-
-    fn expired(&self) -> bool {
-        let mut state = self
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.active == 0 && state.owners == 0 && state.deadline.has_elapsed() {
-            state.retired = true;
-        }
-        state.retired
     }
 }
 
@@ -216,11 +223,7 @@ impl Drafts {
             &mut *(self.entries.lock()).unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         for entry in entries.values() {
-            entry
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .retired = true;
+            entry.lease().retired = true;
         }
         drop(entries);
         self.tasks.close();
@@ -237,10 +240,7 @@ impl Drafts {
             let Some(entry) = entries.get(session) else {
                 return DraftRelease::NotDraft;
             };
-            let state = &mut *entry
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut state = entry.lease();
             if state.active != 0 {
                 return DraftRelease::Busy;
             }
@@ -270,7 +270,7 @@ impl Drafts {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             entries
-                .extract_if(.., |_, entry| entry.expired())
+                .extract_if(.., |_, entry| entry.lease().expired())
                 .map(|(_, entry)| entry)
                 .collect::<Vec<_>>()
         };
@@ -279,12 +279,8 @@ impl Drafts {
         }
     }
 
-    fn remove(&self, entry: &Arc<Entry>) {
-        entry
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .retired = true;
+    // Only detach the retired generation. A retry may already have reused its ID.
+    fn detach(&self, entry: &Arc<Entry>) {
         let removed = {
             let mut entries = self
                 .entries
@@ -317,7 +313,7 @@ impl Drafts {
         let key = request.key();
         let shared = key.shared();
         let mut displaced = None;
-        let (entry, owner) = {
+        let (entry, preparation) = {
             let mut entries = self
                 .entries
                 .lock()
@@ -337,7 +333,7 @@ impl Drafts {
                         session: key.id().to_string(),
                     });
                 }
-                (entry.clone(), false)
+                (entry.clone(), None)
             } else {
                 let creator_full = !matches!(creator, DraftCreator::Local)
                     && rsi_counters::observe!(
@@ -360,11 +356,12 @@ impl Drafts {
                     displaced = unused.result.send_replace(None);
                 }
                 let (result, _) = watch::channel(None);
+                let deadline = self.execution.deadline_after(IDLE);
                 let entry = Arc::new(Entry {
                     request: key,
                     owner: creator,
                     state: Mutex::new(LeaseState {
-                        deadline: self.execution.deadline_after(IDLE),
+                        deadline: deadline.clone(),
                         active: 0,
                         owners: 0,
                         retired: false,
@@ -372,19 +369,13 @@ impl Drafts {
                     result,
                 });
                 entries.insert(entry.request.id().clone(), entry.clone());
-                (entry, true)
+                (entry, Some(deadline))
             }
         };
         drop(displaced);
         let receiver = entry.result.subscribe();
-        if owner {
+        if let Some(deadline) = preparation {
             let drafts = self.clone();
-            let deadline = entry
-                .state
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .deadline
-                .clone();
             let lease = DraftLease {
                 published: std::sync::atomic::AtomicBool::new(false),
                 enrollment: None,
@@ -403,11 +394,15 @@ impl Drafts {
                         }
                     }
                 };
-                (entry.state.lock()).unwrap_or_else(std::sync::PoisonError::into_inner).deadline = drafts.execution.deadline_after(IDLE);
-                let failed = result.is_err();
+                let failed = result.is_err() || drafts.stopped.is_cancelled();
+                if failed {
+                    entry.lease().retired = true;
+                } else {
+                    entry.lease().renew();
+                }
                 entry.result.send_replace(Some(result));
-                if failed || drafts.stopped.is_cancelled() {
-                    drafts.remove(&entry);
+                if failed {
+                    drafts.detach(&entry);
                 } else if matches!(entry.request, DraftRequest::Shared(_)) || entry.is_catalog_draft() {
                     drafts.membership.send_replace(());
                 }
@@ -429,8 +424,8 @@ impl Drafts {
             .get(id)
             .cloned();
         let Some(entry) = entry else { return Ok(None) };
-        if entry.expired() {
-            self.remove(&entry);
+        if entry.lease().expired() {
+            self.detach(&entry);
             return Ok(None);
         }
         let receiver = entry.result.subscribe();
@@ -453,7 +448,7 @@ impl Drafts {
                     return None;
                 }
                 if !matches!(&entry.owner, DraftCreator::Device(id) if id == device)
-                    || entry.expired()
+                    || entry.lease().expired()
                 {
                     return None;
                 }
@@ -512,70 +507,56 @@ impl DraftLease {
             });
         }
     }
-    pub(super) fn retain(self: &Arc<Self>) -> Result<Owner> {
+
+    fn pin(&self, count: impl FnOnce(&mut LeaseState) -> &mut usize) -> Result<Arc<Entry>> {
         let drafts = self.drafts.upgrade().ok_or_else(expired)?;
         drafts.accepting()?;
         let entry = self.entry.upgrade().ok_or_else(expired)?;
-        let mut state = entry
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.retired || (state.active == 0 && state.owners == 0 && state.deadline.has_elapsed())
         {
-            state.retired = true;
-            drop(state);
-            drafts.remove(&entry);
-            return Err(expired());
+            let mut state = entry.lease();
+            if state.expired() {
+                drop(state);
+                drafts.detach(&entry);
+                return Err(expired());
+            }
+            let pins = count(&mut state);
+            *pins = pins.checked_add(1).ok_or(SessionError::Capacity)?;
         }
-        state.owners = state.owners.checked_add(1).ok_or(SessionError::Capacity)?;
+        Ok(entry)
+    }
+
+    pub(super) fn retain(&self) -> Result<Owner> {
+        let entry = self.pin(|state| &mut state.owners)?;
         Ok(Owner {
-            lease: Arc::clone(self),
+            entry: Arc::downgrade(&entry),
         })
     }
+
     pub(super) fn begin(&self) -> Result<Activity> {
-        self.acquire(true)
+        Ok(Activity {
+            entry: self.pin(|state| &mut state.active)?,
+            renew: true,
+        })
     }
 
     /// Pins an in-flight catalog read without renewing its idle deadline.
     pub(super) fn inspect(&self) -> Result<Activity> {
-        self.acquire(false)
-    }
-
-    fn acquire(&self, renew: bool) -> Result<Activity> {
-        let drafts = self.drafts.upgrade().ok_or_else(expired)?;
-        drafts.accepting()?;
-        let entry = self.entry.upgrade().ok_or_else(expired)?;
-        let mut state = entry
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if state.retired || (state.active == 0 && state.owners == 0 && state.deadline.has_elapsed())
-        {
-            state.retired = true;
-            drop(state);
-            drafts.remove(&entry);
-            return Err(expired());
-        }
-        state.active = state.active.checked_add(1).ok_or(SessionError::Capacity)?;
-        if renew {
-            state.deadline = drafts.execution.deadline_after(IDLE);
-        }
-        drop(state);
         Ok(Activity {
-            entry,
-            renewal: renew.then(|| drafts.execution.clone()),
+            entry: self.pin(|state| &mut state.active)?,
+            renew: false,
         })
     }
 
     pub(super) fn remove_from_registry(&self) {
         if let (Some(drafts), Some(entry)) = (self.drafts.upgrade(), self.entry.upgrade()) {
-            drafts.remove(&entry);
+            entry.lease().retired = true;
+            drafts.detach(&entry);
         }
     }
 }
 
 pub(super) struct Owner {
-    lease: Arc<DraftLease>,
+    entry: Weak<Entry>,
 }
 impl fmt::Debug for Owner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -584,50 +565,34 @@ impl fmt::Debug for Owner {
 }
 impl rsi_session_protocol::DraftOwner for Owner {
     fn is_active(&self) -> bool {
-        let Some(entry) = self.lease.entry.upgrade() else {
+        let Some(entry) = self.entry.upgrade() else {
             return false;
         };
-        let state = entry
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !state.retired
+        !entry.lease().retired
     }
 }
 impl Drop for Owner {
     fn drop(&mut self) {
-        let Some(entry) = self.lease.entry.upgrade() else {
+        let Some(entry) = self.entry.upgrade() else {
             return;
         };
-        let mut state = entry
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = entry.lease();
         state.owners -= 1;
-        if state.owners == 0
-            && !state.retired
-            && let Some(drafts) = self.lease.drafts.upgrade()
-        {
-            state.deadline = drafts.execution.deadline_after(IDLE);
-        }
+        state.renew();
     }
 }
 
 pub(super) struct Activity {
     entry: Arc<Entry>,
-    renewal: Option<Execution>,
+    renew: bool,
 }
 
 impl Drop for Activity {
     fn drop(&mut self) {
-        let mut state = self
-            .entry
-            .state
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut state = self.entry.lease();
         state.active -= 1;
-        if let Some(renewal) = &self.renewal {
-            state.deadline = renewal.deadline_after(IDLE);
+        if self.renew {
+            state.renew();
         }
     }
 }

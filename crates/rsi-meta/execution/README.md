@@ -19,6 +19,8 @@ After that, expiry has priority over a simultaneous result.
 `Execution::sleep` starts its duration on first poll. A caller can capture an
 absolute deadline without a timer, then use `Deadline::timer` to arm the
 backend timer for that same instant. The timer can be retained across polls.
+`Deadline::reset_after` moves a deadline relative to its own clock without
+arming a timer. Existing timers and copies keep their original instant.
 
 Native execution captures an explicit Tokio handle and creates timers in that
 handle's clock domain, including when called outside an entered Tokio context.
