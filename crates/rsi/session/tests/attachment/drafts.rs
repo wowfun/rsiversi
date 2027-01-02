@@ -145,6 +145,45 @@ async fn device_slots_cover_creating_and_ready_drafts_and_retries_share_the_firs
     assert_eq!(preparation.leases.load(Ordering::SeqCst), 0);
 }
 
+async fn advance_past_expiry_before_next_sweep() {
+    use std::time::Duration;
+    // Let the sweeper arm its next minute ten seconds before the idle hour.
+    tokio::time::advance(Duration::from_hours(1) - Duration::from_secs(10)).await;
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(11)).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn admission_reclaims_expired_drafts_between_periodic_sweeps() {
+    let directory = tempfile::tempdir().unwrap();
+    let preparation = Preparation::new(false);
+    let service = service(directory.path(), preparation.clone());
+    let peer = service.scoped(device(2));
+    let first = peer.create(request("peer")).await.unwrap();
+    let client = service.scoped(device(1));
+    for index in 0..64 {
+        client
+            .create(request(&format!("draft-{index}")))
+            .await
+            .unwrap();
+    }
+    advance_past_expiry_before_next_sweep().await;
+    assert_eq!(preparation.leases.load(Ordering::SeqCst), 65);
+
+    // Reusing one expired identity leaves the full device alone.
+    let replacement = peer.create(request("peer")).await.unwrap();
+    assert!(matches!(
+        first.header().await,
+        Err(SessionError::NotFound(_))
+    ));
+    assert_eq!(preparation.leases.load(Ordering::SeqCst), 65);
+    // The next device admission needs capacity before the next sweep.
+    client.create(request("new")).await.unwrap();
+    assert_eq!(preparation.leases.load(Ordering::SeqCst), 2);
+    replacement.header().await.unwrap();
+    service.stop().await.unwrap();
+}
+
 #[derive(Debug)]
 struct Preparation {
     calls: AtomicUsize,
@@ -499,6 +538,48 @@ async fn capacity_precedes_preparation_and_idle_sweep_releases_pins_held_by_loca
         matches!(first.header().await, Err(SessionError::NotFound(_))),
         "a new lease cannot revive an old handle"
     );
+    service.stop().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn lifecycle_pressure_reclaims_expired_drafts_before_registering_a_blank() {
+    use rsi_session_protocol::{DraftRelease, SessionDraftControl as _};
+    let directory = tempfile::tempdir().unwrap();
+    let preparation = Preparation::new(false);
+    let store = Arc::new(MemoryStore::new());
+    let service = service_with_store(directory.path(), preparation.clone(), store.clone());
+    // The handle still owns a lifecycle gate after giving up its draft slot.
+    let old = service.create(request("old")).await.unwrap();
+    assert_eq!(
+        service.release_draft(old.header().await.unwrap().session_id()),
+        DraftRelease::Released
+    );
+    for index in 0..1023 {
+        service
+            .create(request(&format!("draft-{index}")))
+            .await
+            .unwrap();
+    }
+    let input = shared_blank(directory.path(), "replacement");
+    let create = || service.create_shared_blank(input.clone(), device(1), DraftClaim::Exclusive);
+    assert!(matches!(create().await, Err(SessionError::Capacity)));
+    assert!(
+        matches!(
+            store.attachment_header(&input.session_id).await,
+            Err(rsi_agent_store_protocol::StoreError::NotFound(_))
+        ),
+        "capacity rejection must leave no shared blank"
+    );
+    advance_past_expiry_before_next_sweep().await;
+    assert_eq!(preparation.leases.load(Ordering::SeqCst), 1023);
+
+    let replacement = create().await.unwrap();
+    assert_eq!(
+        replacement.header().await.unwrap().session_id(),
+        &input.session_id
+    );
+    assert_eq!(preparation.leases.load(Ordering::SeqCst), 1);
+    assert!(old.header().await.is_err());
     service.stop().await.unwrap();
 }
 

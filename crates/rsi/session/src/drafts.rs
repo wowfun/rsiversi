@@ -18,10 +18,12 @@ const IDLE: Duration = Duration::from_hours(1);
 const SWEEP: Duration = Duration::from_mins(1);
 type Created = Result<Arc<LocalSessionHandle>>;
 
+type Entries = BTreeMap<SessionId, Arc<Entry>>;
+
 pub(super) struct Drafts {
     membership: watch::Sender<()>,
     changes: tokio::sync::broadcast::Sender<SharedBlankChange>,
-    entries: Mutex<BTreeMap<SessionId, Arc<Entry>>>,
+    entries: Mutex<Entries>,
     execution: Execution,
     stopped: CancellationToken,
     tasks: TaskTracker,
@@ -193,7 +195,7 @@ impl Drafts {
                         () = stopped.cancelled() => break,
                         () = clock.sleep(SWEEP) => {
                             let Some(drafts) = weak.upgrade() else { break };
-                            drafts.prune();
+                            drafts.sweep();
                         }
                     }
                 }
@@ -219,9 +221,7 @@ impl Drafts {
 
     pub(super) async fn stop(&self) {
         self.stopped.cancel();
-        let entries = std::mem::take(
-            &mut *(self.entries.lock()).unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
+        let entries = std::mem::take(&mut *self.entries());
         for entry in entries.values() {
             entry.lease().retired = true;
         }
@@ -232,10 +232,7 @@ impl Drafts {
 
     pub(super) fn release(&self, session: &SessionId) -> rsi_session_protocol::DraftRelease {
         use rsi_session_protocol::DraftRelease;
-        let mut entries = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut entries = self.entries();
         {
             let Some(entry) = entries.get(session) else {
                 return DraftRelease::NotDraft;
@@ -254,72 +251,70 @@ impl Drafts {
             state.retired = true;
             handle.expire_draft();
         }
-        if entries
-            .remove(session)
-            .is_some_and(|entry| entry.is_catalog_draft())
-        {
-            self.membership.send_replace(());
-        }
+        let removed = self.remove(&mut entries, session);
+        drop(entries);
+        drop(removed);
         DraftRelease::Released
     }
 
-    fn prune(&self) {
-        let removed = {
-            let mut entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            entries
-                .extract_if(.., |_, entry| entry.lease().expired())
-                .map(|(_, entry)| entry)
-                .collect::<Vec<_>>()
-        };
+    fn remove(&self, entries: &mut Entries, session: &SessionId) -> Option<Arc<Entry>> {
+        let entry = entries.remove(session)?;
+        if entry.is_catalog_draft() {
+            self.membership.send_replace(());
+        }
+        Some(entry)
+    }
+
+    fn entries(&self) -> std::sync::MutexGuard<'_, Entries> {
+        self.entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub(super) fn sweep(&self) -> bool {
+        let expired = self.prune(&mut self.entries());
+        !expired.is_empty()
+    }
+
+    // Return the retired preparations for disposal outside the directory lock.
+    fn prune(&self, entries: &mut Entries) -> Vec<Arc<Entry>> {
+        let removed = entries
+            .extract_if(.., |_, entry| entry.lease().expired())
+            .map(|(_, entry)| entry)
+            .collect::<Vec<_>>();
         if removed.iter().any(|entry| entry.is_catalog_draft()) {
             self.membership.send_replace(());
         }
+        removed
     }
 
     // Only detach the retired generation. A retry may already have reused its ID.
     fn detach(&self, entry: &Arc<Entry>) {
-        let removed = {
-            let mut entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if entries
-                .get(entry.request.id())
-                .is_some_and(|current| Arc::ptr_eq(current, entry))
-            {
-                entries.remove(entry.request.id())
-            } else {
-                None
-            }
-        };
-        if removed.is_some_and(|entry| entry.is_catalog_draft()) {
-            self.membership.send_replace(());
+        let mut entries = self.entries();
+        if entries
+            .get(entry.request.id())
+            .is_some_and(|current| Arc::ptr_eq(current, entry))
+        {
+            self.remove(&mut entries, entry.request.id());
         }
     }
 
-    #[allow(clippy::too_many_lines)]
-    pub(super) async fn create(
-        self: &Arc<Self>,
-        service: LocalSessionService,
-        request: DraftRequest,
+    fn reserve(
+        &self,
+        key: DraftRequest<SessionId>,
         creator: DraftCreator,
         claim: DraftClaim,
-    ) -> Created {
+    ) -> Result<(Arc<Entry>, Option<Deadline>)> {
+        // Release displaced handles and their composition pins after unlocking.
+        let _previous;
+        let expired;
+        let _displaced;
+        let mut entries = self.entries();
         self.accepting()?;
-        self.prune();
-        let key = request.key();
-        let shared = key.shared();
-        let mut displaced = None;
-        let (entry, preparation) = {
-            let mut entries = self
-                .entries
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.accepting()?;
-            if let Some(entry) = entries.get(key.id()) {
+        if let Some(entry) = entries.get(key.id()) {
+            if entry.lease().expired() {
+                _previous = self.remove(&mut entries, key.id());
+            } else {
                 if claim == DraftClaim::Exclusive {
                     return Err(SessionError::Invalid(format!(
                         "Session identity `{}` is already reserved",
@@ -333,53 +328,69 @@ impl Drafts {
                         session: key.id().to_string(),
                     });
                 }
-                (entry.clone(), None)
-            } else {
-                let creator_full = !matches!(creator, DraftCreator::Local)
-                    && rsi_counters::observe!(
-                        Counting,
-                        entries
-                            .values()
-                            .filter(|entry| entry.owner == creator)
-                            .count()
-                    ) >= DEVICE_CAPACITY;
-                if creator_full || entries.len() >= CAPACITY {
-                    let (_, unused) = entries
-                        .extract_if(.., |_, entry| {
-                            (!creator_full || entry.owner == creator)
-                                && entry.is_unused_shared_blank()
-                        })
-                        .next()
-                        .ok_or(SessionError::Capacity)?;
-                    // Only the cached preparation ends. The catalog and its
-                    // reference owner remain live while a new caller reattaches.
-                    displaced = unused.result.send_replace(None);
-                }
-                let (result, _) = watch::channel(None);
-                let deadline = self.execution.deadline_after(IDLE);
-                let entry = Arc::new(Entry {
-                    request: key,
-                    owner: creator,
-                    state: Mutex::new(LeaseState {
-                        deadline: deadline.clone(),
-                        active: 0,
-                        owners: 0,
-                        retired: false,
-                    }),
-                    result,
-                });
-                entries.insert(entry.request.id().clone(), entry.clone());
-                (entry, Some(deadline))
+                return Ok((entry.clone(), None));
             }
-        };
-        drop(displaced);
+        }
+
+        let mut creator_full = !matches!(creator, DraftCreator::Local)
+            && entries.len() >= DEVICE_CAPACITY
+            && rsi_counters::observe!(
+                Counting,
+                entries
+                    .values()
+                    .filter(|entry| entry.owner == creator)
+                    .nth(DEVICE_CAPACITY - 1)
+                    .is_some()
+            );
+        if creator_full || entries.len() >= CAPACITY {
+            expired = self.prune(&mut entries);
+            if creator_full && expired.iter().any(|entry| entry.owner == creator) {
+                creator_full = false;
+            }
+        }
+        if creator_full || entries.len() >= CAPACITY {
+            let (_, unused) = entries
+                .extract_if(.., |_, entry| {
+                    (!creator_full || entry.owner == creator) && entry.is_unused_shared_blank()
+                })
+                .next()
+                .ok_or(SessionError::Capacity)?;
+            // Only the cached preparation ends. The catalog and its
+            // reference owner remain live while a new caller reattaches.
+            _displaced = unused.result.send_replace(None);
+        }
+        let (result, _) = watch::channel(None);
+        let deadline = self.execution.deadline_after(IDLE);
+        let entry = Arc::new(Entry {
+            request: key,
+            owner: creator,
+            state: Mutex::new(LeaseState {
+                deadline: deadline.clone(),
+                active: 0,
+                owners: 0,
+                retired: false,
+            }),
+            result,
+        });
+        entries.insert(entry.request.id().clone(), entry.clone());
+        Ok((entry, Some(deadline)))
+    }
+
+    pub(super) async fn create(
+        self: &Arc<Self>,
+        service: LocalSessionService,
+        request: DraftRequest,
+        creator: DraftCreator,
+        claim: DraftClaim,
+    ) -> Created {
+        let (entry, preparation) = self.reserve(request.key(), creator, claim)?;
         let receiver = entry.result.subscribe();
         if let Some(deadline) = preparation {
             let drafts = self.clone();
             let lease = DraftLease {
                 published: std::sync::atomic::AtomicBool::new(false),
                 enrollment: None,
-                shared,
+                shared: entry.request.shared(),
                 drafts: Arc::downgrade(self),
                 entry: Arc::downgrade(&entry),
             };
@@ -417,12 +428,7 @@ impl Drafts {
 
     pub(super) async fn get(&self, id: &SessionId) -> Result<Option<Arc<LocalSessionHandle>>> {
         self.accepting()?;
-        let entry = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(id)
-            .cloned();
+        let entry = self.entries().get(id).cloned();
         let Some(entry) = entry else { return Ok(None) };
         if entry.lease().expired() {
             self.detach(&entry);
@@ -439,9 +445,7 @@ impl Drafts {
         device: &rsi_api_protocol::DeviceId,
         workspace: Option<&rsi_workspace_protocol::WorkspaceId>,
     ) -> Vec<Arc<LocalSessionHandle>> {
-        self.entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.entries()
             .values()
             .filter_map(|entry| {
                 if entry.request.shared() {

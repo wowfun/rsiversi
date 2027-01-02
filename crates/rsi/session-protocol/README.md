@@ -537,7 +537,8 @@ require attach rather than create.
 Trusted ingress can reserve a shared blank for a caller that owns its new
 identity. This exclusive claim rejects an existing or in-progress draft,
 including an identical request. Workbench callers that explicitly request an
-existing blank can still join its preparation.
+existing blank can still join its preparation. If no lifecycle slot is
+available, creation returns `Capacity` without registering a shared blank.
 
 The Session service owns at most 1,024 Creating/Ready drafts across every
 adapter. Creation reserves its slot before Workspace lookup, Settings or preset preparation.
@@ -552,7 +553,8 @@ and cannot be supplied through JSON. The first creator owns the device or ingres
 an identical retry from any client shares that lease before checking new-draft
 capacity. Publication, failed preparation and expiry release the charge together
 with the draft. Local callers share the global bound without a device charge.
-At capacity, an unused shared blank can give up its preparation slot. Its
+At capacity, expired slots are reclaimed first. An unused shared blank can
+then give up its preparation slot. Its
 catalog Header stays available for the next attachment. A live handle, retained
 owner, in-flight operation, changed draft revision or pending reference keeps
 the preparation. A full device can reclaim only its own slots.

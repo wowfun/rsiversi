@@ -444,7 +444,7 @@ impl LocalSessionService {
         // Check every hard owner before cancelling any reader.
         let gates = ids
             .iter()
-            .map(|id| self.lifecycles.gate(id))
+            .map(|id| self.lifecycle_gate(id))
             .collect::<Result<Vec<_>>>()?;
         for (id, gate) in ids.iter().zip(&gates) {
             if gate.has_hard_owners()

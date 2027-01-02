@@ -387,7 +387,7 @@ impl LocalSessionService {
         self.check_origin()?;
         // Retain the gate before Header observation so retirement cannot lose
         // this in-flight attachment when the previous handles disappear.
-        let (lifecycle, shared) = self.lifecycles.gate(session_id)?.attach_with_header()?;
+        let (lifecycle, shared) = self.lifecycle_gate(session_id)?.attach_with_header()?;
         let authorize = |header: &SessionHeader| {
             self.protect_header(header)?;
             self.admit(header.coordinates().location()).map(drop)
@@ -589,6 +589,7 @@ impl LocalSessionService {
         register: bool,
         workspace: Option<rsi_workspace_protocol::WorkspaceId>,
     ) -> Result<Arc<LocalSessionHandle>> {
+        let lifecycle = self.lifecycle_gate(header.session_id())?.attach()?;
         let mut draft = AgentSessionDraft::new(header, composition)
             .await
             .map_err(|error| {
@@ -611,7 +612,6 @@ impl LocalSessionService {
                 .await
                 .map_err(map_store_error)?;
         }
-        let lifecycle = self.lifecycles.attach(draft.header().session_id())?;
         self.handle_from_state(HandleState::Fresh(Box::new(draft)), Some(lease), lifecycle)
     }
 
@@ -628,7 +628,10 @@ impl LocalSessionService {
                 "protected Sessions cannot create manual fork drafts".into(),
             ));
         }
-        let source_lifetime = self.lifecycles.attach(&fork.source_session_id)?.hard()?;
+        let source_lifetime = self
+            .lifecycle_gate(&fork.source_session_id)?
+            .attach()?
+            .hard()?;
         let source = self.read_summary(&fork.source_session_id).await?.header;
         if source.protection().is_some() {
             return Err(SessionError::Api(rsi_api_protocol::ApiError::Unauthorized));
@@ -663,6 +666,7 @@ impl LocalSessionService {
                     .1
             }
         };
+        let lifecycle = self.lifecycle_gate(&session_id)?.attach()?;
         let caller_revoked = self.origin.revoked_token().cloned().unwrap_or_default();
         let prepared = self
             .services
@@ -683,7 +687,6 @@ impl LocalSessionService {
         prepared.retain_source(Arc::new(source_lifetime));
         let mut draft = AgentSessionDraft::from_prepared(prepared, Arc::clone(&self.composition));
         self.initialize_team(&mut draft)?;
-        let lifecycle = self.lifecycles.attach(draft.header().session_id())?;
         self.handle_from_state(HandleState::Fresh(Box::new(draft)), Some(lease), lifecycle)
     }
 }

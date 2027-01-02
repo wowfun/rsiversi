@@ -116,6 +116,12 @@ attaches a new observer nor materializes the entire history.
 Attachment retains its lifecycle gate before reading a Header. This joins any
 concurrent retirement even when no older handle survives; durable tombstones
 reject later attachments without retaining every retired identity in memory.
+The directory admits up to 1,024 live gates. It reuses a live gate by identity,
+replaces dead weak entries and collects unused slots before refusing capacity.
+A dead weak entry carries no open Session or admission rights. If the live
+gates fill the directory, the service releases idle expired drafts before
+deciding that a new lifecycle cannot fit. The two directories never hold
+each other's locks during reclamation.
 Finite projection, resource, reference, command, job and metrics reads observe
 Session retirement. Evidence workers retain ownership until dispatched Store I/O
 returns, then stop before further reads or cache publication.
@@ -255,7 +261,10 @@ outside those dependencies so a handle cannot keep its own registry alive.
 Each preparation owns one deadline on the service clock. Only a live,
 unowned draft needs an idle deadline update at completion. Retained owners
 refer weakly to the exact entry, so retirement can release the preparation
-while stale owners still exist.
+while stale owners still exist. A create or retry checks the requested
+identity. The minute sweep and admission under capacity pressure reclaim
+expired slots before any unused shared preparation is displaced. Cleanup
+releases the old preparation after unlocking the directory.
 The standard Host's approval broker is also an ordinary plugin; the launcher neither
 constructs Session adapters nor registers a second broker per client.
 
@@ -312,7 +321,9 @@ creation resolves a registered WorkspaceId, freezes the canonical workspace and 
 rejects a durable identity collision and retains the actual Agent draft payload,
 including typed initial states and its preset generation. Trusted application
 ingress can also create an ordinary shared blank at caller-resolved canonical
-execution coordinates. A Workspace registration is optional. A cold attachment restores its
+execution coordinates. A Workspace registration is optional. The service
+acquires the draft lifecycle before composing or saving the shared Header.
+A cold attachment restores its
 saved Header and composes its preset on demand. Changing that draft's preset
 updates the saved selection. Unpublished held inputs and live draft revisions
 expire with the draft lease. An owner application's durable command preparation
