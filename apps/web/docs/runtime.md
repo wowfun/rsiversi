@@ -259,8 +259,11 @@ workbench and its drafts open and lets the user retry.
 
 Inside `/` (and the authenticated `/document/` alias), the workbench connects directly to
 [Serve](../../serve/README.md) over native `/api/v2/*` HTTP operations and
-multiplexed `rsi-mux-v2` WebSocket frames (`/api/v2/mux`). HTTP calls refresh
-`x-rsi-host-epoch` and retry once only on pre-admission `409 epoch_stale`,
+multiplexed `rsi-mux-v2` WebSocket frames (`/api/v2/mux`). HTTP reads refresh
+`x-rsi-host-epoch` and retry once only on pre-admission `409 epoch_stale`.
+Frames above 64 KiB use a declared-length BeginCall, bounded CallData and
+CallFinish. A mutation can switch transports only before sending OpenCall,
+CallFinish or the HTTP body. Once sent, the client reconciles lost replies,
 surfacing `500 outcome_unknown` without replaying mutations. The document keeps the
 credential device from authenticated boot, or the first device returned by
 `connection/caller` if boot supplied none. The mux handshake reuses this

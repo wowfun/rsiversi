@@ -499,3 +499,8 @@ current length for unsatisfied ranges, and ignores Range when If-Range differs
 from the quoted version ETag. HEAD never reads file contents. Disconnect,
 device revocation and domain retirement cancel pending reads. HTTP pulls
 one bounded page when the transport can accept it.
+
+A mux caller may use BeginCall, CallData and CallFinish for any length
+from zero through the registered input limit. BeginCall reserves capacity.
+Only a complete CallFinish dispatches the request. Losing a partially
+received input releases it without starting a mutation.

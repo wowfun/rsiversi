@@ -1065,7 +1065,7 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
 
     let mut large_spec = spec("large_data", OperationClass::Data, OperationEffect::Read);
     large_spec.encoding = RequestEncoding::Binary;
-    large_spec.maximum_request_bytes = 512 * 1024;
+    large_spec.maximum_request_bytes = 16 * 1024 * 1024;
     large_spec.maximum_response_bytes = 1024 * 1024;
 
     let mut hold_spec = spec("hold_read", OperationClass::Data, OperationEffect::Read);
@@ -1140,49 +1140,45 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
     .unwrap();
     let large_path = large_spec.call().to_path();
     let ctrl_path = ctrl_spec.call().to_path();
-    let req_body = vec![0x42_u8; 200 * 1024];
-    let begin_hdr = serde_json::to_vec(&serde_json::json!({
-        "path": large_path,
-        "content_length": req_body.len(),
-    }))
-    .unwrap();
-    ws.send(Message::Binary(
-        encode_mux_frame(
-            MuxFrameKind::BeginCall,
-            1,
-            &begin_hdr,
-            &req_body[..64 * 1024],
-        )
-        .unwrap()
-        .into(),
-    ))
-    .await
-    .unwrap();
-    for chunk in req_body[64 * 1024..].chunks(64 * 1024) {
+    let mut rx = MuxClientReassembler::default();
+    for size in [0, 128, 96 * 1024, 200 * 1024, 16 * 1024 * 1024] {
+        let req_body = vec![0x42_u8; size];
+        let begin_hdr = serde_json::to_vec(&serde_json::json!({
+            "path": large_path,
+            "content_length": req_body.len(),
+        }))
+        .unwrap();
         ws.send(Message::Binary(
-            encode_mux_frame(MuxFrameKind::CallData, 1, &[], chunk)
+            encode_mux_frame(MuxFrameKind::BeginCall, 1, &begin_hdr, &[])
                 .unwrap()
                 .into(),
         ))
         .await
         .unwrap();
+        for chunk in req_body.chunks(64 * 1024) {
+            ws.send(Message::Binary(
+                encode_mux_frame(MuxFrameKind::CallData, 1, &[], chunk)
+                    .unwrap()
+                    .into(),
+            ))
+            .await
+            .unwrap();
+        }
+        ws.send(Message::Binary(
+            encode_mux_frame(MuxFrameKind::CallFinish, 1, &[], &[])
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+        let decoded_large = rx.next_message(&mut ws).await;
+        assert_eq!(decoded_large.kind, MuxFrameKind::ReplyOk);
+        assert_eq!(decoded_large.mux_id, 1);
+        assert_eq!(decoded_large.binary.len(), 320 * 1024);
+        let meta: serde_json::Value = serde_json::from_str(&decoded_large.json).unwrap();
+        assert_eq!(meta["in_len"], size);
     }
-    ws.send(Message::Binary(
-        encode_mux_frame(MuxFrameKind::CallFinish, 1, &[], &[])
-            .unwrap()
-            .into(),
-    ))
-    .await
-    .unwrap();
-
-    let mut rx = MuxClientReassembler::default();
-    let decoded_large = rx.next_message(&mut ws).await;
-    assert_eq!(decoded_large.kind, MuxFrameKind::ReplyOk);
-    assert_eq!(decoded_large.mux_id, 1);
-    assert_eq!(decoded_large.binary.len(), 320 * 1024);
-    let meta: serde_json::Value = serde_json::from_str(&decoded_large.json).unwrap();
-    assert_eq!(meta["in_len"], 200 * 1024);
-
     // Subsequent small Control call on the same socket succeeds cleanly!
     ws.send(Message::Text(format!("01:2:{ctrl_path}\n{{}}").into()))
         .await
@@ -1262,7 +1258,7 @@ async fn mux_large_response_inbound_frame_ceiling_and_writer_failure_cancellatio
     let oversized_frame = encode_mux_frame(
         MuxFrameKind::OpenCall,
         4,
-        &begin_hdr,
+        &serde_json::to_vec(&serde_json::json!({"path":large_path})).unwrap(),
         &vec![0u8; 140 * 1024],
     )
     .unwrap();

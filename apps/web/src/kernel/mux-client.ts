@@ -6,6 +6,7 @@
 
 import { API_PROTOCOL } from "./wire-contracts.ts";
 
+const MAX_FRAME = 64 * 1024;
 export const MUX_HEADER_BYTES = 13;
 export const MUX_BINARY_CHUNK_HEADER_BYTES = 5;
 export const MUX_STREAM_INITIAL_CREDITS = 64;
@@ -87,6 +88,16 @@ export function encodeMuxFrame(
   out.set(jsonBytes, MUX_HEADER_BYTES);
   out.set(binaryBytes, MUX_HEADER_BYTES + jsonBytes.byteLength);
   return out;
+}
+
+/** A chunked call has exactly one dispatch point, after the last data frame. */
+export function sendMuxChunks(send: (frame: Uint8Array<ArrayBuffer>) => void, id: number, path: string, bytes: Uint8Array) {
+  send(encodeMuxFrame(MuxFrameKind.BeginCall, id, encodeJsonPayload({path, content_length: bytes.length})));
+  const size = MAX_FRAME - MUX_HEADER_BYTES;
+  for (let i = 0; i < bytes.length; i += size) {
+    send(encodeMuxFrame(MuxFrameKind.CallData, id, emptyPayload, bytes.subarray(i, i + size)));
+  }
+  send(encodeMuxFrame(MuxFrameKind.CallFinish, id));
 }
 
 export function decodeMuxFrame(raw: ArrayBuffer | Uint8Array<ArrayBuffer>): DecodedMuxFrame {
@@ -645,11 +656,35 @@ export class MuxClient {
   #open(path: string, payload: unknown, op: Operation): number {
     const muxId = this.#nextId;
     this.#nextId = muxId >= 0x7fff_fffe ? 1 : muxId + 1;
-    const frame = payload instanceof Uint8Array
-      ? encodeMuxFrame(MuxFrameKind.OpenCall, muxId, encodeJsonPayload({ path }), payload)
-      : `01:${muxId}:${path}\n${JSON.stringify(payload === undefined ? {} : payload)}`;
-    this.#ws!.send(frame);
+    const socket = this.#ws!;
+    const send = (frame: string | Uint8Array<ArrayBuffer>) => {
+      if (socket.readyState !== WebSocket.OPEN) throw new MuxCallError("disconnected", "Connection closed before dispatch");
+      socket.send(frame);
+    };
+    let bytes: Uint8Array | undefined;
     this.#operations.set(muxId, op);
+    try {
+      if (payload instanceof Uint8Array) {
+        const header = encodeJsonPayload({path});
+        if (MUX_HEADER_BYTES + header.length + payload.length <= MAX_FRAME) {
+          send(encodeMuxFrame(MuxFrameKind.OpenCall, muxId, header, payload));
+        } else bytes = payload;
+      } else {
+        const head = `01:${muxId}:${path}\n`;
+        const body = JSON.stringify(payload === undefined ? {} : payload);
+        if ((head.length + body.length) * 3 <= MAX_FRAME) send(head + body);
+        else {
+          const encoded = utf8Encoder.encode(body);
+          if (encoded.length + head.length <= MAX_FRAME) send(head + body);
+          else bytes = encoded;
+        }
+      }
+      if (bytes) sendMuxChunks(send, muxId, path, bytes);
+    } catch (error) {
+      this.#operations.delete(muxId);
+      if (bytes && socket.readyState === WebSocket.OPEN) socket.send(`05:${muxId}\n`);
+      throw error;
+    }
     return muxId;
   }
 
@@ -671,7 +706,7 @@ export class MuxClient {
         const abort = () => {
           this.#operations.delete(muxId);
           this.#sendText(`05:${muxId}\n`);
-          reject(new MuxCallError("api", "Call aborted"));
+          reject(new MuxCallError(isMutation ? "outcome_unknown" : "api", "Call aborted"));
         };
         signal.addEventListener("abort", abort, { once: true });
         entry.detachAbort = () => signal.removeEventListener("abort", abort);
@@ -740,7 +775,7 @@ export class MuxClient {
         text = await res.text();
       } catch (err) {
         if (signal?.aborted) {
-          throw new MuxCallError("api", "Call aborted", err);
+          throw new MuxCallError(isMutation ? "outcome_unknown" : "api", "Call aborted", err);
         }
         throw new MuxCallError(
           isMutation ? "outcome_unknown" : "disconnected",
@@ -762,8 +797,10 @@ export class MuxClient {
     const firstCode = (attempt.parsed as { code?: unknown } | null)?.code;
     if (attempt.res.status === 409 && includeEpoch && firstCode === "epoch_stale") {
       this.#hostEpoch = null;
-      await this.ensureHostEpoch(signal);
-      attempt = await sendOnce();
+      if (!isMutation) {
+        await this.ensureHostEpoch(signal);
+        attempt = await sendOnce();
+      }
     }
     if (!attempt.res.ok) {
       const detail = attempt.parsed as Record<string, unknown> | null;
