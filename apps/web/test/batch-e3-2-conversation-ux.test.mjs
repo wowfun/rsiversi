@@ -2809,9 +2809,9 @@ test("rich-composer: /, @file/@dir Tab drill + breadcrumb, @session reference, $
 
 function permissionPicker(doc, executeSessionCommand, update, catalog = {
   modes:["read-only", "workspace-write", "danger-full-access"].map(preset => ({preset})),
-}) {
+}, autoReview = createStore(null)) {
   const setup = {
-    autoReview:createStore(null),
+    autoReview,
     store:createStore({skipConfirmations:[]}),
     watchAutoReview() {},
   };
@@ -2822,6 +2822,32 @@ function permissionPicker(doc, executeSessionCommand, update, catalog = {
   return createPermissionPresets(doc, {setup, mux, executeSessionCommand}, update,
     createPermissionConfirmationHost(doc, setup, () => {}));
 }
+
+test("a disabled Auto setting wins in either delivery order with an older Session catalog", async () => {
+  for (const first of ["catalog", "setting"]) {
+    const {doc} = createFakeDoc();
+    const review = createStore(null);
+    const picker = permissionPicker(doc, assert.fail, () => {}, {
+      modes:["read-only","auto"].map(preset => ({preset})),
+    }, review);
+    const current = {value:{sandbox:"read-only",approval:"ask"},revision:{kind:"draft",revision:1}};
+    const session = {permission:{getSnapshot:() => current},owner:{getSnapshot:() => true}};
+    const draft = {};
+    doc.body.append(picker.button, picker.menu);
+    picker.bind(session,draft);
+    picker.menu.showPopover();
+    const choices = () => picker.menu.children.map(row => row.dataset.permissionPreset);
+    if (first === "catalog") {
+      await Promise.resolve();
+      assert.deepEqual(choices(),["read-only","auto"]);
+    }
+    review.setState({value:{enabled:false}});
+    picker.bind(session,draft);
+    await Promise.resolve();
+    assert.deepEqual(choices(),["read-only"]);
+    picker.dispose();
+  }
+});
 
 test("blank permissions do not span composers or allow submission during preparation", async () => {
   const {doc} = createFakeDoc();

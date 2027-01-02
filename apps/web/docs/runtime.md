@@ -15,8 +15,10 @@ latest known revision as `expected_revision`, and on `command_revision_conflict`
 reconciles against the Host's actual revision and retries once. The [permission domain](../../../crates/rsi-agent/permission/README.md)
 is the source of saved rules and the selected mode. The owner-only
 [Host settings](../../../crates/rsi/core/README.md#live-agent-settings)
-control review availability. Invalidate the permission catalog and any
-cached [introduction choices](persistence.md) on reconnect. Use the
+control review availability. The Session catalog defines its allowed
+modes. A disabled owner switch also withdraws Auto if the catalog and
+the first settings update arrive out of order.
+Invalidate the permission catalog and any cached [introduction choices](persistence.md) on reconnect. Use the
 current response identity to answer a live fallback once. Historical
 rows carry the decision from the Host. The live Session stream supplies
 the latest response decision before its matching Tool intents. Keep it

@@ -56,6 +56,7 @@ export function createPermissionPresets(
   let session: SessionObservations | undefined;
   let composer: Composer | undefined;
   let defaultPermission: PermissionPreset | null = null;
+  let autoEnabled: boolean | undefined;
   let catalog: PermissionCatalog | undefined;
   let loading: AbortController | undefined;
   let confirming: {dialog: HTMLDialogElement; policy: Target} | undefined;
@@ -150,6 +151,7 @@ export function createPermissionPresets(
     loading = new AbortController();
     const {signal} = loading;
     try {
+      setup.watchAutoReview();
       const result = await controller.mux.call<{target:string; body:PermissionCatalog}>(
         `/api/v2/${SESSION_API}/permission/catalog/1/read`, {target,input:null},signal);
       if (signal.aborted) return;
@@ -178,9 +180,11 @@ export function createPermissionPresets(
     menu.replaceChildren();
     let restore: HTMLElement | undefined;
     let initial: HTMLButtonElement | undefined;
+    // A Session catalog may arrive before the first settings update.
+    const allowAuto = autoEnabled ?? Boolean(catalog);
     for (const mode of permissionModes) {
-      if (catalog ? !catalog.modes.some(item => item.preset === mode)
-        : mode === "auto" && !setup.autoReview.getSnapshot()?.value.enabled) continue;
+      if (mode === "auto" && !allowAuto) continue;
+      if (catalog && !catalog.modes.some(item => item.preset === mode)) continue;
       const {label, detail, icon:glyph} = PermissionModeRegistry[mode];
       const checked = policy
         ? mode === "auto" ? policy.preset === "auto"
@@ -281,16 +285,21 @@ export function createPermissionPresets(
       const current = next ? next.permission.getSnapshot() : draft;
       const changed = next !== session || (!next && draft !== composer);
       const close = changed || !current || next?.owner.getSnapshot() === false;
-      if (close && menu.matches(":popover-open")) menu.hidePopover();
+      const enabled = setup.autoReview.getSnapshot()?.value.enabled;
+      const switchChanged = autoEnabled !== enabled;
+      const staleCatalog = next && switchChanged && autoEnabled !== undefined;
+      if ((close || staleCatalog) && menu.matches(":popover-open")) menu.hidePopover();
       if (confirming && (close || confirming.policy !== current || (!next && nextDefault !== defaultPermission))) {
         confirmations.cancel(confirming.dialog);
         confirming = undefined;
       }
+      const updateOptions = next !== undefined || switchChanged || defaultPermission !== nextDefault;
       session = next;
       composer = draft;
       defaultPermission = nextDefault;
+      autoEnabled = enabled;
       render();
-      if (menu.matches(":popover-open")) populate();
+      if (updateOptions && menu.matches(":popover-open")) populate(switchChanged && !enabled);
     },
     dispose() {
       session = undefined;

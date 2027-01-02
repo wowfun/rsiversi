@@ -516,9 +516,7 @@ function permissionRow(host: HTMLElement, {setup}: WorkbenchController, confirma
     select.value = setup.effectivePermission ?? "";
     select.disabled = !allowed || !agentSettingsVersion || Boolean(busyOperation);
     field.hidden = !agentSettingsVersion;
-    if (!allowed || !agentSettingsVersion || (!enabled && dialog?.querySelector('[data-action="confirm-auto-review"]'))) {
-      confirmations.cancel(dialog);
-    }
+    if (!allowed || !agentSettingsVersion) confirmations.cancel(dialog);
   };
   select.onchange = () => {
     const mode = permissionModes[select.selectedIndex];

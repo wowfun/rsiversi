@@ -133,9 +133,13 @@ export function createPermissionConfirmationHost(
       danger:!auto,
       content:host => {
         const stop = auto && autoContent(host, reviewer);
+        const stopReview = auto && setup.autoReview.subscribe(() => {
+          if (!setup.autoReview.getSnapshot()?.value.enabled) cancel(host);
+        });
         const outlet = slot?.mountOutlet(doc.createElement("section"), {entryKey:preset, props:{preset,scope}});
         if (outlet) host.append(outlet.element);
         return () => {
+          if (stopReview) stopReview();
           if (stop) stop.abort();
           outlet?.dispose();
         };

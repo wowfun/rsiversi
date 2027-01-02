@@ -2777,6 +2777,26 @@ async function checkPermissionControls(context,origin,locale) {
     await trigger.click();
     await full.waitFor();
     assert.equal(await auto.count(),0);
+    const reviewSetting = value => page.evaluate(value => {
+      const env = window.__E2E__;
+      const ns = "rsi.auto-review";
+      const current = env.settings[ns];
+      const next = {...current,revision:current.revision+1,value:{...current.value,...value}};
+      env.settings[ns] = next;
+      for (const row of env.streams.values()) {
+        if (row.req?.namespace === ns) row.handlers.onItem(next);
+      }
+    },value);
+    await reviewSetting({enabled:true});
+    assert(!await full.isVisible(), "the open Session catalog was withdrawn");
+    await trigger.click();
+    await auto.focus();
+    await reviewSetting({safe_calls:false});
+    assert(await auto.evaluate(row => row === document.activeElement));
+    await reviewSetting({enabled:false,safe_calls:true});
+    assert(!await auto.isVisible());
+    await trigger.click();
+    await full.waitFor();
     await page.keyboard.press("Tab");
     await full.waitFor({state:"hidden"});
     assert(!await trigger.evaluate(el => el === document.activeElement));
@@ -2888,6 +2908,8 @@ async function checkPermissionControls(context,origin,locale) {
     await full.click();
     await risk.waitFor();
     assert(await risk.locator("[data-action=confirm-full-access]").isDisabled());
+    await reviewSetting({enabled:false});
+    assert(await risk.isVisible(), "an unrelated switch preserves Full access confirmation");
     await owner(false);
     assert.equal(await risk.count(),0);
     assert.equal((await mutations("rsi.auto-review")).length,2);
@@ -2958,6 +2980,13 @@ async function checkPermissionLifetime(page) {
       return document.querySelector('dialog.rsi-risk-dialog[open]');
     };
 
+    picker.bind(undefined,a);
+    picker.button.click();
+    const option = picker.menu.firstElementChild;
+    option.focus();
+    picker.bind(undefined,a);
+    const stable = option === document.activeElement;
+    picker.menu.hidePopover();
     const first = confirmAccess(a);
     const closed = new Promise(resolve => first.addEventListener('close', resolve, {once:true}));
     first.close('confirm');
@@ -2970,9 +2999,9 @@ async function checkPermissionLifetime(page) {
     picker.dispose();
     picker.menu.remove();
     picker.button.remove();
-    return {cancelled, writes};
+    return {cancelled, writes, stable};
   });
-  assert.deepEqual(result, {cancelled:true, writes:[]});
+  assert.deepEqual(result, {cancelled:true, writes:[], stable:true});
 }
 
 async function checkWorkbench(locale) {

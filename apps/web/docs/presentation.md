@@ -1334,6 +1334,11 @@ An unavailable chooser leaves the slash input intact.
 A non-owner sees the effective sandbox as a read-only label even in a narrow
 composer. It has no menu affordance. An owner changes it at the displayed revision.
 The same confirmation applies from the picker and the slash command.
+Opening either uses the shared Auto settings observation. Changing Auto
+availability dismisses the open Session menu, whose catalog belongs to
+the previous choice set. The next open reads a fresh Session catalog.
+On a blank composer update the configured choices in place. An unchanged
+mode set and selection preserve the focused option.
 Tab leaves the permission menu in the direction of travel and dismisses
 it. Escape returns focus to the trigger. Escape, a different
 Session or a replacement of the displayed revision cancels a pending choice.
@@ -4712,7 +4717,9 @@ a sandbox. Auto is experimental. It permits the same reach after a
 response-wide review, subject to the Host policy. Identify the review
 model, link to settings and explain the typical 30–40% extra token cost.
 Name the affected scope. Focus the risk acknowledgement first and require
-it before confirming. Cancelling, changing the target or closing the
+it before confirming. Disabling Auto withdraws a pending Auto confirmation
+for either scope, including a request to remember the choice. It leaves
+a Full access confirmation alone. Cancelling, changing the target or closing the
 dialog clears the choice. A separate “Don’t remind me next time” option
 dismisses only this preset’s introduction. It cannot turn on review.
 Changing the current mode leaves the default unchanged. Re-picking the

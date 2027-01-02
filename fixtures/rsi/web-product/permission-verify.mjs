@@ -221,7 +221,7 @@ try {
   await second.getByText('The default changed elsewhere.',{exact:false}).waitFor();
   assert.equal(await other.inputValue(),'read-only');
   await second.screenshot({path:join(report,'conflict.png')});
-  await second.close();
+  await second.locator('[data-action=close-settings]').click();
   await page.locator('[data-action=close-settings]').click();
   await selected(page,'workspace-write');
   await prompt.fill('Report readiness.');
@@ -241,6 +241,21 @@ try {
   await selected(page,'read-only');
   await trigger.click();
   await auto.locator('[data-icon=shield-auto]').waitFor();
+  await auto.click();
+  const pending = await confirmDialog(page,'Use Auto for this session?', 'review-before-disable');
+  await pending.locator('input').first().check();
+  await pending.locator('[name=skip_confirmation]').check();
+  await switchAutoReview(second, false);
+  await pending.waitFor({state:'hidden'});
+  await selected(page,'read-only');
+  await trigger.click();
+  await page.locator(permission('read-only')).waitFor();
+  assert.equal(await auto.count(), 0);
+  await page.keyboard.press('Escape');
+  await second.close();
+  await switchAutoReview(page, true);
+  await closePlugins.click();
+  await trigger.click();
   await auto.click();
   const review = await confirmDialog(page,'Use Auto for this session?', 'review-confirm');
   await page.keyboard.press('Space');
@@ -373,7 +388,7 @@ try {
   await writeBrowserResult(join(report,'result.json'), browser, {
     platform:process.platform,compact,contrast:{light,dark},initial,restored:'danger-full-access',
     privateDraftPreserved:true,firstSelection:'read-only',sharedAfterChoice:shared.body.entries.length,
-    reviewed:'auto',disabledAuto:'danger-full-access',newSession:'read-only',contextControl,gaps,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
+    reviewed:'auto',withdrawnByPeer:true,disabledAuto:'danger-full-access',newSession:'read-only',contextControl,gaps,cancelCurrent:true,cancelFuture:true,conflict:true,keyboard:true,writes,
   });
 } catch (error) {
   if (page) await page.screenshot({path:join(report,'failed.png')}).catch(() => {});
