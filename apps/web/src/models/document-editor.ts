@@ -81,7 +81,7 @@ export class DocumentBuffer {
     this.#breaks = decoded.breaks;
     this.#starts = lineStarts(this.text, decoded.breaks.length);
   }
-  get dirty() { return this.revision !== this.#saved; }
+  get dirty() { return this.savingRevision !== undefined || this.revision !== this.#saved; }
   get mounted() { return this.#listeners.size > 0; }
   get size() { return cost(this.text,this.#breaks.length) + this.#original.bytes.length + this.#pendingGrowth + this.#historySize; }
   get historySize() { return this.#historySize; }
@@ -137,11 +137,14 @@ export class DocumentBuffer {
     const removed = {text:old.slice(at,to), breaks:this.#breaks.slice(line,after), revision:this.revision};
     const inserted = {text:insertedText, breaks:Array<LineBreak>(count).fill(this.#eol), revision:++this.#sequence};
     const size = 96 + cost(removed.text,removed.breaks.length) + cost(inserted.text,count);
-    for (const item of this.#history.splice(this.#cursor)) this.#historySize -= item.size;
     const patch = {at,line,removed,inserted,size};
+    while (this.#history.length > this.#cursor) this.#historySize -= this.#history.pop()!.size;
     const allowance = Math.min(undoLimit, memoryLimit - this.#registry.bytes + this.#historySize - delta);
-    while (this.#history.length && this.#historySize + size > allowance) this.#historySize -= this.#history.shift()!.size;
-    if (size <= allowance) {
+    if (size > allowance) this.clearHistory();
+    else {
+      let trim = 0;
+      while (this.#historySize + size > allowance) this.#historySize -= this.#history[trim++]!.size;
+      if (trim) this.#history.splice(0,trim);
       this.#history.push(patch);
       this.#historySize += size;
     }
@@ -245,12 +248,12 @@ export class DocumentBufferRegistry {
     if (dirty && !current?.dirty && this.dirty.length >= 8) throw new RangeError("error.editLimit");
     if (this.bytes + extra <= memoryLimit) return;
     for (const buffer of this.#buffers.values()) {
-      if (buffer === current || buffer.dirty || buffer.mounted || buffer.savingRevision !== undefined) continue;
+      if (buffer === current || buffer.dirty || buffer.mounted) continue;
       this.release(buffer);
       if (this.bytes + extra <= memoryLimit) return;
     }
     for (const buffer of this.#buffers.values()) {
-      if (buffer === current || buffer.dirty || buffer.savingRevision !== undefined || !buffer.historySize) continue;
+      if (buffer === current || buffer.dirty || !buffer.historySize) continue;
       buffer.clearHistory();
       if (this.bytes + extra <= memoryLimit) return;
     }

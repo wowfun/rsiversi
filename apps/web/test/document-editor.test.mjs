@@ -43,6 +43,22 @@ test("eight dirty files survive ninth-file refusal, watch eviction and retiremen
   assert.ok(registry.dirty.every(file=>file.retired && file.text==="b"));
 });
 
+test("undo during a save cannot free a ninth dirty slot before the write settles",async () => {
+  const registry = new DocumentBufferRegistry();
+  const file = open(registry,"a","p",{async writeFile() {return {version:"v2"};}});
+  for (let i=0;i<7;i++) open(registry,"a",String(i)).edit("b",0,1);
+  file.edit("b",0,1);
+  const written = file.save(()=>assert.fail());
+  file.undo();
+  assert.equal(file.text,"a");
+  assert.throws(()=>open(registry,"a","ninth"),/editLimit/);
+  assert.equal(await written,false);
+  assert.equal(registry.dirty.length,8);
+  file.undo(true);
+  assert.equal(registry.dirty.length,7);
+  assert.ok(open(registry,"a","ninth"));
+});
+
 test("a save never clears typing after dispatch, even across an atomic same-byte retry",async () => {
   const versions = [];
   let release;
@@ -67,6 +83,20 @@ test("a save never clears typing after dispatch, even across an atomic same-byte
   file.undo();
   assert.equal(file.dirty,false);
 });
+test("undo trims only the oldest patches and typing after undo replaces redo",()=>{
+  const file = open(new DocumentBufferRegistry(),"");
+  const block = "x".repeat(1<<20);
+  for (let i=0;i<4;i++) file.edit(file.text + block,file.text.length,file.text.length);
+  assert.ok(file.historySize <= 8<<20);
+  for (let i=0;i<3;i++) file.undo();
+  assert.equal(file.text,block);
+  assert.equal(file.undo(),undefined);
+  file.edit("y"+block,0,0);
+  assert.equal(file.undo(true),undefined);
+  assert.equal(file.undo(),0);
+  assert.equal(file.text,block);
+});
+
 test("history is bounded and a rejected paste retains prior edits",()=>{
   const registry = new DocumentBufferRegistry();
   const file = open(registry,"a");
