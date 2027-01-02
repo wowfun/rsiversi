@@ -851,7 +851,7 @@ mod tests {
             runtime.execution().clone(),
         );
         let result = owner
-            .run::<(), _, _>(CancellationToken::new(), |_, _, _| async {
+            .run::<(), _, _>(CancellationToken::new(), |_, _| async {
                 panic!("injected reference worker failure")
             })
             .await;

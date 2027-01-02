@@ -43,7 +43,10 @@ Suffix, selected native and observed captures consume a non-serializable capture
 issued by the product after independently admitting source reading and target
 mutation. It binds complete source coordinates and identity, the shared receiving Header and
 both admission lifetimes. This owner verifies that binding and source integrity;
-admission remains current before reading and before and after CAS publication.
+admission must remain current before reading, before CAS publication and at
+delivery. Keep both admissions with the result until the waiter rechecks them
+and registers the capture. A revoked result releases its reservation and CAS
+lease even when the worker finished before revocation.
 Host grant policy stays with the product. Protected sources and targets cannot
 be captured. Equal path spellings on different machines do not share a workspace.
 
@@ -79,9 +82,9 @@ Two cached envelopes and at most two admitted workers bound decoded retention.
 One service generation admits two finite workers. A dropped or timed-out waiter
 cancels further steps, while an already dispatched Store operation retains its
 worker permit until it returns. The owner drains those tasks at retirement.
-Capture workers return their publication and reservation to the waiter; only
-successful delivery registers a pending capture. Undelivered results release both
-owners. Releasing a Session closes its current reservation generation, so an
+Check observed text digests and extract selected bytes within the same finite
+worker limit as native reads. Undelivered results release their owners.
+Releasing a Session closes its current reservation generation, so an
 already running capture cannot publish into that released generation.
 Each target owns its in-flight slots and delivered captures together. Releasing
 a capture looks up its target and removes just that ID. Releasing a target

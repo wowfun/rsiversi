@@ -757,71 +757,100 @@ async fn observed_capture_never_claims_native_facts_and_checks_original_bytes() 
 }
 
 #[tokio::test]
-async fn cancelled_delivery_does_not_retain_pending_capture_slots() {
+async fn undelivered_captures_retain_admission_and_release_slots_and_publications() {
     use rsi_agent_references::ObservedReferenceText;
+    use rsi_agent_store_protocol::StoreMaintenance;
     use sha2::{Digest as _, Sha256};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let runtime = rsi_meta::Runtime::default();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+    use tokio::sync::Notify;
+
+    struct Ready(Notify);
+    impl Wake for Ready {
+        fn wake(self: Arc<Self>) {
+            self.0.notify_one();
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Arc::new(rsi_agent_store_sqlite::SqliteStore::open(root.path()).unwrap());
     let owner = References::new(
-        Arc::new(MemoryStore::default()),
-        runtime.execution().clone(),
+        store.clone(),
+        rsi_meta::Execution::native(tokio::runtime::Handle::current()),
     );
     let source = ReferenceSource::Observed {
         owner: "acp".into(),
         id: "source".into(),
         epoch: 1,
     };
-    // More than the per-target capture limit: each completed but undelivered
-    // publication must drop its reservation before the next request.
-    for cancel in [true, true, true, true, true, true, false] {
+    let target = header("target");
+    // Alternate caller cancellation and access revocation past the four-slot limit.
+    for cancel in [false, true, false, true, false, true] {
         let cancellation = CancellationToken::new();
-        let token = cancellation.clone();
-        let checks = Arc::new(AtomicUsize::new(0));
+        let allowed = Arc::new(AtomicBool::new(true));
+        let current = allowed.clone();
+        let held = Arc::new(());
         let context = CaptureContext::new(
             source.clone(),
-            header("target").coordinates().clone(),
-            header("target"),
-            (),
-            move || {
-                if checks.fetch_add(1, Ordering::SeqCst) == 3 && cancel {
-                    token.cancel();
-                }
-                true
-            },
+            target.coordinates().clone(),
+            target.clone(),
+            held.clone(),
+            move || current.load(Ordering::SeqCst),
         )
         .unwrap();
-        let result = owner
-            .capture_observed(
-                ObservedReferenceText {
-                    source: source.clone(),
-                    coordinates: header("target").coordinates().clone(),
-                    text: "observed".into(),
-                    selection: ReferenceSelection {
-                        record: ReferenceRecord {
-                            sequence: 1,
-                            kind: ReferenceContentKind::Assistant,
-                            content_index: 0,
-                        },
-                        through_seq: 1,
-                        start: 0,
-                        end: 8,
-                        text_sha256: hex::encode(Sha256::digest(b"observed")),
-                        scanned_bytes: 128,
+        let mut capture = std::pin::pin!(owner.capture_observed(
+            ObservedReferenceText {
+                source: source.clone(),
+                coordinates: target.coordinates().clone(),
+                text: "observed".into(),
+                selection: ReferenceSelection {
+                    record: ReferenceRecord {
+                        sequence: 1,
+                        kind: ReferenceContentKind::Assistant,
+                        content_index: 0,
                     },
+                    through_seq: 1,
+                    start: 0,
+                    end: 8,
+                    text_sha256: hex::encode(Sha256::digest(b"observed")),
+                    scanned_bytes: 128,
                 },
-                context,
-                cancellation,
-            )
-            .await;
+            },
+            context,
+            cancellation.clone(),
+        ));
+        // On this single-thread runtime only the worker runs between polls.
+        let ready = Arc::new(Ready(Notify::new()));
+        let waker = Waker::from(ready.clone());
+        assert!(
+            capture
+                .as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        tokio::time::timeout(std::time::Duration::from_secs(5), ready.0.notified())
+            .await
+            .unwrap();
+        let owners = Arc::strong_count(&held);
         if cancel {
-            assert!(matches!(result, Err(ReferenceError::Cancelled)));
+            cancellation.cancel();
         } else {
-            let reference = result.unwrap();
-            owner.release_pending(&reference.metadata.target.session_id, &reference.snapshot);
+            allowed.store(false, Ordering::SeqCst);
         }
+        assert!(matches!(capture.await, Err(ReferenceError::Cancelled)));
+        assert_eq!(owners, 2);
+        assert_eq!(Arc::strong_count(&held), 1);
+        assert!(!owner.has_pending(target.session_id()));
     }
+    let object = store.preview_cas_gc(1).await.unwrap().pop().unwrap();
+    assert!(
+        store
+            .collect_cas("undelivered", object)
+            .await
+            .unwrap()
+            .complete
+    );
     owner.close().await;
-    assert!(runtime.shutdown().await.is_clean());
 }
 
 #[tokio::test]

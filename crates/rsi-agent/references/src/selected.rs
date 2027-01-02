@@ -1,9 +1,10 @@
 use super::{
-    AgentMessageContent, CancellationToken, FrozenReference, InputMessageSource,
-    MAXIMUM_REFERENCE_PREVIEW_BYTES, MAXIMUM_REFERENCE_SCAN_BYTES, MAXIMUM_REFERENCE_TEXT_BYTES,
-    ModelEventPurpose, ReferenceBinding, ReferenceCapture, ReferenceMetadata,
-    ReferenceSnapshotEnvelope, ReferenceSnapshotRef, ReferenceSource, References, Result,
-    SessionFact, SessionFactBody, SessionHeader, SessionStore, check, export, invalid,
+    AgentMessageContent, CancellationToken, CaptureContext, FrozenReference, InputMessageSource,
+    MAXIMUM_REFERENCE_PREVIEW_BYTES, MAXIMUM_REFERENCE_SCAN_BYTES, MAXIMUM_REFERENCE_SCAN_FACTS,
+    MAXIMUM_REFERENCE_TEXT_BYTES, ModelEventPurpose, ReferenceBinding, ReferenceCapture,
+    ReferenceMetadata, ReferenceSnapshotEnvelope, ReferenceSnapshotRef, ReferenceSource,
+    References, Result, SessionFact, SessionFactBody, SessionHeader, SessionStore, check, export,
+    invalid,
 };
 use rsi_agent_session_protocol::{
     ModelStreamRecord, ReferenceContentKind, ReferenceRecord, ReferenceSelection,
@@ -217,17 +218,20 @@ fn envelope(
     source: ReferenceSource,
     target: &SessionHeader,
     selection: ReferenceSelection,
-    text: &str,
+    text: Cow<'_, str>,
 ) -> Result<export::ValidatedEnvelope> {
     if text.len() > MAXIMUM_REFERENCE_TEXT_BYTES
         || hex::encode(Sha256::digest(text.as_bytes())) != selection.text_sha256
     {
         return Err(invalid("selected original text mismatch or limit"));
     }
-    let text = text
-        .get(selection.start..selection.end)
-        .ok_or_else(|| invalid("selection must be within the original at UTF-8 boundaries"))?
-        .to_owned();
+    let text = if selection.start == 0 && selection.end == text.len() {
+        text.into_owned()
+    } else {
+        text.get(selection.start..selection.end)
+            .ok_or_else(|| invalid("selection must be within the original at UTF-8 boundaries"))?
+            .to_owned()
+    };
     export::ValidatedEnvelope::new(ReferenceSnapshotEnvelope {
         version: ReferenceSnapshotEnvelope::VERSION,
         metadata: ReferenceMetadata {
@@ -245,24 +249,6 @@ fn envelope(
     })
 }
 
-async fn publish(
-    store: &dyn SessionStore,
-    envelope: export::ValidatedEnvelope,
-    stop: &CancellationToken,
-    capture_id: String,
-) -> Result<(FrozenReference, rsi_agent_store_protocol::PreparedCasObject)> {
-    check(stop)?;
-    let bytes = serde_json::to_vec(&envelope).map_err(invalid)?.into();
-    let object = store.put_cas(bytes).await?;
-    check(stop)?;
-    let reference = envelope.into_frozen(ReferenceSnapshotRef {
-        capture_id,
-        sha256: object.sha256.clone(),
-        byte_len: object.byte_len,
-    })?;
-    Ok((reference, object))
-}
-
 /// Original observed text reread by its product owner after authorization.
 /// This trusted in-process value is never deserialized from a search hit or API input.
 /// The caller owns workspace authorization, epoch/record lookup and pre-body limits.
@@ -278,68 +264,46 @@ pub struct ObservedReferenceText {
     pub selection: ReferenceSelection,
 }
 
+enum Original {
+    Native(Option<(ReferenceSelection, usize)>),
+    Observed(ObservedReferenceText),
+}
+
 impl References {
+    /// Captures a durable source's current bounded suffix for this actual target.
+    pub async fn capture(
+        &self,
+        context: CaptureContext,
+        cancellation: CancellationToken,
+    ) -> Result<FrozenReference> {
+        self.freeze(context, Original::Native(None), cancellation)
+            .await
+    }
+
     /// Rereads one precise native original, even outside the current suffix.
     pub async fn capture_selected(
         &self,
         original_bytes: usize,
-        context: super::CaptureContext,
+        context: CaptureContext,
         selection: ReferenceSelection,
         cancellation: CancellationToken,
     ) -> Result<FrozenReference> {
-        context.check()?;
         selection.validate().map_err(invalid)?;
-        let reservation = self.pending.reserve(context.target().session_id())?;
-        let (reference, object, reservation) = self
-            .run(cancellation, move |store, stop, _| async move {
-                let source = context
-                    .source()
-                    .native()
-                    .ok_or_else(|| invalid("expected a native capture source"))?;
-                let header = store.header(&source.session_id).await?;
-                check(&stop)?;
-                context.check()?;
-                if header.fingerprint() != source.header_sha256
-                    || header.coordinates() != context.coordinates()
-                    || header.protection().is_some()
-                {
-                    return Err(invalid("selected source Header or workspace mismatch"));
-                }
-                let _validation = store.prepare_session(&source.session_id).await?;
-                check(&stop)?;
-                context.check()?;
-                let window = store
-                    .read_fact_window(
-                        &source.session_id,
-                        selection.record.sequence - 1,
-                        1,
-                        MAXIMUM_REFERENCE_SCAN_BYTES,
-                    )
-                    .await?;
-                check(&stop)?;
-                let text = selected_native_text(&window, &selection, original_bytes)?;
-                let envelope =
-                    envelope(context.source().clone(), context.target(), selection, &text)?;
-                context.check()?;
-                let (reference, object) =
-                    publish(&*store, envelope, &stop, reservation.id.clone()).await?;
-                context.check()?;
-                Ok((reference, object, reservation))
-            })
-            .await?;
-        self.pending
-            .publish(&reference.metadata.target.session_id, object, reservation)?;
-        Ok(reference)
+        self.freeze(
+            context,
+            Original::Native(Some((selection, original_bytes))),
+            cancellation,
+        )
+        .await
     }
 
     /// Freezes a trusted observed original without reinterpreting it as native Facts.
     pub async fn capture_observed(
         &self,
         original: ObservedReferenceText,
-        context: super::CaptureContext,
+        context: CaptureContext,
         cancellation: CancellationToken,
     ) -> Result<FrozenReference> {
-        context.check()?;
         if original.source.native().is_some()
             || &original.coordinates != context.coordinates()
             || &original.source != context.source()
@@ -347,24 +311,97 @@ impl References {
             return Err(invalid("observed source kind or workspace mismatch"));
         }
         original.selection.validate().map_err(invalid)?;
-        let envelope = envelope(
-            original.source,
-            context.target(),
-            original.selection,
-            &original.text,
-        )?;
+        self.freeze(context, Original::Observed(original), cancellation)
+            .await
+    }
+
+    async fn freeze(
+        &self,
+        context: CaptureContext,
+        original: Original,
+        cancellation: CancellationToken,
+    ) -> Result<FrozenReference> {
+        context.check()?;
         let reservation = self.pending.reserve(context.target().session_id())?;
-        let (reference, object, reservation) = self
-            .run(cancellation, move |store, stop, _| async move {
+        let (reference, object, reservation, context) = self
+            .run(cancellation, move |store, stop| async move {
+                let _validation;
+                let envelope = match original {
+                    Original::Native(selection) => {
+                        let source = context
+                            .source()
+                            .native()
+                            .ok_or_else(|| invalid("expected a native capture source"))?;
+                        let header = store.header(&source.session_id).await?;
+                        check(&stop)?;
+                        context.check()?;
+                        if header.fingerprint() != source.header_sha256
+                            || header.coordinates() != context.coordinates()
+                            || header.protection().is_some()
+                        {
+                            return Err(invalid("source Header or workspace mismatch"));
+                        }
+                        _validation = store.prepare_session(&source.session_id).await?;
+                        check(&stop)?;
+                        context.check()?;
+                        native_envelope(&*store, &context, &header, selection, &stop).await?
+                    }
+                    Original::Observed(observed) => envelope(
+                        observed.source,
+                        context.target(),
+                        observed.selection,
+                        Cow::Owned(observed.text),
+                    )?,
+                };
+                let bytes = serde_json::to_vec(&envelope).map_err(invalid)?.into();
+                check(&stop)?;
                 context.check()?;
-                let (reference, object) =
-                    publish(&*store, envelope, &stop, reservation.id.clone()).await?;
-                context.check()?;
-                Ok((reference, object, reservation))
+                let object = store.put_cas(bytes).await?;
+                let reference = envelope.into_frozen(ReferenceSnapshotRef {
+                    capture_id: reservation.id.clone(),
+                    sha256: object.sha256.clone(),
+                    byte_len: object.byte_len,
+                })?;
+                Ok((reference, object, reservation, context))
             })
             .await?;
+        context.check()?;
         self.pending
-            .publish(&reference.metadata.target.session_id, object, reservation)?;
+            .publish(context.target().session_id(), object, reservation)?;
         Ok(reference)
+    }
+}
+
+async fn native_envelope(
+    store: &dyn SessionStore,
+    context: &CaptureContext,
+    header: &SessionHeader,
+    selection: Option<(ReferenceSelection, usize)>,
+    stop: &CancellationToken,
+) -> Result<export::ValidatedEnvelope> {
+    if let Some((selection, original_bytes)) = selection {
+        let window = store
+            .read_fact_window(
+                header.session_id(),
+                selection.record.sequence - 1,
+                1,
+                MAXIMUM_REFERENCE_SCAN_BYTES,
+            )
+            .await?;
+        check(stop)?;
+        context.check()?;
+        let text = selected_native_text(&window, &selection, original_bytes)?;
+        envelope(context.source().clone(), context.target(), selection, text)
+    } else {
+        let suffix = store
+            .read_fact_suffix(
+                header.session_id(),
+                MAXIMUM_REFERENCE_SCAN_FACTS,
+                MAXIMUM_REFERENCE_SCAN_BYTES,
+            )
+            .await?;
+        check(stop)?;
+        context.check()?;
+        export::capture(header, context.target(), suffix)
     }
 }

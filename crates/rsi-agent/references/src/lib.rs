@@ -139,16 +139,12 @@ impl References {
     async fn run<T, F, Fut>(&self, cancellation: CancellationToken, operation: F) -> Result<T>
     where
         T: Send + 'static,
-        F: FnOnce(Arc<dyn SessionStore>, CancellationToken, Arc<Mutex<VerifiedEnvelopes>>) -> Fut
-            + Send
-            + 'static,
+        F: FnOnce(Arc<dyn SessionStore>, CancellationToken) -> Fut + Send + 'static,
         Fut: Future<Output = Result<T>> + Send + 'static,
     {
-        let stop = self.stop.child_token();
-        let _cancel = stop.clone().drop_guard();
-        let worker_stop = stop.clone();
+        let worker_stop = self.stop.child_token();
+        let _cancel = worker_stop.clone().drop_guard();
         let store = self.store.clone();
-        let cache = self.cache.clone();
         let task = {
             let _admission = self.admission.lock().expect("reference admission poisoned");
             check(&self.stop)?;
@@ -163,7 +159,7 @@ impl References {
                 check(&worker_stop)?;
                 // Do not race a Store read against cancellation here. A dispatched
                 // read must keep this permit until its actual materialization returns.
-                let result = operation(store, worker_stop.clone(), cache).await;
+                let result = operation(store, worker_stop.clone()).await;
                 check(&worker_stop)?;
                 result
             }))
@@ -174,61 +170,6 @@ impl References {
             () = self.stop.cancelled() => Err(ReferenceError::Cancelled),
             result = deadline.timeout(task) => result.map_err(|_| ReferenceError::Cancelled)?.map_err(|_| ReferenceError::WorkerFailed)?,
         }
-    }
-    /// Captures a durable source's current bounded suffix for this actual target.
-    pub async fn capture(
-        &self,
-        context: CaptureContext,
-        cancellation: CancellationToken,
-    ) -> Result<FrozenReference> {
-        context.check()?;
-        let ReferenceSource::Native { binding } = context.source() else {
-            return Err(invalid("suffix capture requires a native source"));
-        };
-        let binding = binding.clone();
-        let source = binding.session_id.clone();
-        let reservation = self.pending.reserve(context.target().session_id())?;
-        let (reference, object, reservation) = self
-            .run(cancellation, move |store, stop, _cache| async move {
-                let source_header = store.header(&source).await?;
-                check(&stop)?;
-                context.check()?;
-                if source_header.fingerprint() != binding.header_sha256
-                    || source_header.coordinates() != context.coordinates()
-                    || source_header.protection().is_some()
-                {
-                    return Err(invalid("suffix source Header or workspace mismatch"));
-                }
-                let _validation = store.prepare_session(&source).await?;
-                check(&stop)?;
-                context.check()?;
-                let suffix = store
-                    .read_fact_suffix(
-                        &source,
-                        MAXIMUM_REFERENCE_SCAN_FACTS,
-                        MAXIMUM_REFERENCE_SCAN_BYTES,
-                    )
-                    .await?;
-                check(&stop)?;
-                context.check()?;
-                let envelope = export::capture(&source_header, context.target(), suffix)?;
-                let bytes: Arc<[u8]> = serde_json::to_vec(&envelope).map_err(invalid)?.into();
-                check(&stop)?;
-                context.check()?;
-                let object = store.put_cas(bytes).await?;
-                check(&stop)?;
-                context.check()?;
-                let reference = envelope.into_frozen(ReferenceSnapshotRef {
-                    capture_id: reservation.id.clone(),
-                    sha256: object.sha256.clone(),
-                    byte_len: object.byte_len,
-                })?;
-                Ok((reference, object, reservation))
-            })
-            .await?;
-        self.pending
-            .publish(&reference.metadata.target.session_id, object, reservation)?;
-        Ok(reference)
     }
     /// Releases one unsubmitted capture; a recorded canonical reference remains a GC root.
     pub fn release_pending(
@@ -254,7 +195,8 @@ impl References {
         cancellation: CancellationToken,
     ) -> Result<PreparedCasObject> {
         reference.validate().map_err(invalid)?;
-        self.run(cancellation, move |store, stop, cache| async move {
+        let cache = self.cache.clone();
+        self.run(cancellation, move |store, stop| async move {
             load(&*store, &target, &reference, &stop, &cache)
                 .await
                 .map(|(_, publication)| publication)
@@ -273,7 +215,8 @@ impl References {
         rsi_agent_session_protocol::validate_reference_page_bounds(offset, maximum)
             .map_err(invalid)?;
         reference.validate().map_err(invalid)?;
-        self.run(cancellation, move |store, stop, cache| async move {
+        let cache = self.cache.clone();
+        self.run(cancellation, move |store, stop| async move {
             let (envelope, _publication) =
                 load(&*store, &target, &reference, &stop, &cache).await?;
             page(reference, &envelope.text, offset, maximum)
@@ -291,7 +234,8 @@ impl References {
             .recorded_parent(&target)
             .map_err(invalid)?
             .map(str::to_owned);
-        self.run(cancellation, move |store, stop, cache| async move {
+        let cache = self.cache.clone();
+        self.run(cancellation, move |store, stop| async move {
             let recorded_header = if let Some(fingerprint) = parent {
                 let header = store.header(&request.recorded_session_id).await?;
                 check(&stop)?;
