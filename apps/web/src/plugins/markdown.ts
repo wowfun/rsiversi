@@ -59,7 +59,7 @@ function replaceFailedImage(this: HTMLImageElement): void {
   (this.closest(".rsi-md-image-btn") ?? this).replaceWith(label);
 }
 
-function markdownImage(doc: Document, src: string, alt: string): HTMLImageElement {
+function markdownImage(doc: Document, src: string | null, alt: string): HTMLImageElement {
   const img = doc.createElement("img");
   img.className = "rsi-md-image";
   img.alt = alt;
@@ -67,7 +67,7 @@ function markdownImage(doc: Document, src: string, alt: string): HTMLImageElemen
   img.decoding = "async";
   img.referrerPolicy = "no-referrer";
   img.addEventListener("error", replaceFailedImage);
-  img.src = src;
+  if (src) img.src = src;
   return img;
 }
 
@@ -126,6 +126,7 @@ function formula(doc: Document, source: string, raw: string, display: boolean, v
 
 export interface MarkdownFiles {
   readonly root?: string;
+  image?(path:string):Promise<string> | undefined;
   readonly mentions?:ReadonlyMap<string, string | null>;
   open(path: string, line?: number): void;
 }
@@ -158,11 +159,14 @@ function decoded(text: string): string {
   return text.includes("&") && grammarModCache ? grammarModCache.decodeHtmlEntities(text) : text;
 }
 
-function image(doc: Document, token: Tokens.Image, linked: boolean) {
-  const src = sanitizeImageSrc(decoded(token.href));
-  if (!src) return token.raw;
+function image(doc: Document, token: Tokens.Image, linked: boolean, files?:MarkdownFiles) {
+  const href = decoded(token.href);
+  const local = files?.image?.(href);
+  const src = local ? null : sanitizeImageSrc(href);
+  if (!src && !local) return token.raw;
   const alt = decoded(token.text);
   const img = markdownImage(doc, src, alt);
+  if (local) void local.then(url => { img.src = url; }, () => replaceFailedImage.call(img));
   if (token.title) img.title = decoded(token.title);
   if (linked) return img;
   const button = doc.createElement("button");
@@ -400,7 +404,7 @@ function element(doc: Document, token: MarkdownToken, view: Rendering, linked: b
       return button;
     }
     case "link": return link(doc, token, view, previous);
-    case "image": return image(doc, token, linked);
+    case "image": return image(doc, token, linked, view.files);
     case "checkbox": {
       if (previous?.tagName === "INPUT" && (previous as HTMLInputElement).checked === token.checked) return previous;
       const box = doc.createElement("input");
@@ -536,6 +540,11 @@ function content(
     }
     const next = element(doc, token as MarkdownToken, view, linked,
       old as MarkdownToken | undefined, current as HTMLElement);
+    if (token.type === "image" && typeof next !== "string" && !linked &&
+        (!tIdx || tokens[tIdx-1]!.type === "br" || /\n\s*$/.test(tokens[tIdx-1]!.raw)) &&
+        (tIdx+1 === tokens.length || tokens[tIdx+1]!.type === "br" || /^\s*\n/.test(tokens[tIdx+1]!.raw))) {
+      (next as HTMLElement).classList.add("rsi-md-image-line");
+    }
     if (!current) {
       if (!batch && tokens.length - tIdx > 4 && typeof doc.createDocumentFragment === "function") {
         batch = doc.createDocumentFragment();

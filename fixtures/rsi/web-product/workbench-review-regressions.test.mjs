@@ -32836,3 +32836,106 @@ async function checkScheduleDelivery(context, origin, locale) {
     await page.close();
   }
 }
+
+async function conversationFixture(t) {
+  const server=http.createServer((req,res)=>{
+    if(req.url==='/') {
+      res.setHeader('content-type','text/html');
+      return res.end('<!doctype html><link rel="stylesheet" href="/document/assets/workbench.css"><body>');
+    }
+    serveWorkbenchAsset(req.url,res,{});
+  });
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(()=>server.close());
+  const browser=await chromium.launch(launchBrowserOptions());
+  t.after(()=>browser.close());
+  const page=await browser.newPage({viewport:{width:760,height:420}});
+  await page.goto('http://127.0.0.1:'+server.address().port);
+  return page;
+}
+
+test('User bubbles fit the widest rendered line after a resize and release on disposal',async t=>{
+  const page=await conversationFixture(t);
+  const gaps=await page.evaluate(async()=>{
+    const {fitUserBubble}=await import('/document/assets/features/conversation/user-bubble-fit.js');
+    const row=document.createElement('div');
+    row.className='rsi-entry-user';
+    const body=document.createElement('div');
+    body.className='rsi-entry-body';
+    body.style.cssText='display:block;white-space:pre-wrap;font:16px/24px monospace;max-width:none;';
+    body.textContent='Longer first line\nShort';
+    row.append(body);
+    document.body.append(row);
+    const stop=fitUserBubble(body,body.textContent);
+    const range=document.createRange();
+    range.selectNodeContents(body.firstElementChild);
+    async function gap(width) {
+      body.style.width=width+'px';
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      const widest=Math.max(...Array.from(range.getClientRects(),r=>r.right));
+      return body.getBoundingClientRect().right-widest;
+    }
+    const before=await gap(398);
+    const after=await gap(261);
+    stop();
+    return [before,after,await gap(330)];
+  });
+  assert(Math.abs(gaps[0]-16)<1 && Math.abs(gaps[1]-16)<1,JSON.stringify(gaps));
+  assert(Math.abs(gaps[2]-16)>10,JSON.stringify(gaps));
+});
+
+test('Inline plots use the rendering Session, release URLs and cancel stale views',async t=>{
+  const page=await conversationFixture(t);
+  const result=await page.evaluate(async()=>{
+    const {rowImages}=await import('/document/assets/features/conversation/inline-images.js');
+    const {renderSafeMarkdown}=await import('/document/assets/plugins/markdown.js');
+    const calls=[];
+    const flags=[];
+    const mux={
+      async callRaw(op,{target,input},signal) {
+        calls.push({op,target,path:new TextDecoder().decode(Uint8Array.fromHex(input))});
+        flags.push(signal);
+        const canvas=document.createElement("canvas");
+        canvas.width=canvas.height=60;
+        const ctx=canvas.getContext("2d");
+        ctx.fillStyle=target==='main'?'#327bdb':'#d46a37';
+        ctx.fillRect(0,0,60,60);
+        const body=await new Promise(resolve=>canvas.toBlob(resolve));
+        return {jsonText:'"image/png"',binaryBytes:new Uint8Array(await body.arrayBuffer())};
+      },
+    };
+    const dialog=document.createElement('dialog');
+    document.body.append(dialog);
+    dialog.showModal();
+    const hosts=[];
+    const views=[];
+    for(const [id,kind] of [['main','local'],['side','ssh']]) {
+      const host=document.createElement('div');
+      const stop=new AbortController();
+      const resolver=rowImages({mux,targetSessionId:id,coordinates:{location:{kind}},signal:stop.signal});
+      views.push({stop,resolver});
+      dialog.append(host);
+      hosts.push(host);
+      await renderSafeMarkdown(host,'- '+id+'\n  ![plot](./out.png)\n  caption',undefined,{...resolver,open(){}});
+    }
+    const images=hosts.map(host=>host.querySelector('img'));
+    await Promise.all(images.map(async image=>{
+      if (!image.naturalWidth) await new Promise((resolve,reject)=>{
+        image.onload=resolve;
+        image.onerror=()=>reject(Error('Failed to load '+image.alt));
+      });
+      await image.decode();
+    }));
+    const urls=images.map(img=>img.src);
+    views[1].stop.abort();
+    await Promise.resolve();
+    const statuses=await Promise.all(urls.map(url=>fetch(url).then(r=>r.ok,()=>false)));
+    views[0].resolver.dispose();
+    return {calls,statuses,aborted:flags.map(s=>s.aborted),blocks:images.map(img=>!!img.closest('.rsi-md-image-line'))};
+  });
+  assert.deepEqual(result.calls.map(({target,path})=>[target,path]),[['main','./out.png'],['side','./out.png']]);
+  assert(result.calls.every(({op})=>op.endsWith('/files/image/2/read')));
+  assert.deepEqual(result.statuses,[true,false]);
+  assert.deepEqual(result.aborted,[true,true]);
+  assert.deepEqual(result.blocks,[true,true]);
+});

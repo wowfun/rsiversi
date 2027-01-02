@@ -66,6 +66,7 @@ export const WEB_WIRE_CONTRACT_BINDINGS = Object.freeze({
   PLUGIN_HOST_API: 'rsi-plugin-host-api',
   SESSION_API: 'rsi-session-api',
   FILES_API: 'rsi-session-files',
+  MEDIA_API: 'rsi-media-api',
   SESSION_SURFACES_API: 'rsi-session-surfaces-api',
   SETTINGS_API: 'rsi-settings-api',
   UI_API: 'rsi-ui-api',

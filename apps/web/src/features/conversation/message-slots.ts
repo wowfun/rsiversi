@@ -31,6 +31,8 @@ export interface MessageRow {
   gallery?: () => void;
   inlineImages?: ReturnType<typeof mountInlineImages>;
   userContent?: "native" | (() => void);
+  stopFit?:()=>void;
+  imageScope?: ReturnType<typeof import("./inline-images.ts").rowImages>;
   restoreMasks?: () => void;
   extra?: SlotOutletController;
   before?: SlotOutletController;
@@ -59,6 +61,8 @@ function remove(row: MessageRow, key: "extra" | "before") {
 }
 
 export function releaseUser(row: MessageRow) {
+  row.stopFit?.();
+  row.stopFit = undefined;
   const release = row.userContent;
   if (typeof release !== "function") return;
   row.userContent = undefined;
@@ -92,6 +96,8 @@ function releaseNode(row: MessageRow, deferFocus = false): boolean {
 }
 
 export function releaseMessage(row: MessageRow) {
+  row.imageScope?.dispose();
+  row.imageScope = undefined;
   releaseNode(row);
   releaseMarkdown(row);
   row.tool?.setMounted(false);

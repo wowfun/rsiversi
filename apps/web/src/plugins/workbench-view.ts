@@ -1,3 +1,7 @@
+import {fitUserBubble} from "../features/conversation/user-bubble-fit.ts";
+import {rowImages} from "../features/conversation/inline-images.ts";
+import { documentKey } from "../models/document-editor.ts";
+import { allowClose } from "../features/files/code-editor.ts";
 import {createDraftInput} from "../features/composer/draft-editor.ts";
 import type { PluginDestination } from "../kernel/module-loader.ts";
 import { createdTask, scheduleCard } from "../features/conversation/schedule-card.ts";
@@ -306,6 +310,7 @@ export function mountWorkbenchApp(
     }
   }
   const overlayOutlet = doc.createElement("div");
+  shell.dataset.shellOverlay = "";
   const showOverlay = slotList(overlayOutlet, slots, "shell.overlay",
     (item, host) => slots.mountContribution(item, host, `overlay:${item.pluginId}:${item.id}`, undefined, "root"));
   const bottom = singleRootSlot(composition.handles, "shell.bottom", doc.createElement("div"));
@@ -430,6 +435,7 @@ export function mountWorkbenchApp(
   const autocompleteBox = doc.createElement("div");
   autocompleteBox.className = "rsi-autocomplete";
 
+  let expanded = false;
   const promptInput = createDraftInput(doc, slots, composition.handles["conversation.input.reference.icon"]);
   let compositionTarget: EventTarget | null = null;
 
@@ -981,6 +987,7 @@ export function mountWorkbenchApp(
       else next = state.connected && !text && state.activeSessionId === slots.activeSessionId
         ? observations?.plan.getSnapshot() ? "composer.planPrompt" : "session" : "composer.placeholder";
     }
+    if (expanded && !text) setExpanded(false);
     promptInput.toggleAttribute("data-empty", !text && !blocked);
     if (next === guidance) return;
     const changeOutlet = next === "session" || guidance === "session";
@@ -1041,12 +1048,29 @@ export function mountWorkbenchApp(
   if (planSlot) planSlot.show(false);
   else { planOutlet.append(planStrip); planOutlet.hidden = true; }
   const attachments = createAttachmentRow(controller, promptInput, composition.handles["conversation.input.attachments"]);
+  const resizePrompt = doc.createElement("button");
+  resizePrompt.className = "rsi-composer-resize-btn";
+  resizePrompt.type = "button";
+  resizePrompt.hidden = true;
+  function setExpanded(value:boolean) {
+    expanded = value;
+    composerCard.toggleAttribute("data-composer-expanded",value);
+    resizePrompt.title = resizePrompt.ariaLabel = t(value ? "composer.collapse" : "composer.expand");
+    resizePrompt.setAttribute("aria-expanded",String(value));
+    resizePrompt.replaceChildren(icon(doc,value ? "minimize" : "maximize"));
+    promptInput.enterKeyHint = !value && controller.preferences.store.getSnapshot().web.submit_key === "enter" ? "send" : "enter";
+  }
+  resizePrompt.onclick = () => {
+    setExpanded(!expanded);
+    promptInput.focus({preventScroll:true});
+  };
   promptInput.setPrefix(suggestions.tokenBar,quotePreview.quoteStrip);
   composerCard.append(
     controls("conversation.input.overlay", promptInput),
     attachments.element,
     autocompleteBox,
     promptInput,
+    resizePrompt,
     composerControls,
   );
   let draftReview: HTMLButtonElement | undefined;
@@ -1094,6 +1118,11 @@ export function mountWorkbenchApp(
       if (entry.target === transcript) continue;
       if (entry.target === promptInput) {
         promptInput.resize(entry.borderBoxSize[0]!);
+        const canExpand = expanded || entry.contentRect.height >= 3 * parseFloat(getComputedStyle(promptInput).lineHeight);
+        if (resizePrompt.hidden === canExpand) {
+          resizePrompt.hidden = !canExpand;
+          composerCard.toggleAttribute("data-composer-expandable",canExpand);
+        }
         if (entries.length === 1) return;
         continue;
       }
@@ -2801,7 +2830,7 @@ export function mountWorkbenchApp(
 
   const renderSubmission = () => {
     const state = controller.store.getSnapshot();
-    promptInput.enterKeyHint = controller.preferences.store.getSnapshot().web.submit_key === "enter" ? "send" : "enter";
+    promptInput.enterKeyHint = !expanded && controller.preferences.store.getSnapshot().web.submit_key === "enter" ? "send" : "enter";
     stopBtn.hidden = !state.activeSessionRunning;
     updateComposer(state, true);
   };
@@ -2840,6 +2869,7 @@ export function mountWorkbenchApp(
     const state = controller.store.getSnapshot();
     renderArchive(state.activeSummary, state.canArchive);
     renderHint();
+    setExpanded(expanded);
     promptInput.ariaLabel = t("composer.input");
     promptInput.dataset.lineHint = t("composer.lineHint");
     addButton.title = t("composer.actions");
@@ -3077,6 +3107,8 @@ export function mountWorkbenchApp(
         else renderUserContent(body, entry.text, paint);
       }, paths ? pathRuns?.run : undefined);
     }
+    row.stopFit?.();
+    row.stopFit = row.renderedMode === "chat" && !factory ? fitUserBubble(body,entry.text) : undefined;
     if (focused) focusCopy(row);
   }
 
@@ -3092,13 +3124,17 @@ export function mountWorkbenchApp(
     const source = row.displayText ?? row.entry.text;
     const body = row.bodyEl!;
     row.needsMarkdown = false;
+    const view = !(row as TranscriptRow).inherited && !row.entry.imported && controller.primaryView;
+    const bound = view && (source.includes("![") || row.entry.streaming)
+      ? (row.imageScope ??= rowImages(view)) : undefined;
+    const links = bound ? {...markdownFiles,image:bound.image} : markdownFiles;
     if (row.entry.streaming) {
-      row.stream = streamMarkdown(body, copyText, markdownFiles);
+      row.stream = streamMarkdown(body, copyText, links);
       row.stream(source, row.entry.textCursor);
     } else {
       const files = row.closing && source.includes("`")
-        ? {...markdownFiles, mentions:fileMentions(row.closing.files, row.closing.edits, markdownFiles.root)}
-        : markdownFiles;
+        ? {...links, mentions:fileMentions(row.closing.files, row.closing.edits, markdownFiles.root)}
+        : links;
       const pending = renderSafeMarkdown(body, source, copyText, files, "settle");
       if (pending) void pending.then(rendered => {
         if (rendered && row.fences?.body === rendered) row.fences.mount();
@@ -3596,7 +3632,7 @@ export function mountWorkbenchApp(
       foldRevision += 1;
       renderTranscript("fold");
     }, id => ownHistory ? controller.turnResult(id) : undefined, clocks.append, ownHistory ? controller : undefined, ownHistory ? entry => inspectEntry(entry,false) : undefined,
-      ownHistory ? composition.handles["tool.call.annotation"] : undefined);
+      ownHistory ? composition.handles["tool.call.annotation"] : undefined, ownHistory ? () => controller.primaryView : undefined);
 
     const virtualList = createVirtualList<TranscriptItem, "chat" | "trajectory">({
       doc,
@@ -4546,6 +4582,68 @@ export function mountWorkbenchApp(
     if (host) focusInspectorHeader(host);
   }
 
+  const buffers = controller.documents;
+  function tabBuffer(tab:RightDockTab) {
+    const workspace = controller.localSessionWorkspace;
+    if (!workspace || tab.kind !== "document") return;
+    const item = dock.store.getSnapshot().documents.find(item => item.id === tab.id);
+    if (item?.type === "file" && item.textPath) return buffers.get(documentKey(workspace,item.textPath));
+  }
+  function guardTabs(tabs:readonly RightDockTab[], close:()=>void) {
+    const entries = tabs.flatMap(tab => tabBuffer(tab) ?? []);
+    if (!entries.length) return close();
+    const owner = controller.store.getSnapshot().activeSessionId;
+    void allowClose(doc,buffers,entries).then(ok => {
+      if (ok && owner === controller.store.getSnapshot().activeSessionId && shell.isConnected) close();
+    });
+  }
+  const stopGuard = controller.registerBeforeSessionDeleteGuard(session =>
+    allowClose(doc,buffers,buffers.dirty.filter(buffer => buffer.target === session),false));
+  let recovered:HTMLElement|undefined;
+  function recoverEdits() {
+    const files = buffers.dirty.filter(b => b.retired);
+    if (!files.length) {
+      recovered?.remove();
+      recovered = undefined;
+      return;
+    }
+    if (!recovered) {
+      recovered = doc.createElement("aside");
+      recovered.className = "rsi-archive-notice rsi-recovered-edits";
+      recovered.setAttribute("aria-label",t("edit.retired"));
+      shell.append(recovered);
+    }
+    const heading = doc.createElement("span");
+    heading.setAttribute("role","status");
+    heading.textContent = t("edit.retired");
+    recovered.replaceChildren(heading);
+    for (const file of files) {
+      const row = doc.createElement("details");
+      const name = doc.createElement("summary");
+      name.textContent = file.path;
+      const area = doc.createElement("textarea");
+      area.readOnly = true;
+      area.setAttribute("aria-label",file.path);
+      row.ontoggle = () => { area.value = row.open ? file.text : ""; };
+      const discard = doc.createElement("button");
+      discard.type = "button";
+      discard.className = "rsi-btn-ghost";
+      discard.textContent = t("edit.discard");
+      discard.onclick = () => buffers.release(file);
+      row.append(name,area,copyButton(doc,"source",() => file.text,copyText),discard);
+      recovered.append(row);
+    }
+  }
+  const preventLoss = (event: BeforeUnloadEvent) => { event.preventDefault(); event.returnValue = true; };
+  const syncDirty = () => {
+    recoverEdits();
+    const layout = dock.store.getSnapshot();
+    dockTabs?.update(layout);
+    secondaryHeader?.update(layout);
+    if (buffers.dirty.length) window.addEventListener("beforeunload",preventLoss);
+    else window.removeEventListener("beforeunload",preventLoss);
+  };
+  const stopDirty = buffers.subscribe(syncDirty);
   function closeInspectorTab(tab: RightDockTab) {
     if (tab.kind === "terminal") {
       void controller.closeTerminalTab(tab.id);
@@ -4555,7 +4653,7 @@ export function mountWorkbenchApp(
       sideChat.close(tab.id);
       return;
     }
-    dock.closeTab(tab);
+    guardTabs([tab], () => dock.closeTab(tab));
   }
 
   function toggleWebBrowserFeature() {
@@ -4687,8 +4785,13 @@ export function mountWorkbenchApp(
       select: (tab, keyboard) => selectInspectorTab(tab, keyboard),
       terminal:terminalTitle, renameTerminal:(key,title) => void controller.renameTerminalTab(key,title),
       close: closeInspectorTab,
+      dirty:tab => !!tabBuffer(tab)?.dirty,
       closePeers(tab,scope) {
-        for (const key of dock.closePeerTabs(tab,scope)) void controller.closeTerminalTab(key);
+        const layout = dock.store.getSnapshot();
+        const index = layout.openTabs.indexOf(tab);
+        guardTabs(layout.openTabs.filter((item,i) => (scope === "right" ? i > index : i !== index) && item !== layout.secondaryTab && !layout.floating.some(f => f.tab === item)), () => {
+          for (const key of dock.closePeerTabs(tab,scope)) void controller.closeTerminalTab(key);
+        });
       },
       pinGuide: dock.pinGuide, splitWith:tab => moveInspectorTab(tab, dock.openInSplit), drag:dragDockTab,
     });
@@ -4754,6 +4857,7 @@ export function mountWorkbenchApp(
   }
 
   let secondaryHeader: ReturnType<typeof buildDockHeader> | undefined;
+  if (buffers.dirty.length) syncDirty();
   const splitSize = createSplitDivider(rightAside,dock.setSplitRatio,inspectorDrag.bind);
   rightAside.addEventListener("keydown", event => {
     if (event.isComposing || event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) ||
@@ -5696,6 +5800,7 @@ export function mountWorkbenchApp(
       fileTransfers.cancel();
       composerCard.querySelector(".rsi-feedback-toast")?.remove();
     }
+    if (expanded && (sessionChanged || !next.draft.text)) setExpanded(false);
     if (next.draft !== prevModel.draft || (sessionChanged && prevModel.activeSessionId)) clearCommandView();
     if ((sessionChanged || next.draft !== prevModel.draft) && modelMenu.matches(":popover-open")) {
       modelMenu.hidePopover();
@@ -6148,7 +6253,7 @@ export function mountWorkbenchApp(
               void bridge.invoke({kind:"close_window"});
               return;
             }
-            dock.closeTab(tab);
+            closeInspectorTab(tab);
             focusAfterTabRemoval();
           },
         });
@@ -6520,7 +6625,7 @@ export function mountWorkbenchApp(
         }
       }
       if (target === promptInput && ev.key === "Enter" && !ev.shiftKey && !ev.altKey && !ev.ctrlKey &&
-          !ev.metaKey && controller.preferences.store.getSnapshot().web.submit_key === "enter") {
+          !ev.metaKey && !expanded && controller.preferences.store.getSnapshot().web.submit_key === "enter") {
         ev.preventDefault();
         submitPrompt(false);
         return;
@@ -6575,6 +6680,10 @@ export function mountWorkbenchApp(
     openSettings,
     openPlugins,
     dispose() {
+      stopDirty();
+      recovered?.remove();
+      stopGuard();
+      window.removeEventListener("beforeunload",preventLoss);
       service.dispose();
       clearTimeout(railSlideTimer);
       doc.title = t("app.title");

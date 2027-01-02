@@ -129,7 +129,7 @@ function record(value: unknown): Record<string, unknown> | undefined {
     ? value as Record<string, unknown> : undefined;
 }
 
-type RecordedImage = {id:string; mime:string; width:number; height:number; bytes:number};
+import {inlineImages,recordedImages,type RecordedImage} from "./inline-images.ts";
 
 /** Build a settled result on disclosure. All content comes from the recorded call. */
 export function renderToolOutput(
@@ -158,12 +158,7 @@ export function renderToolOutput(
     return el;
   };
   const content = result?.content;
-  let images: RecordedImage[] | undefined;
-  if (Array.isArray(content)) {
-    for (const block of content) {
-      if (block?.type === "image" && block.media) (images ??= []).push(block.media);
-    }
-  }
+  const images = recordedImages(result);
   const recordedText = () => {
     if (!Array.isArray(content)) return "";
     let output: string | undefined;
@@ -667,7 +662,10 @@ export function createToolDisclosure(
   element.append(summary);
   const seat = sourceTitle ? undefined : toolSeat(doc,entry,summary,annotation,phase ? undefined : onInspect);
   const inspect = seat?.button;
-  const root = seat ? doc.createElement("div") : element;
+  const thumbnails = view && recordedImages(entry.toolResult);
+  let disposeImages:(()=>void) | undefined;
+  const root = seat || thumbnails ? doc.createElement("div") : element;
+  if (!seat && thumbnails) root.append(element);
   if (seat) {
     root.className = "rsi-disclosure-header";
     summary.className = "rsi-disclosure-row";
@@ -692,6 +690,8 @@ export function createToolDisclosure(
   }
 
   function sync() {
+    if (thumbnails && view && mounted && !element.open) disposeImages ??= inlineImages(root,view,thumbnails);
+    else if (disposeImages) { disposeImages(); disposeImages = undefined; }
     if (inspect) {
       const parent = element.open ? element : seat!.element;
       if (inspect.parentNode !== parent) parent.append(inspect);

@@ -1,3 +1,5 @@
+import {fitUserBubble} from "./user-bubble-fit.ts";
+import {rowImages} from "./inline-images.ts";
 import type { ChatDockTab, createDockStore } from "../../kernel/dockkit.ts";
 import { t } from "../../kernel/i18n.ts";
 import type { SlotAuthorityHandle, SlotRegistry } from "../../kernel/slots.ts";
@@ -384,6 +386,7 @@ function mountHistory(
   let previous: ReturnType<typeof view.store.getSnapshot> | undefined;
   type ChatRow = {entry?:ConversationEntry; row:HTMLElement; tail?:TurnTail; outcome?:HTMLElement; failure?:HTMLElement};
   let rows = new Map<string, ChatRow>();
+  const releaseRows = new Map<HTMLElement,()=>void>();
   let stopImages: (() => void) | undefined;
 
   function releaseImages(expired: ReadonlySet<string>) {
@@ -419,8 +422,15 @@ function mountHistory(
       }
       const content = doc.createElement("div");
       content.className = "rsi-entry-body";
-      if (entry.role === "user") renderUser(content, entry.text);
-      else renderSafeMarkdown(content, entry.text);
+      if (entry.role === "user") {
+        renderUser(content,entry.text);
+        const stop = fitUserBubble(content,entry.text);
+        if (stop) releaseRows.set(row,stop);
+      } else if (!inherited && !entry.imported && entry.text.includes("![")) {
+        const images = rowImages(view);
+        releaseRows.set(row,images.dispose);
+        renderSafeMarkdown(content,entry.text,copy,{image:images.image,open:()=>{}});
+      } else renderSafeMarkdown(content, entry.text);
       let gallery: HTMLElement | undefined;
       for (const file of entry.files ?? []) {
         const url = controller.getAttachmentPreviewUrl(file.id);
@@ -534,6 +544,8 @@ function mountHistory(
       conceal(row);
       tools.get(row)?.setMounted(false);
       tools.delete(row);
+      releaseRows.get(row)?.();
+      releaseRows.delete(row);
       row.remove();
     }
     // Remove retired steps before placing rows so unchanged replies keep their selections.
@@ -733,6 +745,7 @@ function mountHistory(
     cards.dispose();
     mountPending(false);
     for (const tool of tools.values()) tool.setMounted(false);
+    for (const release of releaseRows.values()) release();
     statistics.dispose();
     conceal();
     release();

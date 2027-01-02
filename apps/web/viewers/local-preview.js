@@ -863,7 +863,7 @@ export function createLocalPreviewRenderer(hostElement, options) {
       } else if ((ext === "diff" || ext === "patch") && bytes.length && payload.renderPatch) {
         activeCleanups.push(payload.renderPatch(hostElement,new TextDecoder().decode(bytes),name));
       } else {
-        mountCode(new TextDecoder().decode(bytes), name, strings, line, restore);
+        mountCode(payload.codeText ?? new TextDecoder().decode(bytes), name, strings, line, restore);
       }
     };
   }

@@ -5150,7 +5150,7 @@ rsi-code-block pre::highlight(rsi-md-del), rsi-code-block code::highlight(rsi-md
   width: fit-content;
   margin-inline-start: auto;
   padding: 10px 16px;
-  border-radius: var(--rsi-radius-xl);
+  border-radius: calc(19px * var(--rsi-corner-radius-scale, 1));
   line-height: calc(22px + var(--rsi-content-font-delta, 0px));
   background: var(--rsi-bubble);
 }
@@ -5730,6 +5730,7 @@ form.rsi-interaction-card[data-question-id] .rsi-btn-primary:disabled {
 }
 
 .rsi-composer {
+  position: relative;
   container-type: inline-size;
   align-self: center;
   width: var(--rsi-column-width);
@@ -16093,3 +16094,96 @@ dialog.rsi-image-lightbox::backdrop {
 .rsi-edit-folders button, .rsi-main-folder { padding: 4px 7px; font-size: 12px; border-radius: var(--rsi-radius-sm); }
 .rsi-main-folder { color: var(--rsi-accent-ink); background: color-mix(in srgb, var(--rsi-accent) 10%, transparent); }
 .rsi-edit-workspace .rsi-add-folder { gap: 6px; margin-inline-start: -6px; color: var(--rsi-accent-ink); }
+
+.rsi-archive-confirm[open] {
+  display: flex;
+  flex-direction: column;
+  max-height: min(80dvh, 720px);
+  & .rsi-archive-content { overflow: auto; min-height: 0; overscroll-behavior: contain; }
+  & > [role="alert"] { max-height: 20dvh; overflow: auto; }
+  & > [role="alert"]:empty { display: none; }
+  & > div { flex: none; padding-top: 12px; }
+}
+.rsi-dock-tab-dirty-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--rsi-accent-ink);
+}
+.rsi-code-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  & > div:first-child {
+    display: flex; align-items: center; flex-wrap: wrap; padding: 6px 10px; gap: 6px;
+    background: var(--rsi-surface-muted);
+    & span { flex: 1; font-size: 12px; color: var(--rsi-text-muted); }
+    & button { min-height: 30px; padding: 4px 10px; }
+  }
+  & .rsi-state-dot { margin-inline-end: 5px; }
+  & > div:last-child { position: relative; min-height: 0; flex: 1; }
+  & :is(textarea, pre) {
+    position: absolute; inset: 0; width: 100%; height: 100%; box-sizing: border-box;
+    margin: 0; padding: 12px; border: none; resize: none; font: var(--rsi-code-block-font);
+    tab-size: 4; white-space: pre; overflow: auto; overflow-wrap: normal; background: transparent; color: var(--rsi-text);
+  }
+  & pre { pointer-events: none; }
+  & textarea:focus-visible { outline-offset: -2px; }
+  & textarea.is-colored { color: transparent; caret-color: var(--rsi-text); }
+  & textarea::selection { background: color-mix(in srgb,var(--rsi-accent-ink) 26%,transparent); }
+}
+@media (forced-colors:active) {
+  .rsi-code-editor pre { display:none; }
+  .rsi-code-editor textarea.is-colored { color: CanvasText; }
+}
+
+.rsi-composer-resize-btn:not([hidden]) {
+  position: absolute;
+  inset: 8px 8px auto auto;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: var(--rsi-radius-md);
+  background: var(--rsi-surface-layer-2);
+  color: var(--rsi-text-muted);
+  cursor: pointer;
+}
+.rsi-composer-resize-btn:hover { background: var(--rsi-active-bg); }
+.rsi-composer[data-composer-expandable] .rsi-composer-input { padding-inline-end: 36px; }
+.rsi-composer[data-composer-expanded] .rsi-composer-input {
+  min-height: min(56dvh, 680px);
+  max-height: min(56dvh, 680px);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rsi-composer-input { transition: min-height 260ms ease, max-height 260ms ease; }
+}
+.rsi-entry-user .rsi-entry-body:has(> .rsi-bubble-lines) {
+  padding: 0 !important;
+  background: transparent !important;
+  overflow: clip;
+}
+.rsi-bubble-lines {
+  border-radius: inherit;
+  corner-shape: inherit;
+  padding: 10px 16px;
+  background: var(--rsi-bubble);
+}
+.rsi-md-image-line {
+  display: block;
+  width: fit-content;
+  margin-block: 8px;
+  line-height: 0;
+}
+.rsi-md-image-line .rsi-md-image, img.rsi-md-image-line { max-width: min(640px, 100%); max-height: 360px; }
+p:has(> .rsi-md-image-line) { margin-block: 16px; }
+.rsi-program-desc-seat {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  max-height: 50px;
+  overflow: clip;
+}

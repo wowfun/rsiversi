@@ -5597,3 +5597,17 @@ user-assigned name. Keep the identifier suffix
 for disambiguation. Changes to connection details preserve focus, confirmation
 and the pairing dialog while an owner is making a decision. A browser
 description is a device hint and cannot grant access.
+
+## Conversation and file controls
+
+Long archive confirmations scroll the list within 80% of the viewport, up to
+720px. The outcome and actions remain visible. After three lines the composer
+offers expansion. Enter inserts a newline while expanded. Collapse restores
+the normal send shortcut. Replacing a selection during composition treats
+each selected attachment as a unit. User messages fit their widest line with
+a 19px corner radius.
+
+The code preview offers Edit for complete writable local UTF-8 files. Save
+replaces Copy while editing. The tab marks unsaved text with a six-pixel dot
+and an accessible label. Disk changes require an explicit overwrite choice.
+An unsaved file keeps its text on permission loss and prompts before closing.

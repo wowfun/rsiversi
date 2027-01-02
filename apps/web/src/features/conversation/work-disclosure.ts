@@ -1,5 +1,6 @@
 import { localeStore, t, type LocaleCode } from "../../kernel/i18n.ts";
-import type { ConversationEntry } from "../../models/session-store.ts";
+import {inlineImages,recordedImages} from "./inline-images.ts";
+import type { ConversationEntry,SessionViewController } from "../../models/session-store.ts";
 import type { TurnUsagePart } from "../../models/usage.ts";
 import type { AppendClock } from "../../plugins/message-clock.ts";
 import { icon } from "../../primitives/icon.ts";
@@ -60,13 +61,15 @@ export function workDisclosures(
   reader: NoticeReader | undefined,
   inspect?: (entry: ConversationEntry) => void,
   annotation?:SlotAuthorityHandle,
+  current?:()=>SessionViewController | undefined,
 ) {
   const programs = new WeakMap<HTMLElement, {
-    entry: ConversationEntry; locale: LocaleCode; seat: ReturnType<typeof toolSeat>;
+    disposeImages?:()=>void; entry: ConversationEntry; locale: LocaleCode; seat: ReturnType<typeof toolSeat>;
   }>();
   function release(el:HTMLElement) {
     const record = programs.get(el);
     if (!record) return;
+    record.disposeImages?.();
     record.seat?.setMounted(false);
     record.seat?.element.remove();
     programs.delete(el);
@@ -153,7 +156,7 @@ export function workDisclosures(
           sep.className = "rsi-process-sep";
           sep.setAttribute("aria-hidden","true");
           const detail = doc.createElement("bdi");
-          detail.className = "rsi-process-summary";
+          detail.className = "rsi-process-summary rsi-program-desc-seat";
           detail.textContent = description;
           labelEl.after(sep,detail);
           last = detail;
@@ -178,7 +181,17 @@ export function workDisclosures(
             seat.setMounted(true);
           }
         }
+        previous?.disposeImages?.();
         programs.set(el, {entry, locale, seat});
+      }
+      const record = programs.get(el)!;
+      if (item.expanded) {
+        record.disposeImages?.();
+        record.disposeImages = undefined;
+      } else if (!record.disposeImages) {
+        const images = recordedImages(entry.toolResult);
+        const view = images && current?.();
+        if (view && images) record.disposeImages = inlineImages(el,view,images);
       }
     }
     if (limit) {

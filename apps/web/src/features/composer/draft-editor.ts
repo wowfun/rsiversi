@@ -124,7 +124,6 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
   const mounts = new Map<HTMLElement,SlotOutletController>();
   const history = new DraftHistory();
   let composing = false;
-  let compositionRange: {start:number;end:number} | undefined;
 
   input.selection = () => {
     const {start,end} = project(input,doc.getSelection());
@@ -153,7 +152,7 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
     const rewrap = size.inlineSize !== before.inlineSize;
     if ((!rewrap && size.blockSize >= before.blockSize) || doc.activeElement !== input) return;
     const selection = doc.getSelection();
-    if (selection?.isCollapsed && input.contains(selection.anchorNode)) {
+    if (selection && input.contains(selection.focusNode)) {
       revealSelection(selection,false,rewrap ? undefined : before.blockSize);
     }
   };
@@ -164,9 +163,13 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
       input.scrollTop = input.scrollHeight;
       return;
     }
-    let rect = selection.getRangeAt(0).getBoundingClientRect();
-    // On an empty line Chromium exposes the line's box on the anchor alone.
-    if (!rect.height && selection.anchorNode instanceof Element) rect = selection.anchorNode.getBoundingClientRect();
+    const focus = selection.focusNode;
+    if (!focus) return;
+    const point = doc.createRange();
+    point.setStart(focus,selection.focusOffset);
+    point.collapse(true);
+    let rect = point.getBoundingClientRect();
+    if (!rect.height && focus instanceof Element) rect = focus.getBoundingClientRect();
     const bounds = input.getBoundingClientRect();
     // Without rewrapping, an already hidden caret means the user scrolled away.
     if (previousHeight !== undefined && (rect.top < bounds.top || rect.top >= bounds.top + previousHeight)) return;
@@ -223,7 +226,7 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
   }
   Object.defineProperty(input,"value",{
     get:() => plainText() ?? project(input).text,
-    set(value:string) { history.clear(); compositionRange = undefined; setText(value); },
+    set(value:string) { history.clear(); setText(value); },
   });
   input.setSelectionRange = select;
   input.setPrefix = (...items) => {
@@ -350,16 +353,6 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
     const kind = event.type === "compositionend" ? event.type : (event as InputEvent).inputType;
     if (kind) {
       edit.caret ??= input.selection();
-      if (kind === "compositionend" && compositionRange) {
-        const {start,end} = compositionRange;
-        compositionRange = undefined;
-        // Firefox can commit before a newline when replacing the last line.
-        if (event.data && edit.caret.start !== start + event.data.length) {
-          history.record(before,start,end,event.data.length);
-          setText(before.slice(0,start)+event.data+before.slice(end),start+event.data.length);
-          return input.readEdit();
-        }
-      }
       history.input(before,edit.text,edit.caret.start,kind,event.data,event.timeStamp);
     }
     return edit;
@@ -418,7 +411,15 @@ export function createDraftInput(doc: Document, slots:SlotRegistry, icons?:SlotA
   });
   input.addEventListener("compositionstart", () => {
     composing = true;
-    compositionRange = doc.getSelection()?.isCollapsed ? undefined : input.selection();
+    const selection = doc.getSelection();
+    if (!selection || selection.isCollapsed) return;
+    // Native IME replacement must see a continuous text range, including the raw chip text.
+    const spans:Span[] = [];
+    const {text,start,end} = project(input,selection,{spans});
+    if (spans.some(s => s.start < end && start < s.end && (s.node as HTMLElement).dataset?.mention)) {
+      setText(text,start);
+      select(start,end);
+    }
   });
   input.addEventListener("compositionend", () => { composing=false; });
   input.addEventListener("copy",copy);

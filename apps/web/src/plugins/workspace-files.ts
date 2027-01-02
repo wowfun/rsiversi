@@ -1,3 +1,5 @@
+import { documentKey, type DocumentBuffer } from "../models/document-editor.ts";
+import { allowClose, editorNotice, mountCodeEditor } from "../features/files/code-editor.ts";
 import { createBoundedPreviewTask, type WorkspaceFileSelection } from "../kernel/dockkit.ts";
 import { buildSearchTree, matchSpans, type SearchLevel } from "../features/files/file-search.ts";
 import { searchSettings } from "../features/files/search-settings.ts";
@@ -303,6 +305,46 @@ export function mountWorkspaceFiles(
     path.append(directory, label);
     heading.append(path);
   } else heading.append(label);
+  const workspace = controller.localSessionWorkspace;
+  const registry = controller.documents;
+  const key = workspace && textPath ? documentKey(workspace,textPath) : undefined;
+  let editor:ReturnType<typeof mountCodeEditor> | undefined;
+  const currentBuffer = () => key ? registry.get(key) : undefined;
+  const edit = button(t("edit.open"));
+  edit.dataset.codeViewerEdit = "";
+  edit.hidden = true;
+  let editable:PreviewRead|undefined;
+  function syncEditor() {
+    edit.hidden = !!editor || !editable || !permission.getSnapshot() || !!mutationBlock();
+    editor?.update();
+    if (mux.connected) currentBuffer()?.watch();
+  }
+  const stopPermission = permission.subscribe(syncEditor);
+  function closeWhenReady(done:()=>void) {
+    const buffer = currentBuffer();
+    if (!buffer) return done();
+    void allowClose(doc,registry,[buffer]).then(allowed => {
+      if (allowed && !lifetime.signal.aborted) done();
+    });
+  }
+  function enter(buffer:DocumentBuffer) {
+    releaseReader();
+    teardownInlineView();
+    editable = undefined;
+    editor = mountCodeEditor(viewer,buffer,() => buffer.target !== target || !!mutationBlock() || !permission.getSnapshot(),() => closeWhenReady(() => {
+      editor?.dispose();
+      editor = undefined;
+      void open(true);
+    }));
+    syncEditor();
+    revealActions();
+  }
+  edit.onclick = () => {
+    if (!textPath || !workspace || !editable?.version || mutationBlock()) return;
+    try {
+      enter(registry.open(workspace,target,textPath,selected!.path,{bytes:editable.bytes,version:editable.version},files));
+    } catch (error) { editorNotice(doc,error); }
+  };
   const previewActionsBtn = button(t("files.actions"), "more");
   previewActionsBtn.dataset.fileActionTrigger = "preview";
   previewActionsBtn.setAttribute("aria-haspopup", "menu");
@@ -310,7 +352,7 @@ export function mountWorkspaceFiles(
   toggle.setAttribute("aria-controls", tree.id);
   toggle.setAttribute("aria-expanded", "false");
   let openInApp: ReturnType<LocalLauncher["button"]> | undefined;
-  toolbar.append(heading, toggle, back);
+  toolbar.append(heading, edit, toggle, back);
   preview.prepend(toolbar);
 
   function revealActions(target: HTMLElement | null = toolbar) {
@@ -470,13 +512,13 @@ export function mountWorkspaceFiles(
     if (tree.hidden) showNavigator().focusSelection();
     else hideNavigator();
   }, listeners);
-  back.addEventListener("click", () => selectFile(), listeners);
+  back.addEventListener("click", () => closeWhenReady(() => selectFile()), listeners);
 
   async function readPreview({path}: WorkspaceFileSelection, controls: ReturnType<typeof mountDocument>, signal: AbortSignal): Promise<Preview> {
     const {format, image} = controls;
     const opening = observePreview(signal);
     const file = retained && !(retained instanceof Blob) ? retained
-      : files.readDisplay(path, format ? "body" : image ? "image" : "document", signal, opening);
+      : files.readDisplay(path, format || (key && controls.kind === "code") ? "body" : image ? "image" : "document", signal, opening);
     const [reply,parser] = format === "xls"
       ? await Promise.all([file,loadLegacyParser(t("files.parserUnavailable"))])
       : [await file];
@@ -500,6 +542,14 @@ export function mountWorkspaceFiles(
     const {name,line,textPath} = selected;
     const controls = documentView!;
     const {kind,format} = controls;
+    let codeText:string | undefined;
+    if (key && kind === "code" && reply.version && !reply.changing && !reply.bytes.includes(0)) {
+      try {
+        codeText = new TextDecoder("utf-8",{fatal:true}).decode(reply.bytes);
+        editable = reply;
+      } catch { editable = undefined; }
+    }
+    syncEditor();
     const packed = kind === "markdown" || kind === "html"
       ? packDocument(doc,kind,textPath,reply.bytes,fileBytes,signal)
       : undefined;
@@ -523,7 +573,7 @@ export function mountWorkspaceFiles(
       inline.suspended = undefined;
       host.title = name;
       host.hidden = false;
-      const image = renderer.render({...reply,name,line,locale,format,markdown:packed?.markdown,renderPatch,layoutSession,restore});
+      const image = renderer.render({...reply,name,line,locale,format,codeText,markdown:packed?.markdown,renderPatch,layoutSession,restore});
       host.dataset.previewName = name;
       if (format === "pdf" || format === "xlsx") retained = undefined;
       else if (image && retained) retained = image;
@@ -568,6 +618,9 @@ export function mountWorkspaceFiles(
   }
 
   const open = async (forceReload = false) => {
+    if (editor) return;
+    const existing = currentBuffer();
+    if (existing) return enter(existing);
     const {line} = selected;
 
     if (!forceReload && (documentView?.covered || reader?.state === "reading" || (reader?.state === "displayed" && previewWatch))) {
@@ -579,6 +632,8 @@ export function mountWorkspaceFiles(
       return;
     }
     reader?.abort();
+    editable = undefined;
+    edit.hidden = true;
     if (forceReload) retained = undefined;
     const controls = documentView ??= mountDocument(handles,selected,toolbar,previewStatus,viewer,
       () => void open(true),
@@ -1203,6 +1258,7 @@ export function mountWorkspaceFiles(
   });
 
   function syncFiles() {
+    syncEditor();
     syncNavigator();
     if (!controller.store.getSnapshot().connected) return;
     openInApp?.refresh();
@@ -1258,6 +1314,8 @@ export function mountWorkspaceFiles(
     },
     focusFiles,
     dispose() {
+      editor?.dispose();
+      stopPermission();
       documentView?.dispose();
       disposeNavigator();
       reader = undefined;

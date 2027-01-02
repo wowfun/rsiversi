@@ -372,6 +372,7 @@ export function createInspectorTabs(
   actions: {
     select(tab: RightDockTab, keyboard: boolean): void;
     close(tab: RightDockTab): void;
+    dirty?(tab:RightDockTab):boolean;
     terminal(key:string): {title:string; badge?:string};
     renameTerminal(key:string, title:string): void;
     closePeers(tab: RightDockTab, scope:"others"|"right"): void;
@@ -641,6 +642,18 @@ export function createInspectorTabs(
         if (titleChanged || closeChanged) ensureCloseButton(row, title, closable);
       }
 
+      if (tab.kind === "document") {
+        const dirty = !!actions.dirty?.(tab);
+        const dot = row.chip.querySelector(".rsi-dock-tab-dirty-dot");
+        if (dirty !== !!dot || titleChanged) {
+          row.chip.setAttribute("aria-label",dirty ? title + ", " + t("dock.unsavedTab") : title);
+          if (dirty && !dot) {
+            const mark = doc.createElement("span");
+            mark.className = "rsi-dock-tab-dirty-dot";
+            row.chip.prepend(mark);
+          } else if (!dirty) dot?.remove();
+        }
+      }
       chips.add(row.chip);
     }
 

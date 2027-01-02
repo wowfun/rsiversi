@@ -1381,3 +1381,13 @@ follow the Host's clock order. The earliest eligible delivery wins, including
 its delivery interval. At equal deadlines the Session's own task takes
 precedence over one reusing the Session from a Workspace. A task link includes
 its owning conversation identity for Session-local request IDs.
+
+The in-memory editor registry belongs to one workbench controller. It keys
+documents by execution target, workspace and normalized path. At most eight
+dirty buffers and eight editing watches survive tab disposal. Clean unmounted
+documents give way first at 64 MiB of retained data, then undo histories on
+other clean editors. A mounted editor keeps its text. Undo history trims oldest
+patches at 8 MiB per document. Oversized edits can clear history. No document
+or composer expansion state is written to browser storage. Saves use the
+version from the same complete file read as the original bytes. A newer
+revision stays dirty during a save. A retired owner can no longer write.

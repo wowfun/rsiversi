@@ -1548,3 +1548,18 @@ a child-first single-use `(instanceId, nonce)` handshake:
    Long paths wrap in the prompt. Its buttons have a minimum touch target
    of 44 px on coarse pointers. When the focused choice disappears, focus
    stays on the named surface in the parent document.
+
+## Source editing and conversation images
+
+The native textarea owns selection and IME. Save stays disabled during
+composition so provisional text cannot be submitted. The code preview uses
+the text decoded for edit eligibility. Its syntax overlay shares the
+preview highlighter. The application model owns edits across view eviction.
+It anchors a UTF-16 splice to the pre-edit selection and keeps per-break
+LF, CRLF and CR plus the original BOM. Inserted breaks use CRLF when it
+outnumbers LF and LF otherwise. Undo and redo include the removed separators.
+
+A chat image resolves using the row's own Session and execution location.
+Disposal cancels outstanding reads and releases object URLs. Images on
+their own line may occupy up to 640 by 360 pixels with a separate caption.
+Collapsed Tool results may show local Media thumbnails.

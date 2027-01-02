@@ -255,6 +255,7 @@ export function webRequirements() {
     'crates/rsi/plugin-host-api',
     'crates/rsi/session-api',
     'crates/rsi/session-files',
+    'crates/rsi-media/api',
     'crates/rsi/session-surfaces-api',
     'crates/rsi/ui-api',
     'crates/rsi/web-assets-api',

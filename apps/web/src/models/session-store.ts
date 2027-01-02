@@ -1,3 +1,4 @@
+import { DocumentBufferRegistry } from "./document-editor.ts";
 import type { ScheduleMark } from "./schedule.ts";
 import { joinRequests, requestStage, type ModelRequest, type RequestEvidencePage, type RequestSection } from "./model-requests.ts";
 export type { ModelRequest, RequestEvidencePage, RequestSection } from "./model-requests.ts";
@@ -1443,6 +1444,7 @@ interface PrimaryEvents {
 /** A view never follows changes to the workbench's main selection. */
 export class SessionViewController {
   readonly targetSessionId:string;
+  coordinates?:WorkspaceCoordinates;
   readonly parentSessionId?:string;
   readonly store: SessionViewStore;
   readonly usage:TurnUsageWindow;
@@ -1549,6 +1551,7 @@ export class SessionViewController {
 
   acceptPage(page:HistoryPageSnapshot, running = page.running) {
     this.usage.include(page.turnUsage);
+    this.coordinates = page.coordinates;
     this.isRoot = page.isRoot;
     this.earlierTurns = page.earlierTurns;
     this.factSeq = page.durableSeq;
@@ -2088,6 +2091,16 @@ function isNewerDirectoryRevision(next: string, current?: string | null) {
 }
 
 export class WorkbenchController {
+  readonly documents = new DocumentBufferRegistry();
+  readonly #deleteGuards = new Set<(session:string)=>Promise<boolean>>();
+  registerBeforeSessionDeleteGuard(guard:(session:string)=>Promise<boolean>) {
+    this.#deleteGuards.add(guard);
+    return () => this.#deleteGuards.delete(guard);
+  }
+  async beforeSessionDelete(session:string) {
+    for (const guard of this.#deleteGuards) if (!await guard(session)) return false;
+    return true;
+  }
   readonly mux: MuxClient;
   readonly questionDrafts: ReturnType<typeof questionDrafts>;
   readonly setup: SetupController;
@@ -5697,6 +5710,7 @@ export class WorkbenchController {
   }
 
   dispose(): void {
+    this.documents.dispose();
     this.#disposed = true;
     if (this.#waitingUploads) {
       for (const resume of this.#waitingUploads.values()) resume(false);

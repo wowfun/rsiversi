@@ -15,6 +15,7 @@ export const NAVIGATION_API = "rsi-navigation-api/25";
 export const PLUGIN_HOST_API = "rsi-plugin-host-api/1";
 export const SCHEDULE_API = "rsi-schedule/2";
 export const SESSION_API = "rsi-session-api/89";
+export const MEDIA_API = "rsi-media-api/4";
 export const FILES_API = "rsi-session-files/19";
 export const SESSION_SURFACES_API = "rsi-session-surfaces-api/2";
 export const SETTINGS_API = "rsi-settings-api/9";
@@ -37,6 +38,7 @@ export const WIRE_CONTRACTS = Object.freeze([
   PLUGIN_HOST_API,
   SESSION_API,
   FILES_API,
+  MEDIA_API,
   SESSION_SURFACES_API,
   SETTINGS_API,
   UI_API,

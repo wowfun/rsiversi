@@ -160,12 +160,15 @@ export function createArchiveAction(root: HTMLElement, controller: WorkbenchCont
     dialog.oncancel = event => { if (cancel.disabled) event.preventDefault(); };
     dialog.onclose = () => { pending = false; dialog.remove(); };
     actions.append(cancel, apply);
-    dialog.append(heading, description, list);
+    const content = doc.createElement("section");
+    content.className = "rsi-archive-content";
+    content.append(description,list);
+    dialog.append(heading, content);
     if (!stop) {
       const warning = doc.createElement("p");
       warning.id = "rsi-archive-warning";
       warning.textContent = t("archive.onConfirm");
-      dialog.append(warning);
+      content.append(warning);
     }
     dialog.setAttribute("aria-describedby", stop ? description.id : description.id + " rsi-archive-warning");
     dialog.append(error, actions);

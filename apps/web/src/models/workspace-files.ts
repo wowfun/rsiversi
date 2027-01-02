@@ -15,6 +15,7 @@ export interface PreviewRead {
   mime: string;
   bytes: Uint8Array<ArrayBuffer>;
   changing?: boolean;
+  version?: string | null;
 }
 
 interface WorkspaceFileMutationReceipt {
@@ -121,6 +122,12 @@ export function workspaceFiles(mux: MuxClient, target: string, location: Workspa
     readLines(path: string, range: {offset?:number; limit?:number} = {}, signal?: AbortSignal) {
       return page(path, "read-lines", range, signal);
     },
+    async readComplete(path:string, signal?:AbortSignal) {
+      const reply = await windowRequest(path,"read-bytes",undefined,signal);
+      const meta = parseFrameJson<FilePageMetadata>(reply);
+      if (!meta.eof || !meta.version || meta.total !== reply.binaryBytes.length) throw new Error(t("files.unconfirmed"));
+      return {bytes:reply.binaryBytes,version:meta.version};
+    },
     readBytes(path: string, range: {offset?:number; length?:number} = {}, signal?: AbortSignal) {
       return page(path, "read-bytes", range, signal);
     },
@@ -137,7 +144,7 @@ export function workspaceFiles(mux: MuxClient, target: string, location: Workspa
         const meta = parseFrameJson<{mime:string; version:string | null}>(reply);
         const mismatch = opening?.active && meta.version !== openingVersion && meta.version !== previousVersion;
         if (!mismatch || rereads === 2) {
-          return {mime:meta.mime, bytes:reply.binaryBytes, changing:mismatch};
+          return {mime:meta.mime, bytes:reply.binaryBytes, version:meta.version, changing:mismatch};
         }
         previousVersion = meta.version ?? undefined;
         reply = await read();
