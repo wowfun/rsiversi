@@ -5,8 +5,8 @@
 
 mod json;
 pub use json::{
-    JSON_ESCAPE_WIDTHS, JsonValueError, decode_unique_json, fixed_json_encoding, inspect_json,
-    json_escaped_char_len, json_escaped_str_len, write_bounded_compact_json,
+    JSON_ESCAPE_WIDTHS, JsonValueError, SortedJson, decode_unique_json, fixed_json_encoding,
+    inspect_json, json_escaped_char_len, json_escaped_str_len, write_bounded_compact_json,
 };
 
 use serde::{Deserialize, Serialize};

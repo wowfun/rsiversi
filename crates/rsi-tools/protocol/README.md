@@ -49,7 +49,8 @@ deserialization rather than relying on a later runtime consumer.
 The argument decoder supplies its numeric checks and structural limits to the
 [shared JSON decoder](../../rsi-meta/contract/README.md).
 Admission establishes the byte limit before a call receives its identity.
-Canonical key ordering preserves the size of the admitted compact encoding.
+The [shared sorted JSON view](../../rsi-meta/contract/README.md) supplies
+canonical argument key order and preserves the admitted compact byte length.
 An encoding failure publishes neither an identity nor a length.
 The byte limit applies both to the
 input and to its compact encoding, which can grow during exponent normalization.

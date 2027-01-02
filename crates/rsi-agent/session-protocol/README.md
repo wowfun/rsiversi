@@ -1026,11 +1026,14 @@ An offline fork retains complete segment objects through the cut and writes
 only the selected records of a segment spanning it. A shortened producer
 loses its checkpoint. Explicit Session edges survive the cut.
 
-Each committed
-`DomainMutationSource::PluginRecords` control record binds the canonical
-`request_sha256` of `(producer, expected_revision, records, sessions, checkpoint)`
-so reconnect retries succeed iff the request payload is byte-equivalent and
-fail with `DomainRequestConflict` if any field diverges.
+Each committed `DomainMutationSource::PluginRecords` control record binds
+`request_sha256` to the SHA-256 of `rsi-plugin-records-append-v1`, one zero byte
+and the compact JSON object with keys `checkpoint`, `expected_revision`,
+`producer`, `records` and `sessions`. Absent options encode as null. All objects
+follow the [shared key order](../../rsi-meta/contract/README.md) and arrays
+preserve their order. Reusing the request ID with identical canonical bytes
+returns the original receipt. Different bytes produce `DomainRequestConflict`.
+Hashing borrows the request and leaves the original segment order intact.
 
 ## Workspace review publications
 

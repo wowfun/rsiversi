@@ -1,6 +1,33 @@
+use serde::Serialize;
 use serde::de::{DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::{Number, Value};
 use std::fmt;
+
+/// Borrowed JSON with recursively sorted object keys and original array order.
+/// Callers admit the value's nesting, size and number policy before serialization.
+#[derive(Clone, Copy, Debug)]
+pub struct SortedJson<'a>(pub &'a Value);
+
+impl Serialize for SortedJson<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        match self.0 {
+            Value::Array(values) => serializer.collect_seq(values.iter().map(SortedJson)),
+            Value::Object(map) => {
+                let entries = map.iter().map(|(key, value)| (key, SortedJson(value)));
+                if map.keys().is_sorted() {
+                    return serializer.collect_map(entries);
+                }
+                let mut entries: smallvec::SmallVec<[_; 4]> = entries.collect();
+                entries.sort_unstable_by_key(|&(key, _)| key);
+                serializer.collect_map(entries)
+            }
+            scalar => scalar.serialize(serializer),
+        }
+    }
+}
 
 /// Borrows the exact compact JSON bytes for single-node values with a fixed encoding.
 pub fn fixed_json_encoding(value: &Value) -> Option<&'static [u8]> {
@@ -348,6 +375,20 @@ impl<'de> Visitor<'de> for StrictValueSeed<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sorted_view_preserves_arrays_and_the_borrowed_document() {
+        let value =
+            serde_json::json!({"z":[{"界":0,"a":"line\n","e":true,"c":null,"b":-8},3], "a":1});
+        let original = serde_json::to_vec(&value).unwrap();
+        let mut expected = value.clone();
+        expected.sort_all_objects();
+        assert_eq!(
+            serde_json::to_vec(&SortedJson(&value)).unwrap(),
+            serde_json::to_vec(&expected).unwrap()
+        );
+        assert_eq!(serde_json::to_vec(&value).unwrap(), original);
+    }
 
     #[test]
     fn deeply_nested_inspection_keeps_the_call_stack_bounded() {

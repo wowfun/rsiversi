@@ -1408,7 +1408,7 @@ impl ToolInvocation {
         // Canonical ordering only permutes keys in the admitted JSON.
         observe!(
             Serialization,
-            serde_json::to_writer(&mut hash, &Canonical(&call.arguments))
+            serde_json::to_writer(&mut hash, &rsi_meta_contract::SortedJson(&call.arguments))
         )
         .map_err(|_| ToolError::InvalidInput("tool argument encoding failed".into()))?;
         // Validated tool names contain only unescaped ASCII.
@@ -1471,29 +1471,6 @@ impl ToolInvocation {
             }),
         };
         Ok((self.call, identity))
-    }
-}
-
-struct Canonical<'a>(&'a Value);
-
-impl Serialize for Canonical<'_> {
-    fn serialize<S: serde::Serializer>(
-        &self,
-        serializer: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        match self.0 {
-            Value::Array(values) => serializer.collect_seq(values.iter().map(Canonical)),
-            Value::Object(map) => {
-                let entries = map.iter().map(|(key, value)| (key, Canonical(value)));
-                if map.keys().is_sorted() {
-                    return serializer.collect_map(entries);
-                }
-                let mut entries: smallvec::SmallVec<[_; 4]> = entries.collect();
-                entries.sort_unstable_by_key(|&(key, _)| key);
-                serializer.collect_map(entries)
-            }
-            scalar => scalar.serialize(serializer),
-        }
     }
 }
 

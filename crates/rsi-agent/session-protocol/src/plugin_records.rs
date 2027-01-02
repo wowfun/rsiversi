@@ -427,21 +427,47 @@ pub fn pack_plugin_record_segments(
 impl AppendPluginRecordsRequest {
     /// Computes the canonical SHA-256 hex digest of this append request's semantic payload.
     pub fn request_sha256(&self) -> Result<String> {
-        let mut canonical = serde_json::json!({
-            "producer": &self.producer,
-            "expected_revision": &self.expected_revision,
-            "records": &self.records,
-            "sessions": &self.sessions,
-            "checkpoint": &self.checkpoint,
-        });
-        canonical.sort_all_objects();
+        use rsi_meta_contract::SortedJson;
+
+        // Declaration order is part of the v1 digest. Absent options encode as null.
+        #[derive(Serialize)]
+        struct Payload<'a> {
+            checkpoint: Option<SortedJson<'a>>,
+            expected_revision: Option<DomainRevision>,
+            producer: &'a PluginProducerId,
+            #[serde(serialize_with = "records")]
+            records: &'a [PluginRecord],
+            sessions: &'a [SessionId],
+        }
+        fn records<S: serde::Serializer>(
+            items: &[PluginRecord],
+            serializer: S,
+        ) -> std::result::Result<S::Ok, S::Error> {
+            #[derive(Serialize)]
+            struct Record<'a> {
+                fact_anchor: u64,
+                kind: &'a str,
+                payload: SortedJson<'a>,
+            }
+            serializer.collect_seq(items.iter().map(|item| Record {
+                fact_anchor: item.fact_anchor,
+                kind: &item.kind,
+                payload: SortedJson(&item.payload),
+            }))
+        }
+        let payload = Payload {
+            checkpoint: self.checkpoint.as_ref().map(|cp| SortedJson(cp.value())),
+            expected_revision: self.expected_revision,
+            producer: &self.producer,
+            records: &self.records,
+            sessions: &self.sessions,
+        };
         rsi_counters::observe!(Hashing);
         let mut hasher = Sha256::new();
         hasher.update(b"rsi-plugin-records-append-v1\0");
         rsi_counters::observe!(Serialization);
-        let bytes =
-            serde_json::to_vec(&canonical).map_err(|e| SessionError::Encoding(e.to_string()))?;
-        hasher.update(&bytes);
+        serde_json::to_writer(&mut hasher, &payload)
+            .map_err(|e| SessionError::Encoding(e.to_string()))?;
         Ok(hex::encode(hasher.finalize()))
     }
 
@@ -606,6 +632,61 @@ impl PluginRecordSegmentPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_identity_matches_sorted_json_without_changing_segment_order() {
+        use serde_json::json;
+        let mut request = AppendPluginRecordsRequest {
+            producer: PluginProducerId::new("counter").unwrap(),
+            request_id: DomainRequestId::new("one").unwrap(),
+            records: vec![
+                PluginRecord {
+                    fact_anchor: 1,
+                    kind: "app/tick".into(),
+                    payload: json!({"z":[{"b":false,"a":"新\n"},1.5],"d":null,"a":true}),
+                },
+                PluginRecord {
+                    fact_anchor: 2,
+                    kind: "app/tock".into(),
+                    payload: json!([null, -2]),
+                },
+            ],
+            sessions: vec![SessionId::new("other").unwrap()],
+            expected_revision: None,
+            checkpoint: None,
+        };
+        let check = |request: &AppendPluginRecordsRequest| {
+            let mut expected = json!({
+                "producer":request.producer,
+                "expected_revision":request.expected_revision,
+                "records":request.records,
+                "sessions":request.sessions,
+                "checkpoint":request.checkpoint,
+            });
+            expected.sort_all_objects();
+            let mut digest = Sha256::new();
+            digest.update(b"rsi-plugin-records-append-v1\0");
+            digest.update(serde_json::to_vec(&expected).unwrap());
+            let original = serde_json::to_vec(&request.records).unwrap();
+            let key = request.request_sha256().unwrap();
+            assert_eq!(key, hex::encode(digest.finalize()));
+            assert_eq!(original, serde_json::to_vec(&request.records).unwrap());
+            key
+        };
+        let plain = check(&request);
+        request.request_id = DomainRequestId::new("two").unwrap();
+        assert_eq!(plain, check(&request));
+        request.expected_revision = Some(DomainRevision::new(u64::MAX));
+        request.checkpoint =
+            Some(DomainStateValue::new(json!({"z":1,"a":[{"y":[],"a":null}]})).unwrap());
+        let complete = check(&request);
+        assert_ne!(plain, complete);
+        request.records[0].payload["z"]
+            .as_array_mut()
+            .unwrap()
+            .reverse();
+        assert_ne!(complete, check(&request));
+    }
 
     #[test]
     fn the_builtin_snapshot_requires_the_exact_journal_identity() {

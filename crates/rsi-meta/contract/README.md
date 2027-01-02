@@ -32,6 +32,11 @@ count quotes around a string and escapes within it. `JSON_ESCAPE_WIDTHS`
 gives the encoded width of each UTF-8 byte inside the quotes so a protocol
 can measure a string during its own byte checks.
 
+`SortedJson` serializes a borrowed, already bounded value with each object's
+keys in ascending Rust string order. Arrays keep their input order. Ordered maps
+stream directly and unsorted maps need only a list of borrowed entries at each
+open level. The original document order stays intact.
+
 The compact JSON writer measures or forwards serialized UTF-8, including
 escapes, without a document buffer. The importing protocol owns structural
 limits and supplies the byte limit. The writer stops before sending a chunk
