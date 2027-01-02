@@ -1623,7 +1623,9 @@ uses admission and normal completion. Never attribute a gap between
 settlements to a single operation.
 
 Search includes the loaded records in collapsed Turns. Controls can fold
-Turns, tool results and subcalls. Keep Wrap lines with the inspected
+Turns, tool results and subcalls. Inspecting a hidden subcall from Chat reveals
+its group. While any group is open, the bulk action offers to hide subcalls
+again in one step. Keep Wrap lines with the inspected
 code or JSON. Opening or closing an inspector leaves the search field
 in place. The wrap choice applies to the next inspector in this Session
 view, including after a switch to Chat and back. A row disclosure

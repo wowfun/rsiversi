@@ -507,7 +507,7 @@ export function createTrajectoryView(
     if (row.tool.open) reflectCalls(true);
     else reflectResults();
   }
-  toggle("subcalls","hideSubcalls","showSubcalls",value => {
+  const reflectSubcalls = toggle("subcalls","hideSubcalls","showSubcalls",value => {
     subcallsHidden = value;
     revealedTools = undefined;
     if (!searching) refresh("fold");
@@ -530,6 +530,7 @@ export function createTrajectoryView(
       }
       if (subcallsHidden && entry.subcall && !inherited) {
         (revealedTools ??= new Set()).add(entry.subcall.parent_effect_id);
+        reflectSubcalls(false);
       }
     },
     // Mutable presentation copies belong to the live tail alone. An assistant delta

@@ -28991,9 +28991,14 @@ async function checkTrajectoryInspection(context, origin, locale) {
     assert(await disclosure.evaluate(el => el.open && el.querySelector("summary") === document.activeElement),
       "Inspect opens the nested tool even when the Turn and subcalls were hidden");
     assert.equal(await table.locator('[data-entry-id=u239]').count(),0);
-    await action("subcalls").click();
-    await action("subcalls").click();
-    assert.equal(await child.count(),0, "bulk subcall changes clear the selective reveal");
+    const bulk = action("subcalls");
+    assert.equal(await bulk.getAttribute("aria-pressed"),"false", "Inspect reopened the group");
+    assert.equal(await bulk.getAttribute("title"),locale === "en" ? "Hide subcalls" : "隐藏子调用");
+    await bulk.press("Enter");
+    assert.equal(await child.count(),0, "one action hides the inspected group");
+    assert.equal(await bulk.getAttribute("aria-pressed"),"true");
+    await bulk.click();
+    assert(await child.isVisible(), "the next action shows all subcalls");
   } finally { await page.close(); }
 }
 
