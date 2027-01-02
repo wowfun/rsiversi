@@ -109,7 +109,10 @@ impl ExecutionBackend for Backend {
     ) -> rsi_process::Result<BackendPlan> {
         assert_eq!(request.mode, SandboxMode::ReadOnly);
         assert_eq!(request.stdio, ProcessStdio::Pipes);
-        let mut plan = crate::tests::TestSandbox.confine(request).await.unwrap();
+        let mut plan = crate::test_support::TestSandbox
+            .confine(request)
+            .await
+            .unwrap();
         // Recorded evidence exercises lease validation; this fixture does not claim native confinement.
         plan.stamp.filesystem = SandboxFileSystem::ReadOnly;
         plan.stamp.network = SandboxNetwork::Isolated;
@@ -176,19 +179,7 @@ async fn target_inventory_bytes_and_modes_use_original_lease_and_failures_are_no
     crate::tests::command(&workspace, &["init", "--quiet"]);
     let path = workspace.join("run.sh");
     let runtime = rsi_meta::Runtime::default();
-    let process_owner = runtime
-        .root()
-        .apply(
-            rsi_meta::ResolvedFactory::linked(
-                "process",
-                "test",
-                rsi_meta::UpdateMode::Replayable,
-                Arc::new(rsi_process_local::ProcessLocalFactory),
-            ),
-            serde_json::json!({}),
-        )
-        .await
-        .unwrap();
+    let process_owner = crate::test_support::install_process(&runtime).await;
     let process = runtime.root().lookup_local::<ProcessContract>().unwrap();
     let files = Arc::new(TargetFiles {
         inner: rsi_files::LocalFiles::new().unwrap(),
@@ -217,7 +208,7 @@ async fn target_inventory_bytes_and_modes_use_original_lease_and_failures_are_no
     local_files.close().await; // Any accidental native fallback fails the capture.
     let git = Git {
         process,
-        sandbox: Arc::new(crate::tests::TestSandbox),
+        sandbox: Arc::new(crate::test_support::TestSandbox),
         files: local_files,
         program: "/usr/bin/git".into(),
         quota: Arc::new(Semaphore::new(1024 * 1024 * 1024)),

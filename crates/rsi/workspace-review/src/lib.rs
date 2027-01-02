@@ -20,5 +20,7 @@ pub fn domains() -> &'static [rsi_agent_composition_protocol::DomainRegistration
 
 pub use plugin::{WorkspaceReviewApiFactory, WorkspaceReviewContract, WorkspaceReviewFactory};
 
+#[cfg(all(test, any(target_os = "linux", windows)))]
+mod test_support;
 #[cfg(test)]
 mod tests;

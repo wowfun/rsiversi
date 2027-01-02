@@ -1,28 +1,17 @@
 #![cfg(target_os = "linux")]
 use super::*;
+use crate::test_support::TestSandbox;
 use git::Git;
 use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
 use rsi_process::ProcessContract;
-use rsi_sandbox::{SandboxContract, SandboxMode};
+use rsi_sandbox::SandboxContract;
 use rsi_sandbox_local::SandboxLocalFactory;
 use rsi_workspace_review_api::OmissionKind;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub(super) fn command(root: &Path, args: &[&str]) {
-    let output = std::process::Command::new("/usr/bin/git")
-        .current_dir(root)
-        .args(["-c", "maintenance.auto=false", "-c", "gc.auto=0"])
-        .args(args)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    crate::test_support::git_command(Path::new("/usr/bin/git"), root, args);
 }
 fn metadata(root: &Path) -> BTreeMap<String, Vec<u8>> {
     fn walk(root: &Path, path: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
@@ -46,50 +35,7 @@ fn metadata(root: &Path) -> BTreeMap<String, Vec<u8>> {
     walk(root, root, &mut out);
     out
 }
-#[derive(Debug)]
-pub(super) struct TestSandbox;
-#[async_trait::async_trait]
-impl rsi_sandbox::Sandbox for TestSandbox {
-    async fn workspace_read(
-        &self,
-        request: rsi_sandbox::WorkspaceReadRequest,
-    ) -> rsi_sandbox::Result<rsi_sandbox::WorkspaceReadScope> {
-        rsi_sandbox::WorkspaceReadScope::new(request, rsi_sandbox::SandboxGeneration::default())
-    }
-    async fn confine_source_reader(
-        &self,
-        request: rsi_sandbox::ProcessRequest,
-    ) -> rsi_sandbox::Result<rsi_sandbox::ConfinedProcess> {
-        assert_eq!(request.mode, SandboxMode::ReadOnly);
-        self.confine(request).await
-    }
-    async fn confine(
-        &self,
-        request: rsi_sandbox::ProcessRequest,
-    ) -> rsi_sandbox::Result<rsi_sandbox::ConfinedProcess> {
-        assert!(matches!(
-            request.mode,
-            SandboxMode::ReadOnly | SandboxMode::WorkspaceWrite
-        ));
-        assert_eq!(request.cwd, request.workspace);
-        Ok(rsi_sandbox::ConfinedProcess {
-            program: request.program,
-            arguments: request.arguments.into_iter().map(Into::into).collect(),
-            cwd: request.cwd,
-            stdio: request.stdio,
-            stamp: rsi_sandbox::EnforcementStamp {
-                extra_workspaces: vec![],
-                requested: request.mode,
-                backend: rsi_sandbox::SandboxBackend::Unconfined,
-                filesystem: rsi_sandbox::SandboxFileSystem::Unconfined,
-                scratch: rsi_sandbox::SandboxScratch::Host,
-                network: rsi_sandbox::SandboxNetwork::Host,
-                workspace: request.workspace,
-            },
-            owner: None,
-        })
-    }
-}
+
 #[derive(Debug)]
 struct CountedSandbox {
     inner: Arc<dyn rsi_sandbox::Sandbox>,
@@ -156,19 +102,7 @@ async fn scenario(native: bool) {
     std::fs::write(workspace.join("ignored.bin"), [0; 128]).unwrap();
     let original = metadata(&workspace.join(".git"));
     let runtime = Runtime::default();
-    let process = runtime
-        .root()
-        .apply(
-            ResolvedFactory::linked(
-                "process",
-                "test",
-                UpdateMode::Replayable,
-                Arc::new(rsi_process_local::ProcessLocalFactory),
-            ),
-            serde_json::json!({}),
-        )
-        .await
-        .unwrap();
+    let process = crate::test_support::install_process(&runtime).await;
     let mut sandbox_owner = None;
     let sandbox: Arc<dyn rsi_sandbox::Sandbox> = if native {
         sandbox_owner = Some(
@@ -481,19 +415,7 @@ async fn local_non_git_workspace_omits_without_spawning_git() {
     let root = scratch_root::Root::open(scratch_dir).await.unwrap();
 
     let runtime = Runtime::default();
-    let process = runtime
-        .root()
-        .apply(
-            ResolvedFactory::linked(
-                "process",
-                "test",
-                UpdateMode::Replayable,
-                Arc::new(rsi_process_local::ProcessLocalFactory),
-            ),
-            serde_json::json!({}),
-        )
-        .await
-        .unwrap();
+    let process = crate::test_support::install_process(&runtime).await;
     let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let sandbox: Arc<dyn rsi_sandbox::Sandbox> = Arc::new(CountedSandbox {
         inner: Arc::new(TestSandbox),

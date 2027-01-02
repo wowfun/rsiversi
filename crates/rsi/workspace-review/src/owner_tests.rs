@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::install_process;
 use rsi_agent_session_protocol::{
     AgentPresetId, FrozenAgentSettings, SessionHeader, SessionId, TurnId,
 };
@@ -7,7 +8,7 @@ use rsi_agent_turn_protocol::{
     CancelResult, PreparedResumeSession, Result as TurnResult, SubmitImage, SubmitTurn,
     SubmittedTurn, TurnObservation,
 };
-use rsi_meta::{ResolvedFactory, Runtime, UpdateMode};
+use rsi_meta::Runtime;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -60,28 +61,13 @@ impl TurnService for Markers {
         unreachable!()
     }
 }
-async fn install_process(runtime: &Runtime) -> rsi_meta::FiberHandle {
-    runtime
-        .root()
-        .apply(
-            ResolvedFactory::linked(
-                "process",
-                "test",
-                UpdateMode::Replayable,
-                Arc::new(rsi_process_local::ProcessLocalFactory),
-            ),
-            serde_json::json!({}),
-        )
-        .await
-        .unwrap()
-}
 async fn owner(runtime: &Runtime, path: PathBuf, markers: Arc<Markers>) -> Arc<WorkspaceReview> {
     let git = Git {
         process: runtime
             .root()
             .lookup_local::<rsi_process::ProcessContract>()
             .unwrap(),
-        sandbox: Arc::new(crate::tests::TestSandbox),
+        sandbox: Arc::new(crate::test_support::TestSandbox),
         files: Arc::new(rsi_files::LocalFiles::new().unwrap()),
         program: "/usr/bin/git".into(),
         quota: Arc::new(Semaphore::new(1024 * 1024 * 1024)),
@@ -137,14 +123,8 @@ async fn independent_sessions_release_scratch_and_retain_ready_diffs() {
     for i in 0..9 {
         let session = format!("review-{i}");
         let workspace = temporary.path().join(&session);
-        assert!(
-            std::process::Command::new("/usr/bin/git")
-                .args(["init", "--quiet"])
-                .arg(&workspace)
-                .status()
-                .unwrap()
-                .success()
-        );
+        std::fs::create_dir(&workspace).unwrap();
+        crate::tests::command(&workspace, &["init", "--quiet"]);
         std::fs::write(workspace.join("note.txt"), "before\n").unwrap();
         let interval = owner
             .admit(session_start(&workspace, false, &session))
@@ -414,14 +394,7 @@ async fn admitted_baseline_waits_for_workers_and_diff_pages_reuse_captured_patch
     let temporary = tempfile::tempdir().unwrap();
     let workspace = temporary.path().join("workspace");
     std::fs::create_dir(&workspace).unwrap();
-    assert!(
-        std::process::Command::new("/usr/bin/git")
-            .args(["init", "--quiet"])
-            .current_dir(&workspace)
-            .status()
-            .unwrap()
-            .success()
-    );
+    crate::tests::command(&workspace, &["init", "--quiet"]);
     let runtime = Runtime::default();
     let process = install_process(&runtime).await;
     let markers = Arc::new(Markers::default());

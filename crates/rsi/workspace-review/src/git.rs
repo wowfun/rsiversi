@@ -902,10 +902,7 @@ mod windows_tests {
         DuplexProcessSpec, ManagedDuplexProcess, ManagedPtyProcess, ProcessContract, ProcessError,
         PtyProcessSpec,
     };
-    use rsi_sandbox::{
-        ConfinedProcess, EnforcementStamp, SandboxBackend, SandboxContract, SandboxFileSystem,
-        SandboxGeneration, SandboxNetwork, SandboxScratch, WorkspaceReadScope,
-    };
+    use rsi_sandbox::{SandboxContract, SandboxGeneration, WorkspaceReadScope};
     use std::{
         ffi::OsString,
         sync::atomic::{AtomicUsize, Ordering},
@@ -1002,37 +999,6 @@ mod windows_tests {
         }
     }
 
-    #[derive(Debug)]
-    struct DummySandbox;
-
-    #[async_trait]
-    impl Sandbox for DummySandbox {
-        async fn workspace_read(
-            &self,
-            request: WorkspaceReadRequest,
-        ) -> rsi_sandbox::Result<WorkspaceReadScope> {
-            WorkspaceReadScope::new(request, SandboxGeneration::default())
-        }
-        async fn confine(&self, request: ProcessRequest) -> rsi_sandbox::Result<ConfinedProcess> {
-            Ok(ConfinedProcess {
-                program: request.program,
-                arguments: request.arguments.into_iter().map(Into::into).collect(),
-                cwd: request.cwd,
-                stdio: request.stdio,
-                stamp: EnforcementStamp {
-                    extra_workspaces: vec![],
-                    requested: request.mode,
-                    backend: SandboxBackend::Unconfined,
-                    filesystem: SandboxFileSystem::Unconfined,
-                    scratch: SandboxScratch::Host,
-                    network: SandboxNetwork::Host,
-                    workspace: request.workspace,
-                },
-                owner: None,
-            })
-        }
-    }
-
     fn discover_windows_git() -> Option<PathBuf> {
         let candidates = [
             PathBuf::from(r"D:\Program Files\Git\bin\git.exe"),
@@ -1086,26 +1052,14 @@ mod windows_tests {
         std::fs::create_dir_all(workspace.join(".git")).unwrap();
 
         let runtime = Runtime::default();
-        let process_owner = runtime
-            .root()
-            .apply(
-                ResolvedFactory::linked(
-                    "process",
-                    "test",
-                    UpdateMode::Replayable,
-                    Arc::new(rsi_process_local::ProcessLocalFactory),
-                ),
-                serde_json::json!({}),
-            )
-            .await
-            .unwrap();
+        let process_owner = crate::test_support::install_process(&runtime).await;
         let process = runtime.root().lookup_local::<ProcessContract>().unwrap();
         let local_files = Arc::new(rsi_files::LocalFiles::new().unwrap());
         let files: Arc<dyn Files> = local_files.clone();
         let tasks = tokio_util::task::TaskTracker::new();
         let git = Git {
             process,
-            sandbox: Arc::new(DummySandbox),
+            sandbox: Arc::new(crate::test_support::TestSandbox),
             files: files.clone(),
             program: PathBuf::from(r"C:\Program Files\Git\bin\git.exe"),
             quota: Arc::new(Semaphore::new(64 * 1024 * 1024)),
@@ -1178,42 +1132,12 @@ mod windows_tests {
         let workspace = temporary.path().join("repo");
         std::fs::create_dir_all(&workspace).unwrap();
         let workspace = strip_windows_verbatim_prefix(std::fs::canonicalize(&workspace).unwrap());
-        let init = std::process::Command::new(&git_exe)
-            .current_dir(&workspace)
-            .args(["init", "--quiet"])
-            .output()
-            .unwrap();
-        assert!(
-            init.status.success(),
-            "git init failed: {}",
-            String::from_utf8_lossy(&init.stderr)
-        );
+        crate::test_support::git_command(&git_exe, &workspace, &["init", "--quiet"]);
         std::fs::write(workspace.join("hello.txt"), "before\n").unwrap();
-        let add = std::process::Command::new(&git_exe)
-            .current_dir(&workspace)
-            .args(["add", "hello.txt"])
-            .output()
-            .unwrap();
-        assert!(
-            add.status.success(),
-            "git add failed: {}",
-            String::from_utf8_lossy(&add.stderr)
-        );
+        crate::test_support::git_command(&git_exe, &workspace, &["add", "hello.txt"]);
 
         let runtime = Runtime::default();
-        let process_owner = runtime
-            .root()
-            .apply(
-                ResolvedFactory::linked(
-                    "process",
-                    "test",
-                    UpdateMode::Replayable,
-                    Arc::new(rsi_process_local::ProcessLocalFactory),
-                ),
-                serde_json::json!({}),
-            )
-            .await
-            .unwrap();
+        let process_owner = crate::test_support::install_process(&runtime).await;
         let sandbox_owner = runtime
             .root()
             .apply(
@@ -1292,6 +1216,22 @@ mod windows_tests {
         assert!(patch.contains("-before"), "unexpected patch:\n{patch}");
         assert!(patch.contains("+after"), "unexpected patch:\n{patch}");
 
+        check_remote_filename(&git, &scratch, &before, &stop).await;
+        drop((comparison, before, after, scratch, git));
+        tasks.close();
+        tasks.wait().await;
+        local_files.close().await;
+        assert!(process_owner.dispose().await.is_clean());
+        assert!(sandbox_owner.dispose().await.is_clean());
+        assert!(runtime.shutdown().await.is_clean());
+    }
+
+    async fn check_remote_filename(
+        git: &Git,
+        scratch: &Scratch,
+        before: &Capture,
+        stop: &CancellationToken,
+    ) {
         // A Linux target can supply a valid path that has no NTFS spelling.
         let name = "路径/ \"script\"\n\ndeleteall\ndone";
         let empty = Capture {
@@ -1306,18 +1246,11 @@ mod windows_tests {
             .files
             .insert(name.to_owned(), before.files["hello.txt"].clone());
         let foreign = git
-            .compare(&scratch, &empty, &remote, &stop)
+            .compare(scratch, &empty, &remote, stop)
             .await
             .unwrap()
             .expect("compare remote filename");
         assert_eq!(foreign.files[0].path, name);
         assert!(foreign.patches[0].contains("+before"));
-        drop((comparison, before, after, scratch, git));
-        tasks.close();
-        tasks.wait().await;
-        local_files.close().await;
-        assert!(process_owner.dispose().await.is_clean());
-        assert!(sandbox_owner.dispose().await.is_clean());
-        assert!(runtime.shutdown().await.is_clean());
     }
 }
