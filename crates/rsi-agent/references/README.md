@@ -83,6 +83,10 @@ Capture workers return their publication and reservation to the waiter; only
 successful delivery registers a pending capture. Undelivered results release both
 owners. Releasing a Session closes its current reservation generation, so an
 already running capture cannot publish into that released generation.
+Each target owns its in-flight slots and delivered captures together. Releasing
+a capture looks up its target and removes just that ID. Releasing a target
+detaches its entire generation. The registry releases its lock before dropping
+Store publication leases, including on shutdown.
 Worker failures remain distinct from caller cancellation and storage failures.
 Existing Store validation preparation remains a separate integrity operation;
 the suffix capture limits begin after that preparation. Responses contain at

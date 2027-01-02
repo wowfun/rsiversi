@@ -95,7 +95,7 @@ impl VerifiedEnvelopes {
 #[derive(Debug)]
 pub struct References {
     store: Arc<dyn SessionStore>,
-    pending: Arc<pending::Pending>,
+    pending: pending::Pending,
     cache: Arc<Mutex<VerifiedEnvelopes>>,
     execution: rsi_meta::Execution,
     slots: Arc<Semaphore>,
@@ -108,7 +108,7 @@ impl References {
     pub fn new(store: Arc<dyn SessionStore>, execution: rsi_meta::Execution) -> Self {
         Self {
             store,
-            pending: Arc::default(),
+            pending: pending::Pending::default(),
             cache: Arc::default(),
             execution,
             slots: Arc::new(Semaphore::new(2)),
@@ -187,8 +187,7 @@ impl References {
         };
         let binding = binding.clone();
         let source = binding.session_id.clone();
-        let pending = self.pending.clone();
-        let reservation = pending.reserve(context.target().session_id())?;
+        let reservation = self.pending.reserve(context.target().session_id())?;
         let (reference, object, reservation) = self
             .run(cancellation, move |store, stop, _cache| async move {
                 let source_header = store.header(&source).await?;
@@ -227,11 +226,8 @@ impl References {
                 Ok((reference, object, reservation))
             })
             .await?;
-        pending.publish(
-            reference.metadata.target.session_id.clone(),
-            object,
-            reservation,
-        )?;
+        self.pending
+            .publish(&reference.metadata.target.session_id, object, reservation)?;
         Ok(reference)
     }
     /// Releases one unsubmitted capture; a recorded canonical reference remains a GC root.

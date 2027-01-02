@@ -289,8 +289,7 @@ impl References {
     ) -> Result<FrozenReference> {
         context.check()?;
         selection.validate().map_err(invalid)?;
-        let pending = self.pending.clone();
-        let reservation = pending.reserve(context.target().session_id())?;
+        let reservation = self.pending.reserve(context.target().session_id())?;
         let (reference, object, reservation) = self
             .run(cancellation, move |store, stop, _| async move {
                 let source = context
@@ -328,11 +327,8 @@ impl References {
                 Ok((reference, object, reservation))
             })
             .await?;
-        pending.publish(
-            reference.metadata.target.session_id.clone(),
-            object,
-            reservation,
-        )?;
+        self.pending
+            .publish(&reference.metadata.target.session_id, object, reservation)?;
         Ok(reference)
     }
 
@@ -357,8 +353,7 @@ impl References {
             original.selection,
             &original.text,
         )?;
-        let pending = self.pending.clone();
-        let reservation = pending.reserve(context.target().session_id())?;
+        let reservation = self.pending.reserve(context.target().session_id())?;
         let (reference, object, reservation) = self
             .run(cancellation, move |store, stop, _| async move {
                 context.check()?;
@@ -368,11 +363,8 @@ impl References {
                 Ok((reference, object, reservation))
             })
             .await?;
-        pending.publish(
-            reference.metadata.target.session_id.clone(),
-            object,
-            reservation,
-        )?;
+        self.pending
+            .publish(&reference.metadata.target.session_id, object, reservation)?;
         Ok(reference)
     }
 }
